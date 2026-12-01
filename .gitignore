@@ -1,4 +1,4 @@
-# Python
+# Python 字节码与打包产物
 __pycache__/
 *.py[cod]
 *$py.class
@@ -10,17 +10,17 @@ dist/
 build/
 pip-wheel-metadata/
 
-# Virtual environments
+# 虚拟环境
 .venv/
 venv/
 env/
 
-# Secrets and local config
+# 密钥与本地配置
 .env
 .env.*
 !.env.example
 
-# Test and tool caches
+# 测试与工具缓存
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
@@ -29,7 +29,7 @@ htmlcov/
 .tox/
 .nox/
 
-# Editors and OS
+# 编辑器与系统文件
 .idea/
 .vscode/
 *.swp

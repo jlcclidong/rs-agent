@@ -1,4 +1,4 @@
-"""不调用大模型的工具与 Agent 注册测试。"""
+"""不调用大模型的工具与智能体注册测试。"""
 
 from __future__ import annotations
 

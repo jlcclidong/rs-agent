@@ -1,7 +1,7 @@
 """构造遥感智能体的最短示例。
 
-默认只构造 Agent 并列出已注册工具，不请求模型。
-配置 MODEL 和对应的 API 密钥之后，加上 --run 才会真正跑一次。
+默认只构造智能体并列出已注册工具，不请求模型。
+配置 MODEL 和对应的接口密钥之后，加上 --run 才会真正跑一次。
 
     python examples/run_agent.py
     python examples/run_agent.py --run "请调用已注册工具计算 NDVI"
@@ -18,7 +18,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="构造 rs-agent。默认不调用模型。")
     parser.add_argument(
         "--run",
-        metavar="PROMPT",
+        metavar="提问",
         help="使用环境变量 MODEL 实际运行一次。省略则只打印已注册工具。",
     )
     args = parser.parse_args()

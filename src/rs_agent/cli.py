@@ -1,4 +1,4 @@
-"""薄命令行：执行一次提问，或进入简易 REPL。"""
+"""薄命令行：执行一次提问，或进入简易交互模式。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from rs_agent.agent import create_agent
 def _require_model(agent: Agent) -> None:
     if agent.model is None:
         raise SystemExit(
-            "未设置 MODEL。请参考 .env.example 配置模型标识和对应的 API 密钥。"
+            "未设置 MODEL。请参考 .env.example 配置模型标识和对应的接口密钥。"
         )
 
 
@@ -44,12 +44,12 @@ def _repl(agent: Agent) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="rs-agent",
-        description="遥感行业智能体命令行。给出提问则运行一次，否则进入简易 REPL。",
+        description="遥感行业智能体命令行。给出提问则运行一次，否则进入简易交互模式。",
     )
     parser.add_argument(
         "prompt",
         nargs="*",
-        help="单次提问。省略则进入 REPL。",
+        help="单次提问。省略则进入交互模式。",
     )
     args = parser.parse_args(argv)
     agent = create_agent()

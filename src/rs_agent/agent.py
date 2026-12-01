@@ -25,9 +25,9 @@ def resolve_model(model: str | None = None) -> str | None:
 
 
 def create_agent(model: str | None = None) -> Agent:
-    """构造 Agent，并通过 tools=[...] 注册遥感工具。
+    """构造智能体，并通过 `tools=[...]` 注册遥感工具。
 
-    模型检查推迟到真正运行时，这样在没有 API 密钥时仍可构造 Agent、
+    模型检查推迟到真正运行时，这样在没有接口密钥时仍可构造智能体、
     查看已注册工具。
     """
     return Agent(
@@ -40,7 +40,7 @@ def create_agent(model: str | None = None) -> Agent:
 
 
 def tool_names(agent: Agent) -> list[str]:
-    """列出 Agent 上已注册的函数工具名，不发起模型请求。"""
+    """列出智能体上已注册的函数工具名，不发起模型请求。"""
     names: list[str] = []
     for toolset in agent.toolsets:
         registered = getattr(toolset, "tools", None)
