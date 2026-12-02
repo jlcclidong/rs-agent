@@ -7,7 +7,7 @@ import sys
 
 from pydantic_ai import Agent
 
-from rs_agent.agent import create_agent
+from rs_agent.agent import create_agent, tool_names
 
 
 def _require_model(agent: Agent) -> None:
@@ -51,8 +51,16 @@ def main(argv: list[str] | None = None) -> int:
         nargs="*",
         help="单次提问。省略则进入交互模式。",
     )
+    parser.add_argument(
+        "--tools",
+        action="store_true",
+        help="列出已注册工具后退出，不请求模型。",
+    )
     args = parser.parse_args(argv)
     agent = create_agent()
+    if args.tools:
+        print("\n".join(tool_names(agent)))
+        return 0
     if args.prompt:
         print(run_prompt(agent, " ".join(args.prompt)))
         return 0

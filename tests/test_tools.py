@@ -9,15 +9,9 @@ import pytest
 
 from rs_agent.agent import INSTRUCTIONS, create_agent, tool_names
 from rs_agent.cli import main
-from rs_agent.tools.indices import compute_ndvi
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS_DIR = ROOT / "src" / "rs_agent" / "tools"
-
-
-def test_compute_ndvi_raises_not_implemented() -> None:
-    with pytest.raises(NotImplementedError, match="尚未实现"):
-        compute_ndvi("red.tif", "nir.tif", "ndvi.tif")
 
 
 def test_agent_registers_ndvi_tool_without_model(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -45,6 +39,59 @@ def test_instructions_forbid_invented_raster_results() -> None:
     assert "工具" in INSTRUCTIONS
     assert "不要" in INSTRUCTIONS
     assert "栅格" in INSTRUCTIONS
+    assert "辐射定标" in INSTRUCTIONS
+    assert "scene_id" in INSTRUCTIONS
+
+
+def test_ready_algorithms_are_registered_without_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MODEL", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    names = set(tool_names(create_agent()))
+    required = {
+        "compute_ndvi",
+        "compute_ndwi",
+        "compute_evi",
+        "compute_savi",
+        "radiometric_calibration",
+        "band_math",
+        "mlc_train",
+        "mlc_predict",
+        "kmeans_classify",
+        "isodata_classify",
+        "majority_filter",
+        "remove_small_patches",
+        "evaluate_accuracy_rasters",
+        "svm_standardize",
+        "svm_train",
+        "mosaic_rasters",
+        "feather_rasters",
+        "clip_raster",
+        "select_raster_bands",
+        "raster_stats",
+        "raster_percentile",
+        "raster_histogram",
+        "color_stretch",
+        "run_sixs",
+        "run_sixs_landsat8",
+        "apply_landsat8_atmosphere",
+        "apply_reflectance_atmosphere",
+        "atmospheric_landsat8_scene",
+        "rpc_fit_translation",
+        "rpc_apply_bias",
+        "point_in_polygon",
+        "landsat_band_role",
+        "list_algorithms",
+    }
+    assert required <= names
+    blocked = {
+        "ortho_correction",
+        "reference_matching",
+        "rpc_refinement",
+        "atmospheric_sentinel2",
+        "atmospheric_gf",
+        "atmospheric_landsat8",
+    }
+    assert blocked.isdisjoint(names)
 
 
 def test_tool_modules_do_not_import_agent() -> None:
@@ -64,6 +111,17 @@ def test_tool_modules_do_not_import_agent() -> None:
                 if name == "rs_agent.agent" or name.startswith("rs_agent.agent."):
                     offenders.append(f"{path.name}: {name}")
     assert offenders == []
+
+
+def test_cli_tools_does_not_need_credentials(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("MODEL", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert main(["--tools"]) == 0
+    output = capsys.readouterr().out
+    assert "compute_ndvi" in output
+    assert "radiometric_calibration" in output
 
 
 def test_cli_help_does_not_need_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
