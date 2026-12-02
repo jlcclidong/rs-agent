@@ -44,6 +44,15 @@ from rs_agent.tools.raster_ops import (
     raster_stats,
     select_raster_bands,
 )
+from rs_agent.tools.scene import (
+    atmospheric_correction_gf,
+    atmospheric_correction_landsat8,
+    atmospheric_correction_sentinel2,
+    match_reference_image,
+    orthorectify,
+    orthorectify_and_register,
+    refine_with_gcps,
+)
 
 TOOLS = [
     compute_ndvi,
@@ -81,6 +90,13 @@ TOOLS = [
     point_in_polygon,
     rpc_fit_translation,
     rpc_apply_bias,
+    atmospheric_correction_landsat8,
+    atmospheric_correction_sentinel2,
+    atmospheric_correction_gf,
+    orthorectify,
+    match_reference_image,
+    refine_with_gcps,
+    orthorectify_and_register,
     list_algorithms,
 ]
 

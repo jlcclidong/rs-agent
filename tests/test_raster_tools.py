@@ -12,7 +12,7 @@ from rasterio.transform import Affine
 from rasterio.windows import Window
 from rasterio.windows import transform as window_transform
 
-from rs_algorithms import AlgorithmUnavailable, call
+from rs_algorithms import CATALOG, call
 from rs_algorithms.radiometry import LANDSAT_C2_SR_GAIN, LANDSAT_C2_SR_OFFSET
 from rs_agent.io.jsondata import dump_json
 from rs_agent.tools.atmosphere import (
@@ -413,19 +413,17 @@ def test_landsat8_scene_runs_sixs_and_writes(tmp_path: Path) -> None:
     assert 0 <= int(values[0]) <= 10000
 
 
-def test_catalog_marks_external_algorithms_unavailable() -> None:
+def test_整景算法已可调用() -> None:
     described = {item["name"]: item["status"] for item in list_algorithms()}
-    assert described["ndvi"] == "ready"
-    assert described["radiometric_calibration"] == "ready"
-    assert described["ortho_correction"] == "external"
-    assert described["reference_matching"] == "external"
-    with pytest.raises(AlgorithmUnavailable):
-        call("ortho_correction")
-    with pytest.raises(AlgorithmUnavailable):
-        call("atmospheric_sentinel2")
-    with pytest.raises(AlgorithmUnavailable):
-        call("atmospheric_gf")
-    with pytest.raises(AlgorithmUnavailable):
-        call("rpc_refinement")
-    with pytest.raises(AlgorithmUnavailable):
-        call("reference_matching")
+    for name in (
+        "ndvi",
+        "radiometric_calibration",
+        "atmospheric_landsat8",
+        "atmospheric_sentinel2",
+        "atmospheric_gf",
+        "ortho_correction",
+        "reference_matching",
+        "rpc_refinement",
+    ):
+        assert described[name] == "ready"
+        assert CATALOG[name]["run"] is not None

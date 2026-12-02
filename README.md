@@ -164,25 +164,42 @@ python examples/run_agent.py --run "请调用已注册工具，对 red.tif 和 n
 | rpc_translation、rpc_apply | `rpc_fit_translation`、`rpc_apply_bias` |
 | point_in_polygon、landsat_band_role | 同名工具 |
 
-`atmospheric_landsat8` 在原清单里是 external，原因是整景读写还在桌面程序里。本仓库用 rasterio 补上了读写：`atmospheric_landsat8_scene` 调用包内 Landsat-8 光谱响应和像元公式。它不解析 MTL，太阳几何、增益和偏置要由调用方传入。
+`atmospheric_landsat8_scene` 仍保留，用来在已经知道增益、偏置和太阳几何时校正单个波段。
 
-## 暂未接入的 external 项
+## 整景大气校正、正射和自动配准
 
-这些项没有做成可用工具，调用 `rs_algorithms.call` 仍会抛出 `AlgorithmUnavailable`。
+这些入口按文件或目录调用，并已经注册为智能体工具。
 
-| 名称 | 原因 |
-| --- | --- |
-| atmospheric_sentinel2 | 整景流程需要哨兵光谱响应和元数据来生成 6S 输入，这些表没有在抽出的包里。像元公式可以用 `apply_reflectance_atmosphere`，已有的 6S 输入文本可以用 `run_sixs` |
-| atmospheric_gf | 高分光谱响应来自桌面程序的外部配置，包内没有这份配置。系数算好之后，同样只用 `apply_reflectance_atmosphere` |
-| ortho_correction | 桌面正射使用 GDAL 的 RPC/DEM 重采样，并可叠加参考影像匹配。几何模型和匹配参数都在桌面工程里，这里没有可对照的样例，不能把另一种重采样说成已经接上 |
-| rpc_refinement | 相似变换和仿射变换调用 OpenCV RANSAC，抽出的包只实现了平移。平移用 `rpc_fit_translation` 和 `rpc_apply_bias` |
-| reference_matching | 特征检测和 RANSAC 在 `ReferenceImageMatcher` 里，依赖桌面程序使用的 OpenCV 流程，包内没有这份实现 |
+```text
+对 /data/LC08_xxx 目录做 Landsat-8 大气校正，结果写到 /data/out
+对 /data/S2_tile 和 /data/MTD.xml 做 Sentinel-2 大气校正，结果写到 /data/s2_out
+用 /data/GF1.tiff 和 /data/GF1.xml 做高分大气校正
+用 input.tif、dem.tif 和参考 ref.tif 做正射并自动配准，输出 ortho.tif
+```
+
+对应函数是 `atmospheric_correction_landsat8`、`atmospheric_correction_sentinel2`、`atmospheric_correction_gf`、`orthorectify` 和 `orthorectify_and_register`。
+
+Landsat-8 会找 `MTL.txt` 和 `_B1.TIF` 到 `_B7.TIF`。太阳天顶角是 90 减太阳高度角，大气模式由纬度和月份决定。气溶胶光学厚度默认 0.14497，平均高程默认 0.496，没有另做反演。输出 `BandN_SR.tif` 和 `Landsat8_SR_Stacked.tif`，int16，NoData 为 -9999。
+
+哨兵-2 在 `IMG_DATA` 中查找 B02、B03、B04、B05、B06、B07、B08、B8A、B11、B12。光谱响应用源码里的 S2A 表，表观反射率是 DN/10000。输出各波段和 `Sentinel2_SR_Stacked.tif`。
+
+高分默认使用仓库里的 `RadiometricCorrectionParameter.json`，也可以传入别的配置。未指定输出时写 `{stem}_corrected.tiff`。像元先除以 10000 再套 6S 系数。XML 和 JSON 里的增益会被读出，但桌面写像元时没有使用它们，这里也没有使用。
+
+`orthorectify` 用 RPC 和 DEM 正射。参考影像只提供坐标系和分辨率。重采样可以是 nearest、bilinear、cubic。`dem_height_datum` 为 ellipsoidal 时不做垂直基准改正，为 orthometric 时请求 GDAL 做垂直基准转换。`remove_black_edge` 与桌面一样仍是空接口，传入 True 也不会裁黑边。
+
+`match_reference_image` 的默认参数与 AutomaticMatchingOptions 一致。`refine_with_gcps` 支持平移、相似和仿射。CSV 表头是 `id,name,role,ortho_pixel,ortho_line,reference_pixel,reference_line,score`。默认只改正 GeoTransform，不第二次重采样。
+
+和桌面仍有这些差别：没有图形界面；6S 只捆绑 Linux x86_64；黑边裁剪没有实现；没有外部人工检查点时，自动配准的独立点误差只作内部质量控制。正射和匹配通过 rasterio、GDAL 和 OpenCV 完成，不链接桌面程序。
+
+## 暂未接入
+
+当前没有仍标成 external 的算法。上面写明的空接口和未使用的增益，不是用另一套重采样假装已经对齐。
 
 ## 6S 平台限制
 
 `src/rs_algorithms/vendor/sixs/linux-x86_64/sixs` 是 Linux x86_64 的 6SV 1.1 可执行文件。同目录的 `lib/libgfortran.so.5` 只在启动这个程序时通过 `LD_LIBRARY_PATH` 注入，不替换系统库。许可证在 `vendor/sixs/linux-x86_64/licenses/`。
 
-在 Linux x86_64 上，`run_sixs`、`run_sixs_landsat8` 和 `atmospheric_landsat8_scene` 会自动使用这份程序。其他系统会提示找不到 6S：需要自行编译 [6SV](https://github.com/robintw/6S)，或把 `sixsV1.1` 放到 `PATH`，也可以把可执行文件路径传给 `executable`。
+在 Linux x86_64 上，`run_sixs`、`run_sixs_landsat8`、`atmospheric_landsat8_scene` 以及 Landsat-8、哨兵-2、高分整景校正会自动使用这份程序。其他系统会提示找不到 6S：需要自行编译 [6SV](https://github.com/robintw/6S)，或把 `sixsV1.1` 放到 `PATH`，也可以把可执行文件路径传给 `executable`。
 
 包内的 `vendor/sixs/examples/Example_In_1.txt` 是 6S 示例输入，用来核对 xa、xb、xc。
 

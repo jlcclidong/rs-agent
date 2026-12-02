@@ -80,18 +80,16 @@ def test_ready_algorithms_are_registered_without_model(monkeypatch: pytest.Monke
         "rpc_apply_bias",
         "point_in_polygon",
         "landsat_band_role",
+        "atmospheric_correction_landsat8",
+        "atmospheric_correction_sentinel2",
+        "atmospheric_correction_gf",
+        "orthorectify",
+        "match_reference_image",
+        "refine_with_gcps",
+        "orthorectify_and_register",
         "list_algorithms",
     }
     assert required <= names
-    blocked = {
-        "ortho_correction",
-        "reference_matching",
-        "rpc_refinement",
-        "atmospheric_sentinel2",
-        "atmospheric_gf",
-        "atmospheric_landsat8",
-    }
-    assert blocked.isdisjoint(names)
 
 
 def test_tool_modules_do_not_import_agent() -> None:

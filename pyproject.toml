@@ -37,6 +37,7 @@ rs_algorithms = [
     "vendor/sixs/linux-x86_64/licenses/6S-LICENSE.md",
     "vendor/sixs/linux-x86_64/licenses/libgfortran/RUNTIME.LIBRARY.EXCEPTION",
     "vendor/sixs/examples/Example_In_1.txt",
+    "vendor/radiometry/RadiometricCorrectionParameter.json",
 ]
 
 [tool.pytest.ini_options]

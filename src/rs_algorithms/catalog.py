@@ -10,8 +10,9 @@ would be a different algorithm.
 from __future__ import annotations
 
 from . import (
-    accuracy, atmosphere, bandmath, display, geometry, indices, landsat, mlc,
-    mosaic, postprocess, radiometry, raster_ops, rpc_bias, sixs, stats, svm, unsupervised,
+    accuracy, atmosphere, automatic, bandmath, display, geometry, indices, landsat, matching, mlc,
+    mosaic, ortho, postprocess, radiometry, raster_ops, refinement, rpc_bias, scene_correction,
+    sixs, stats, svm, unsupervised,
 )
 
 
@@ -103,25 +104,29 @@ CATALOG: dict[str, dict] = {
         "BuildTools/RemoteSensing/AtmosphericCorrection_Landsat8.cpp",
         sixs.landsat8,
     ),
-    "atmospheric_landsat8": _external(
+    "atmospheric_landsat8": _ready(
         "atmospheric_landsat8",
-        "整景读写仍在桌面程序里。6S 系数用 sixs_landsat8，像元公式用 atmospheric_landsat8_apply。",
+        "Landsat-8 产品目录：解析 MTL，逐波段 6S，写出 BandN_SR 和 Landsat8_SR_Stacked",
         "BuildTools/RemoteSensing/AtmosphericCorrection_Landsat8.cpp",
+        scene_correction.atmospheric_landsat8,
     ),
-    "atmospheric_sentinel2": _external(
+    "atmospheric_sentinel2": _ready(
         "atmospheric_sentinel2",
-        "整景读写仍在桌面程序里。把哨兵的 6S 输入文本交给 sixs，像元公式用 atmospheric_reflectance_apply。",
+        "哨兵瓦片和 XML：S2A 光谱响应，TOA=DN/10000，写出各波段和 Sentinel2_SR_Stacked",
         "BuildTools/RemoteSensing/AtmosphericCorrection_Sentinel.cpp",
+        scene_correction.atmospheric_sentinel2,
     ),
-    "atmospheric_gf": _external(
+    "atmospheric_gf": _ready(
         "atmospheric_gf",
-        "整景读写仍在桌面程序里。高分的光谱响应来自外部配置，算完系数后用 atmospheric_reflectance_apply。",
+        "高分 TIFF 与 XML，使用随包辐射参数 JSON，写出校正 TIFF",
         "BuildTools/RemoteSensing/AtmosphericCorrection_GF.cpp",
+        scene_correction.atmospheric_gf,
     ),
-    "ortho_correction": _external(
+    "ortho_correction": _ready(
         "ortho_correction",
-        "正射使用 GDAL RPC/DEM 重采样，并可选参考影像匹配。几何模型在 GDAL 里。",
+        "RPC 影像加 DEM 正射。参考影像只提供坐标系和分辨率。黑边裁剪仍为空接口",
         "BuildTools/RemoteSensing/OrthoCorrection.cpp",
+        ortho.ortho_correction,
     ),
     "rpc_translation": _ready(
         "rpc_translation",
@@ -153,15 +158,23 @@ CATALOG: dict[str, dict] = {
         "BuildTools/RemoteSensing/LandsatMTL.cpp",
         landsat.band_role,
     ),
-    "rpc_refinement": _external(
+    "rpc_refinement": _ready(
         "rpc_refinement",
-        "相似变换和仿射变换调用 OpenCV RANSAC。平移模型已抽出为 rpc_translation。正射重采样仍在 GDAL。",
+        "用 GCP 做平移、相似或仿射偏差改正，默认只更新 GeoTransform",
         "BuildTools/RemoteSensing/RPCRefinement.cpp",
+        refinement.rpc_refinement,
     ),
-    "reference_matching": _external(
+    "reference_matching": _ready(
         "reference_matching",
-        "特征匹配和 RANSAC 参数写在 ReferenceImageMatcher 里，检测器来自 OpenCV。",
+        "SIFT、比例检验、双向一致、RANSAC 和空间网格筛选",
         "BuildTools/RemoteSensing/ReferenceImageMatcher.cpp",
+        matching.reference_matching,
+    ),
+    "automatic_refinement": _ready(
+        "automatic_refinement",
+        "基准正射后自动匹配并改正地理参考。无外部检查点时精度只作内部质控",
+        "BuildTools/RemoteSensing/OrthoCorrection.cpp",
+        automatic.automatic_refinement,
     ),
 }
 

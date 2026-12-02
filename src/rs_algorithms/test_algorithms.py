@@ -6,7 +6,7 @@ import math
 import unittest
 from pathlib import Path
 
-from rs_algorithms import AlgorithmUnavailable, call
+from rs_algorithms import CATALOG, call
 from rs_algorithms.indices import calc_ndvi
 from rs_algorithms.numeric import f32
 from rs_algorithms.sixs import resolve_executable
@@ -85,11 +85,18 @@ class AlgorithmPackageTest(unittest.TestCase):
         ordered = call("select_bands", bands={1: [1], 2: [2], 3: [3]}, order=[3, 1])
         self.assertEqual(ordered, [[3], [1]])
 
-    def test_external_algorithm_is_refused(self):
-        with self.assertRaises(AlgorithmUnavailable):
-            call("atmospheric_landsat8")
-        with self.assertRaises(AlgorithmUnavailable):
-            call("ortho_correction")
+    def test_scene_algorithms_are_ready(self):
+        for name in (
+            "atmospheric_landsat8",
+            "atmospheric_sentinel2",
+            "atmospheric_gf",
+            "ortho_correction",
+            "reference_matching",
+            "rpc_refinement",
+        ):
+            self.assertEqual(CATALOG[name]["status"], "ready")
+        with self.assertRaises(KeyError):
+            call("not_a_real_algorithm")
 
     def test_sixs_matches_repository_example(self):
         try:
