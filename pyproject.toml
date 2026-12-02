@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rs-agent"
-version = "0.1.0"
-description = "遥感行业智能体起步框架，基于 Pydantic AI。"
+version = "0.2.0"
+description = "可独立安装运行的遥感智能体，内置栅格算法与 Pydantic AI 工具。"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -13,11 +13,14 @@ authors = [{ name = "李东" }]
 keywords = ["遥感", "pydantic-ai", "智能体"]
 dependencies = [
     "pydantic-ai==2.77.0",
+    "numpy==2.5.5",
+    "rasterio==1.5.2",
+    "opencv-python-headless==4.14.0.94",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=8.3",
+    "pytest==8.4.2",
 ]
 
 [project.scripts]
@@ -26,5 +29,16 @@ rs-agent = "rs_agent.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+rs_algorithms = [
+    "vendor/sixs/linux-x86_64/sixs",
+    "vendor/sixs/linux-x86_64/lib/libgfortran.so.5",
+    "vendor/sixs/linux-x86_64/lib/libgfortran.so.5.0.0",
+    "vendor/sixs/linux-x86_64/licenses/6S-LICENSE.md",
+    "vendor/sixs/linux-x86_64/licenses/libgfortran/RUNTIME.LIBRARY.EXCEPTION",
+    "vendor/sixs/examples/Example_In_1.txt",
+    "vendor/radiometry/RadiometricCorrectionParameter.json",
+]
+
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["tests", "src/rs_algorithms"]
