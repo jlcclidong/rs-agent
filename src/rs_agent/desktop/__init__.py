@@ -5,6 +5,15 @@
 ``desktop`` extra 并实际启动桌面入口时才需要 PySide6。
 """
 
+from rs_agent.desktop.conversations import (
+    Conversation,
+    ConversationMessage,
+    ConversationSummary,
+    append_message,
+    create_conversation,
+    list_conversations,
+    load_conversation,
+)
 from rs_agent.desktop.preview import (
     Preview,
     PreviewError,
@@ -24,16 +33,23 @@ from rs_agent.desktop.tasks import (
 )
 
 __all__ = [
+    "Conversation",
+    "ConversationMessage",
+    "ConversationSummary",
     "Layer",
     "Preview",
     "PreviewError",
     "RasterMetadata",
     "Task",
+    "append_message",
     "build_preview",
     "composition_options",
+    "create_conversation",
     "create_task",
     "describe_bands",
+    "list_conversations",
     "list_layers",
+    "load_conversation",
     "open_task",
     "read_raster_metadata",
     "register_layer",

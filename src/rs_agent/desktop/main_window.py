@@ -1,7 +1,9 @@
-"""rs-agent 桌面影像工作站主窗口（第一阶段）。
+"""rs-agent 桌面影像工作站主窗口（第二阶段）。
 
-窗口只负责任务、图层、元数据和快视图浏览；右侧对话区是明确的禁用占位，
-不创建对话线程、不保存消息历史，也不导入或调用模型。
+窗口负责影像、任务、图层、元数据与快视图浏览；右侧「对话 / 履历」在配置了
+``MODEL`` 时可用，并把任务内已挂文件注入后台智能体线程。没有模型时窗口仍可
+正常启动，只禁用对话输入。模型请求只在 :mod:`rs_agent.desktop.agent_worker`
+的线程里发起，主线程只负责发任务和接收信号。
 """
 
 from __future__ import annotations
@@ -34,7 +36,22 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from rs_agent.desktop.agent_worker import (
+    AgentWorker,
+    current_model_name,
+    is_model_available,
+    conversation_history_to_messages,
+)
 from rs_agent.desktop.canvas import EmptyState, LayerCard, PreviewCanvas
+from rs_agent.desktop.conversation_context import build_agent_context, capability_text
+from rs_agent.desktop.conversations import (
+    Conversation,
+    ConversationSummary,
+    append_message,
+    create_conversation,
+    list_conversations,
+    load_conversation,
+)
 from rs_agent.desktop.panels import ConversationPanel, MetadataPanel
 from rs_agent.desktop.preview import (
     DEFAULT_MAX_SIZE,
@@ -201,6 +218,8 @@ class MainWindow(QMainWindow):
         self,
         workspace_root: str | Path | None = None,
         parent: QWidget | None = None,
+        *,
+        model_available_override: bool | None = None,
     ) -> None:
         super().__init__(parent)
         self._workspace_root = (
@@ -213,6 +232,19 @@ class MainWindow(QMainWindow):
         self._current_preview: Preview | None = None
         self._known_tasks: dict[str, Task] = {}
 
+        # 只读取当前进程环境；真正的 .env 由 app.main 在创建窗口前加载。
+        self._model_available = (
+            bool(model_available_override)
+            if model_available_override is not None
+            else is_model_available()
+        )
+        self._model_name = current_model_name() if self._model_available else None
+        self._conversations: list[ConversationSummary] = []
+        self._conversation_id: str | None = None
+        self._worker: AgentWorker | None = None
+        self._pending_workers: list[AgentWorker] = []
+        self._closing = False
+
         self.setWindowTitle("rs-agent — 未命名项目")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
         self.resize(1440, 900)
@@ -220,6 +252,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._build_menus()
         self._show_empty_state()
+        self._refresh_conversation_panel()
 
     # ------------------------------------------------------------------
     # 界面搭建
@@ -467,7 +500,7 @@ class MainWindow(QMainWindow):
         title.setObjectName("SectionTitle")
         header_layout.addWidget(title)
         header_layout.addStretch(1)
-        phase = QLabel("第一阶段 · 只读占位", header)
+        phase = QLabel("第二阶段 · 对话操作", header)
         phase.setObjectName("SectionCount")
         header_layout.addWidget(phase)
         layout.addWidget(header)
@@ -476,6 +509,12 @@ class MainWindow(QMainWindow):
         divider.setObjectName("PanelDivider")
         layout.addWidget(divider)
         self.conversation_panel = ConversationPanel(panel)
+        self.conversation_panel.sendRequested.connect(self._send_conversation_message)
+        self.conversation_panel.newConversationRequested.connect(self.new_conversation)
+        self.conversation_panel.conversationSelected.connect(self.select_conversation)
+        self.conversation_panel.historyConversationSelected.connect(
+            self._show_history_conversation
+        )
         layout.addWidget(self.conversation_panel, 1)
         return panel
 
@@ -515,7 +554,9 @@ class MainWindow(QMainWindow):
         process_menu = self.menu_bar.addMenu("处理")
         for text in ("计算指数 / NDVI", "大气校正", "正射", "配准", "生成报告"):
             action = self._add_action(process_menu, text, None)
-            action.setToolTip("第一阶段尚未实现，算法接线留到后续阶段。")
+            action.setToolTip(
+                "请在右侧对话中让助手调用已注册工具；专用向导留到后续阶段。"
+            )
 
         window_menu = self.menu_bar.addMenu("窗口")
         self._add_action(window_menu, "最小化", self.showMinimized)
@@ -621,7 +662,10 @@ class MainWindow(QMainWindow):
         return task
 
     def _set_task(self, task: Task, *, load_existing: bool) -> None:
+        self._detach_worker()
         self._task = task
+        self._conversation_id = None
+        self._conversations = []
         self._clear_entries()
         if load_existing:
             for layer in list_layers(task):
@@ -635,6 +679,7 @@ class MainWindow(QMainWindow):
         if not self._entries:
             self._show_empty_state()
         self._update_title()
+        self._refresh_conversation_panel()
 
     def _make_entry(self, layer: Layer) -> LayerEntry:
         entry = LayerEntry(layer=layer)
@@ -692,6 +737,302 @@ class MainWindow(QMainWindow):
             self._show_info("尚未创建任务", "请先新建或打开一个任务。")
             return
         self._show_info("任务文件夹", str(self._task.root))
+
+    # ------------------------------------------------------------------
+    # 对话与履历
+    # ------------------------------------------------------------------
+    @property
+    def current_conversation_id(self) -> str | None:
+        """当前选中的会话标识。"""
+        return self._conversation_id
+
+    @property
+    def conversations(self) -> list[ConversationSummary]:
+        """当前任务的会话摘要列表。"""
+        return list(self._conversations)
+
+    def _metadata_by_path(self) -> dict[str, RasterMetadata | None]:
+        """收集窗口内已读取的元数据，供上下文注入复用。"""
+        return {
+            entry.layer.path: entry.metadata for entry in self._entries.values()
+        }
+
+    def build_current_context(self) -> str:
+        """生成当前任务已挂文件与已注册工具的上下文文本。"""
+        if self._task is None:
+            return ""
+        try:
+            layers = list_layers(self._task)
+        except (OSError, ValueError):
+            layers = []
+        return build_agent_context(
+            self._task,
+            layers,
+            metadata_by_path=self._metadata_by_path(),
+        )
+
+    def _model_unavailable_reason(self) -> str:
+        return "未配置 MODEL，对话已禁用；影像、任务、预览与导出仍可使用。"
+
+    def _refresh_conversation_context(self) -> None:
+        """更新已挂文件芯片和工具目录，不重建消息记录。"""
+        if self._task is None:
+            layers: list[Layer] = []
+        else:
+            try:
+                layers = list_layers(self._task)
+            except (OSError, ValueError):
+                layers = []
+        self.conversation_panel.set_attached_layers(
+            [(layer.display_name, layer.path, layer.role) for layer in layers]
+        )
+        self.conversation_panel.set_capabilities(capability_text(layers))
+
+    def _refresh_conversation_index(self) -> None:
+        """从任务文件夹重新读取会话索引并刷新短标签与履历列表。"""
+        if self._task is None:
+            self._conversations = []
+            self._conversation_id = None
+            self.conversation_panel.set_conversations([], None)
+            self.conversation_panel.set_history([], None)
+            return
+        summaries = list_conversations(self._task)
+        self._conversations = summaries
+        known = {summary.conversation_id for summary in summaries}
+        if self._conversation_id not in known:
+            self._conversation_id = summaries[0].conversation_id if summaries else None
+        self.conversation_panel.set_conversations(summaries, self._conversation_id)
+        self.conversation_panel.set_history(summaries, self._conversation_id)
+
+    def _refresh_conversation_panel(self) -> None:
+        """完整刷新模型状态、会话列表、消息和上下文。"""
+        panel = self.conversation_panel
+        panel.set_model_available(
+            self._model_available,
+            "" if self._model_available else self._model_unavailable_reason(),
+        )
+        if self._task is None:
+            self._conversations = []
+            self._conversation_id = None
+            panel.set_conversations([], None)
+            panel.set_messages([])
+            panel.set_attached_layers([])
+            panel.set_capabilities("新建或打开任务后，可在这里让助手调用已注册工具。")
+            panel.set_history([], None)
+            panel.set_history_messages([], title="")
+            return
+
+        try:
+            self._refresh_conversation_index()
+        except (OSError, ValueError) as exc:
+            self.conversation_panel.set_capabilities(f"无法读取会话索引：{exc}")
+        self._refresh_conversation_context()
+
+        if self._conversation_id:
+            try:
+                conversation = load_conversation(self._task, self._conversation_id)
+            except (OSError, ValueError) as exc:
+                panel.set_messages([])
+                panel.set_history_messages([], title=f"无法读取会话：{exc}")
+                return
+            panel.set_messages(conversation.messages)
+            panel.set_history_messages(conversation.messages, title=conversation.title)
+        else:
+            panel.set_messages([])
+            panel.set_history_messages([], title="")
+
+    def _ensure_conversation(self) -> Conversation | None:
+        """保证当前任务至少有一段会话，返回当前会话。"""
+        if self._task is None:
+            return None
+        if self._conversation_id:
+            try:
+                return load_conversation(self._task, self._conversation_id)
+            except (OSError, ValueError):
+                self._conversation_id = None
+        summaries = list_conversations(self._task)
+        if summaries:
+            self._conversation_id = summaries[0].conversation_id
+        else:
+            conversation = create_conversation(self._task)
+            self._conversation_id = conversation.conversation_id
+        self._refresh_conversation_index()
+        return load_conversation(self._task, self._conversation_id)
+
+    def new_conversation(self) -> Conversation | None:
+        """在当前任务中新开一段对话，保持已挂图层不变。"""
+        if self._worker is not None and self._worker.isRunning():
+            self._show_info("助手正在回复", "请等待当前回复结束，再新开一段对话。")
+            return None
+        if self._task is None:
+            self._show_info(
+                "尚未创建任务",
+                "请先新建或打开任务；多段对话会保存在任务文件夹的 conversations/ 中。",
+            )
+            return None
+        try:
+            conversation = create_conversation(self._task)
+        except (OSError, ValueError) as exc:
+            self._show_error("无法新开对话", str(exc))
+            return None
+        self._conversation_id = conversation.conversation_id
+        self._refresh_conversation_panel()
+        return conversation
+
+    def select_conversation(self, conversation_id: str) -> None:
+        """切换右侧显示的会话。"""
+        if self._task is None:
+            return
+        if self._worker is not None and self._worker.isRunning():
+            self._show_info("助手正在回复", "请等待当前回复结束，再切换对话。")
+            return
+        try:
+            conversation = load_conversation(self._task, conversation_id)
+        except (OSError, ValueError) as exc:
+            self._show_error("无法读取对话", str(exc))
+            return
+        self._conversation_id = conversation.conversation_id
+        self._refresh_conversation_index()
+        self.conversation_panel.set_messages(conversation.messages)
+        self.conversation_panel.set_history_messages(
+            conversation.messages, title=conversation.title
+        )
+
+    def _show_history_conversation(self, conversation_id: str) -> None:
+        """在履历页回看指定会话，不切换当前正在使用的对话。"""
+        if self._task is None:
+            return
+        try:
+            conversation = load_conversation(self._task, conversation_id)
+        except (OSError, ValueError) as exc:
+            self._show_error("无法读取履历", str(exc))
+            return
+        self.conversation_panel.set_history_messages(
+            conversation.messages, title=conversation.title
+        )
+
+    def _send_conversation_message(self, text: str) -> None:
+        """把用户输入交给后台 worker，主线程只处理界面状态。"""
+        if not self._model_available:
+            return
+        if self._worker is not None and self._worker.isRunning():
+            return
+        message = text.strip()
+        if not message:
+            return
+        if self._task is None:
+            self._show_info(
+                "尚未创建任务",
+                "请先新建或打开任务；对话历史会写入任务文件夹的 conversations/。",
+            )
+            return
+        try:
+            conversation = self._ensure_conversation()
+            if conversation is None:
+                return
+            conversation = append_message(
+                self._task, conversation.conversation_id, "user", message
+            )
+        except (OSError, ValueError) as exc:
+            self._show_error("无法保存对话", str(exc))
+            return
+
+        self.conversation_panel.clear_input()
+        self.conversation_panel.set_messages(conversation.messages)
+        self._refresh_conversation_index()
+        self.conversation_panel.set_history_messages(
+            conversation.messages, title=conversation.title
+        )
+
+        history = conversation_history_to_messages(conversation.messages[:-1])
+        context = self.build_current_context()
+        prompt = f"{context}\n\n用户请求：\n{message}" if context else message
+        worker = AgentWorker(prompt, history, model_name=self._model_name)
+        worker.completed.connect(self._on_agent_completed)
+        worker.failed.connect(self._on_agent_failed)
+        worker.finished.connect(self._on_worker_finished)
+        self._worker = worker
+        self.conversation_panel.set_running(True)
+        worker.start()
+
+    def _append_assistant_message(self, content: str) -> Conversation | None:
+        if self._task is None or self._conversation_id is None:
+            return None
+        try:
+            return append_message(
+                self._task, self._conversation_id, "assistant", content
+            )
+        except (OSError, ValueError) as exc:
+            self.conversation_panel.set_capabilities(f"无法写入对话历史：{exc}")
+            return None
+
+    def _on_agent_completed(self, text: str) -> None:
+        """worker 成功返回后写入历史并刷新界面。"""
+        if self._closing:
+            return
+        conversation = self._append_assistant_message(text)
+        self.conversation_panel.set_running(False)
+        if conversation is None:
+            return
+        self.conversation_panel.set_messages(conversation.messages)
+        self._refresh_conversation_index()
+        self.conversation_panel.set_history_messages(
+            conversation.messages, title=conversation.title
+        )
+
+    def _on_agent_failed(self, message: str) -> None:
+        """worker 失败时把可继续的说明写回对话，窗口不崩溃。"""
+        if self._closing:
+            return
+        explanation = (
+            f"对话未完成：{message}\n\n"
+            "已挂文件仍在。可以补充参数、检查模型配置后继续发送，"
+            "或换一种说法重试。"
+        )
+        conversation = self._append_assistant_message(explanation)
+        self.conversation_panel.set_running(False)
+        if conversation is None:
+            return
+        self.conversation_panel.set_messages(conversation.messages)
+        self._refresh_conversation_index()
+        self.conversation_panel.set_history_messages(
+            conversation.messages, title=conversation.title
+        )
+
+    def _on_worker_finished(self) -> None:
+        worker = self.sender()
+        if isinstance(worker, AgentWorker):
+            if worker is self._worker:
+                self._worker = None
+            worker.deleteLater()
+
+    def _forget_worker(self, worker: AgentWorker) -> None:
+        if worker in self._pending_workers:
+            self._pending_workers.remove(worker)
+
+    def _detach_worker(self, wait_ms: int = 2000) -> None:
+        """断开旧 worker 的信号并安全等待；窗口关闭时避免线程对象被提前销毁。"""
+        worker = self._worker
+        self._worker = None
+        if worker is None:
+            return
+        for signal, slot in (
+            (worker.completed, self._on_agent_completed),
+            (worker.failed, self._on_agent_failed),
+            (worker.finished, self._on_worker_finished),
+        ):
+            try:
+                signal.disconnect(slot)
+            except (RuntimeError, TypeError):
+                pass
+        if worker.isRunning():
+            worker.requestInterruption()
+            if not worker.wait(wait_ms):
+                self._pending_workers.append(worker)
+                worker.finished.connect(worker.deleteLater)
+                worker.finished.connect(lambda: self._forget_worker(worker))
+                return
+        worker.deleteLater()
 
     # ------------------------------------------------------------------
     # 影像与图层
@@ -752,6 +1093,7 @@ class MainWindow(QMainWindow):
         self._add_layer_card(entry)
         self._refresh_layers()
         self.select_layer(layer.layer_id, force=True)
+        self._refresh_conversation_context()
         return layer
 
     def select_layer(self, layer_id: str, *, force: bool = False) -> None:
@@ -1181,6 +1523,7 @@ class MainWindow(QMainWindow):
         self._add_layer_card(entry)
         self._refresh_layers()
         self.select_layer(layer.layer_id, force=True)
+        self._refresh_conversation_context()
         return written
 
     def _export_dialog(self) -> None:
@@ -1224,25 +1567,29 @@ class MainWindow(QMainWindow):
     def _show_help(self) -> None:
         self._show_info(
             "使用说明",
-            "1. 新建或打开任务，任务文件夹包含 input、results、reports。\n"
+            "1. 新建或打开任务，任务文件夹包含 input、results、reports、conversations。\n"
             "2. 打开 GeoTIFF 后，原图会登记为输入图层，快视图只做降采样读取。\n"
             "3. 可用工具栏切换拉伸与波段合成；导出会另存为新图层。\n"
-            "4. 对话与算法接线将在后续阶段提供。",
+            f"4. {self._model_unavailable_reason() if not self._model_available else '已配置 MODEL，可在右侧对话中让助手调用已注册工具；回复在后台线程生成。'}\n"
+            "5. 每段对话保存在任务文件夹的 conversations/ 中，可在「履历」回看。",
         )
 
     def _show_about(self) -> None:
         self._show_info(
             "关于 rs-agent",
-            "rs-agent 桌面影像工作站 · 第一阶段\n"
-            "任务、图层、元数据与快视图浏览。\n"
-            "本阶段不调用模型，不发起网络请求。",
+            "rs-agent 桌面影像工作站 · 第二阶段\n"
+            "任务、图层、元数据、快视图与对话操作层。\n"
+            "对话只在配置 MODEL 后启用，并只从环境读取密钥；"
+            "没有模型时其它功能仍可使用。",
         )
 
     def _wait_cursor(self) -> "_WaitCursor":
         return _WaitCursor()
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        """关闭窗口前不弹出阻塞提示，第一阶段没有未保存的对话状态。"""
+        """关闭窗口时断开并等待后台 worker，避免线程对象随窗口提前销毁。"""
+        self._closing = True
+        self._detach_worker(wait_ms=3000)
         event.accept()
 
 

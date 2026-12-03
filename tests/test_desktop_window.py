@@ -1,4 +1,4 @@
-"""无显示器下的主窗口、任务登记与对话占位测试。"""
+"""无显示器下的主窗口、任务登记与无模型对话状态测试。"""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def _write_sample(path: Path, rows: int = 120, columns: int = 160) -> np.ndarray
 
 
 def test_create_and_open_task_has_expected_directories(tmp_path: Path) -> None:
-    """新建后能重新打开，磁盘上固定存在 input/results/reports。"""
+    """新建后能重新打开，磁盘上固定存在四个子目录。"""
     task = create_task(tmp_path, "窗口任务", task_id="window-task")
     reloaded = open_task(task.root)
 
@@ -32,6 +32,7 @@ def test_create_and_open_task_has_expected_directories(tmp_path: Path) -> None:
     assert task.input_dir.is_dir()
     assert task.results_dir.is_dir()
     assert task.reports_dir.is_dir()
+    assert task.conversations_dir.is_dir()
 
 
 def test_window_opens_raster_registers_layer_and_keeps_source(
@@ -172,9 +173,19 @@ def test_band_composition_controls_use_real_bands(tmp_path: Path, qapp: object) 
         window.close()
 
 
-def test_conversation_panel_is_disabled_placeholder(qapp: object) -> None:
-    """第一阶段对话区禁用，且桌面模块不包含模型调用或对话线程。"""
-    window = MainWindow()
+def test_no_model_disables_conversation_but_keeps_workspace_usable(
+    tmp_path: Path, qapp: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """没有 MODEL 时窗口仍能启动，对话禁用，但影像、任务、元数据和快视图可用。"""
+    monkeypatch.delenv("MODEL", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+
+    source = tmp_path / "no-model.tif"
+    _write_sample(source, rows=60, columns=80)
+    before = source.read_bytes()
+
+    window = MainWindow(workspace_root=tmp_path / "workspace")
     try:
         panel = window.conversation_panel
         assert panel.count() == 2
@@ -184,18 +195,122 @@ def test_conversation_panel_is_disabled_placeholder(qapp: object) -> None:
         ]
         assert panel.conversation_input.isEnabled() is False
         assert panel.send_button.isEnabled() is False
-        assert window.export_button.isEnabled() is False
+        assert "未配置 MODEL" in panel.model_status_label.text()
+        assert "对话已禁用" in panel.model_status_label.text()
+        assert "第一阶段" not in panel.model_status_label.text()
 
-        source = inspect.getsource(main_window_module)
-        assert "pydantic_ai" not in source
-        assert "create_agent" not in source
-        assert "QThread" not in source
-        assert not hasattr(window, "message_history")
+        layer = window.open_raster(source)
+        qapp.processEvents()  # type: ignore[attr-defined]
+        task = window.current_task
+        assert task is not None
+        assert task.conversations_dir.is_dir()
+        assert [item.layer_id for item in list_layers(task)] == [layer.layer_id]
+        assert source.read_bytes() == before
+        assert window.current_preview is not None
+        assert window.metadata_panel.name_label.text() == "no-model.tif"
+        assert window.metadata_panel._values["size"].text() == "80 × 60 像元"
+        assert window.status_label.text().startswith("预览 ")
+
+        context = window.build_current_context()
+        assert "no-model.tif" in context
+        assert str(source.resolve()) in context
+        assert "compute_ndvi" in context
+        assert "已挂上的文件" in context
+
+        attached_text = " ".join(label.text() for label in panel.attached_labels)
+        assert "no-model.tif" in attached_text
     finally:
         window.close()
 
 
-def test_desktop_entrypoint_smoke_returns_zero(qapp: object) -> None:
-    """启动入口在 offscreen 下创建窗口并正常返回。"""
+def test_gui_event_handling_never_calls_run_sync() -> None:
+    """run_sync 只允许出现在 worker 模块，主窗口只发任务和接收信号。"""
+    window_source = inspect.getsource(main_window_module)
+    assert "run_sync" not in window_source
+    assert "pydantic_ai" not in window_source
+    assert "create_agent" not in window_source
+
+    from rs_agent.desktop import agent_worker
+
+    worker_source = inspect.getsource(agent_worker)
+    assert "run_sync" in worker_source
+    assert "QThread" in worker_source
+
+
+def test_main_window_does_not_load_local_dotenv(
+    tmp_path: Path, qapp: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MainWindow 默认构造只读当前进程环境，不读取工作目录里的真实 .env。"""
+    monkeypatch.delenv("MODEL", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    (tmp_path / ".env").write_text("MODEL=fake:from-dotenv\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+
+    window = MainWindow(workspace_root=tmp_path / "workspace")
+    try:
+        assert window.conversation_panel.conversation_input.isEnabled() is False
+        assert "未配置 MODEL" in window.conversation_panel.model_status_label.text()
+    finally:
+        window.close()
+
+
+def test_model_availability_can_be_injected(qapp: object) -> None:
+    """窗口接受可注入的可用性判断，测试无需读取真实 .env。"""
+    window = MainWindow(model_available_override=True)
+    try:
+        panel = window.conversation_panel
+        assert panel.conversation_input.isEnabled() is True
+        assert "模型已配置" in panel.model_status_label.text()
+    finally:
+        window.close()
+
+
+def test_new_conversation_keeps_task_layers_and_context(
+    tmp_path: Path, qapp: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """同一任务可有多段对话；新对话仍保留已挂图层和上下文。"""
+    monkeypatch.delenv("MODEL", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    source = tmp_path / "shared.tif"
+    _write_sample(source, rows=40, columns=50)
+
+    window = MainWindow(workspace_root=tmp_path / "workspace")
+    try:
+        window.open_raster(source)
+        task = window.current_task
+        assert task is not None
+
+        first = window.new_conversation()
+        second = window.new_conversation()
+        assert first is not None and second is not None
+        assert first.conversation_id != second.conversation_id
+        assert [item.conversation_id for item in window.conversations] == [
+            first.conversation_id,
+            second.conversation_id,
+        ]
+        assert window.current_conversation_id == second.conversation_id
+        assert [layer.path for layer in list_layers(task)] == [str(source.resolve())]
+
+        window.select_conversation(first.conversation_id)
+        assert window.current_conversation_id == first.conversation_id
+        context = window.build_current_context()
+        assert "shared.tif" in context
+        assert str(source.resolve()) in context
+        attached_text = " ".join(
+            label.text() for label in window.conversation_panel.attached_labels
+        )
+        assert "shared.tif" in attached_text
+    finally:
+        window.close()
+
+
+def test_desktop_entrypoint_smoke_returns_zero(
+    qapp: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """启动入口在无 MODEL 且不读取真实 .env 时仍返回 0。"""
+    monkeypatch.delenv("MODEL", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr("rs_agent.desktop.app.load_local_env", lambda: [])
+
     assert desktop_main(["--smoke-test"]) == 0
     assert desktop_main(["--help"]) == 0

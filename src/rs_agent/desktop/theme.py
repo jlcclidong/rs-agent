@@ -418,4 +418,59 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
     border: none;
     background: {PANEL};
 }}
+
+/* 第二阶段对话操作层 */
+#ConversationTabBar {{
+    background: transparent;
+}}
+#ConversationTabBar::tab {{
+    background: transparent;
+    color: {TEXT_FAINT};
+    padding: 3px 9px;
+    margin-right: 3px;
+    border: 1px solid transparent;
+    border-radius: 10px;
+}}
+#ConversationTabBar::tab:selected {{
+    background: {SAGE_WASH};
+    color: {SAGE_BRIGHT};
+    border-color: {SAGE_DARK};
+}}
+#ConversationTabBar::tab:hover {{
+    color: {TEXT};
+    border-color: {BORDER};
+}}
+#ConversationTranscript, #HistoryTranscript {{
+    background: {PANEL_RAISED};
+    border: 1px solid {BORDER};
+    border-radius: 5px;
+    padding: 6px;
+    color: {TEXT};
+}}
+#HistoryList {{
+    background: {PANEL_RAISED};
+    border: 1px solid {BORDER};
+    border-radius: 5px;
+    color: {TEXT_MUTED};
+    outline: none;
+}}
+#HistoryList::item {{
+    padding: 5px 7px;
+}}
+#HistoryList::item:selected {{
+    background: {SAGE_WASH};
+    color: {TEXT};
+}}
+#FileChip {{
+    background: {PANEL_RAISED};
+    border: 1px solid {BORDER};
+    border-radius: 9px;
+    color: {TEXT_MUTED};
+    padding: 2px 7px;
+    font-size: 11px;
+}}
+#AttachedScroll {{
+    background: transparent;
+    border: none;
+}}
 """

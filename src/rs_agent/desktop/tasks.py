@@ -17,7 +17,7 @@ from typing import Any
 
 TASK_METADATA_FILE = "task.json"
 LAYER_REGISTRY_FILE = "layers.json"
-TASK_SUBDIRECTORIES = ("input", "results", "reports")
+TASK_SUBDIRECTORIES = ("input", "results", "reports", "conversations")
 DEFAULT_LAYER_ROLE = "input"
 
 
@@ -80,6 +80,11 @@ class Task:
     def reports_dir(self) -> Path:
         """报告目录。"""
         return self.root / "reports"
+
+    @property
+    def conversations_dir(self) -> Path:
+        """任务内多段对话与履历目录。"""
+        return self.root / "conversations"
 
     @property
     def metadata_path(self) -> Path:

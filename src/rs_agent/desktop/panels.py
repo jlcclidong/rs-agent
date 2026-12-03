@@ -1,21 +1,34 @@
-"""左侧元数据面板与右侧占位面板。"""
+"""左侧元数据面板与右侧「对话 / 履历」操作层。"""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+import html
+from collections.abc import Sequence
+
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
+    QScrollArea,
+    QTabBar,
     QTabWidget,
+    QTextBrowser,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
 
+from rs_agent.desktop.conversations import (
+    ConversationMessage,
+    ConversationSummary,
+)
 from rs_agent.desktop.raster_metadata import RasterMetadata
+from rs_agent.desktop.theme import SAGE, SAGE_BRIGHT, TEXT, TEXT_FAINT, TEXT_MUTED
 
 
 def _driver_text(metadata: RasterMetadata) -> str:
@@ -155,91 +168,356 @@ class MetadataPanel(QFrame):
             label.setToolTip("")
 
 
-class ConversationPanel(QTabWidget):
-    """右侧「对话 / 履历」占位面板。
+def _short_title(title: str, limit: int = 10) -> str:
+    """把会话标题压缩成右侧短标签。"""
+    text = title.strip() or "未命名对话"
+    return text if len(text) <= limit else f"{text[: limit - 1]}…"
 
-    第一阶段只提供禁用占位，不创建线程、消息历史，也不导入任何模型代码。
+
+def _messages_html(messages: Sequence[ConversationMessage], empty_hint: str) -> str:
+    """把消息渲染成紧凑的工作台文本，不使用大面积聊天气泡。"""
+    if not messages:
+        return (
+            f'<p style="color:{TEXT_FAINT}; margin:0;">'
+            f"{html.escape(empty_hint)}</p>"
+        )
+    blocks: list[str] = []
+    for message in messages:
+        if message.role == "user":
+            role, color = "你", TEXT_MUTED
+        else:
+            role, color = "助手", SAGE_BRIGHT
+        content = html.escape(message.content).replace("\n", "<br/>")
+        blocks.append(
+            f'<p style="margin:0 0 10px 0; color:{TEXT};">'
+            f'<span style="color:{color}; font-weight:600;">{role}</span><br/>'
+            f"{content}</p>"
+        )
+    return "".join(blocks)
+
+
+class ConversationPanel(QTabWidget):
+    """右侧对话与履历操作层。
+
+    面板本身不导入智能体、不创建线程；主窗口通过信号把输入交给后台 worker。
+    没有模型时输入与发送按钮禁用，但面板仍显示任务内的已挂文件和可用工具目录。
     """
+
+    sendRequested = Signal(str)
+    newConversationRequested = Signal()
+    conversationSelected = Signal(str)
+    historyConversationSelected = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self._model_available = False
+        self._model_reason = "未配置 MODEL，对话已禁用。"
+        self._running = False
+        self._messages: list[ConversationMessage] = []
+        self._conversation_ids: list[str] = []
+        self.attached_labels: list[QLabel] = []
+
         self.setObjectName("PanelTab")
-        self.setTabToolTip(0, "下一阶段再接入对话")
+        self.setTabToolTip(0, "在当前任务中向助手描述操作")
+        self.setTabToolTip(1, "回看任务内保存的多段对话")
         self.addTab(self._build_conversation_tab(), "对话")
         self.addTab(self._build_history_tab(), "履历")
+        self._refresh_interaction()
 
+    # ------------------------------------------------------------------
+    # 对话页
+    # ------------------------------------------------------------------
     def _build_conversation_tab(self) -> QWidget:
         page = QWidget(self)
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(14, 12, 14, 14)
-        layout.setSpacing(10)
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(8)
 
+        heading_row = QHBoxLayout()
         heading = QLabel("工作台助手", page)
         heading.setObjectName("SectionTitle")
-        layout.addWidget(heading)
-
-        note = QLabel(
-            "下一阶段再接入对话。本版本只提供任务、图层与快视图，"
-            "不会调用模型，也不会发送请求。",
-            page,
+        heading_row.addWidget(heading)
+        heading_row.addStretch(1)
+        self.new_conversation_button = QPushButton("＋ 新对话", page)
+        self.new_conversation_button.setObjectName("OutlineButton")
+        self.new_conversation_button.setToolTip("在当前任务中新开一段对话，已挂图层保持不变")
+        self.new_conversation_button.clicked.connect(
+            self.newConversationRequested.emit
         )
-        note.setObjectName("PlaceholderNote")
-        note.setWordWrap(True)
-        layout.addWidget(note)
+        heading_row.addWidget(self.new_conversation_button)
+        layout.addLayout(heading_row)
 
-        chips = QGridLayout()
-        chips.setHorizontalSpacing(6)
-        chips.setVerticalSpacing(6)
-        actions = [
-            "计算指数 / NDVI",
-            "大气校正",
-            "正射",
-            "配准",
-            "导出",
-            "生成报告",
-        ]
-        for index, text in enumerate(actions):
-            chip = QPushButton(text, page)
-            chip.setObjectName("ActionChip")
-            chip.setEnabled(False)
-            chip.setToolTip("第一阶段尚未实现；算法接线留到后续阶段。")
-            chips.addWidget(chip, index // 2, index % 2)
-        layout.addLayout(chips)
-        layout.addStretch(1)
+        self.model_status_label = QLabel(page)
+        self.model_status_label.setObjectName("PlaceholderNote")
+        self.model_status_label.setWordWrap(True)
+        layout.addWidget(self.model_status_label)
+
+        self.conversation_tabs = QTabBar(page)
+        self.conversation_tabs.setObjectName("ConversationTabBar")
+        self.conversation_tabs.setExpanding(False)
+        self.conversation_tabs.setDrawBase(False)
+        self.conversation_tabs.setUsesScrollButtons(True)
+        self.conversation_tabs.setElideMode(Qt.ElideRight)
+        self.conversation_tabs.tabBarClicked.connect(self._on_conversation_tab)
+        layout.addWidget(self.conversation_tabs)
+
+        self.transcript = QTextBrowser(page)
+        self.transcript.setObjectName("ConversationTranscript")
+        self.transcript.setOpenExternalLinks(False)
+        self.transcript.setMinimumHeight(150)
+        layout.addWidget(self.transcript, 1)
+
+        self.capability_label = QLabel(page)
+        self.capability_label.setObjectName("PlaceholderNote")
+        self.capability_label.setWordWrap(True)
+        self.capability_label.setMaximumHeight(58)
+        self.capability_label.setToolTip("列出当前任务可用的已注册工具；不会发起模型请求")
+        layout.addWidget(self.capability_label)
+
+        self.attached_scroll = QScrollArea(page)
+        self.attached_scroll.setObjectName("AttachedScroll")
+        self.attached_scroll.setWidgetResizable(True)
+        self.attached_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.attached_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.attached_scroll.setMaximumHeight(34)
+        self.attached_container = QWidget(self.attached_scroll)
+        self.attached_layout = QHBoxLayout(self.attached_container)
+        self.attached_layout.setContentsMargins(0, 0, 0, 0)
+        self.attached_layout.setSpacing(5)
+        self.attached_layout.addStretch(1)
+        self.attached_scroll.setWidget(self.attached_container)
+        self.set_attached_layers([])
+        layout.addWidget(self.attached_scroll)
 
         self.conversation_input = QTextEdit(page)
         self.conversation_input.setObjectName("conversation_input")
-        self.conversation_input.setPlaceholderText("下一阶段再接入对话")
-        self.conversation_input.setFixedHeight(78)
-        self.conversation_input.setEnabled(False)
+        self.conversation_input.setFixedHeight(74)
+        self.conversation_input.setPlaceholderText("描述要对已挂文件执行的操作…")
+        self.conversation_input.textChanged.connect(self._update_send_enabled)
         layout.addWidget(self.conversation_input)
 
         footer = QHBoxLayout()
-        status = QLabel("模型未连接 · 本阶段禁用", page)
-        status.setObjectName("PlaceholderNote")
-        footer.addWidget(status)
-        footer.addStretch(1)
+        self.status_label = QLabel(page)
+        self.status_label.setObjectName("PlaceholderNote")
+        self.status_label.setWordWrap(True)
+        footer.addWidget(self.status_label, 1)
         self.send_button = QPushButton("发送", page)
-        self.send_button.setEnabled(False)
-        self.send_button.setToolTip("下一阶段再接入对话。")
+        self.send_button.setObjectName("PrimaryButton")
+        self.send_button.setMinimumWidth(68)
+        self.send_button.clicked.connect(self._on_send_clicked)
         footer.addWidget(self.send_button)
         layout.addLayout(footer)
         return page
 
+    def _on_conversation_tab(self, index: int) -> None:
+        if index < 0:
+            return
+        conversation_id = self.conversation_tabs.tabData(index)
+        if conversation_id is None:
+            self.newConversationRequested.emit()
+            return
+        self.conversationSelected.emit(str(conversation_id))
+
+    def _on_send_clicked(self) -> None:
+        text = self.conversation_input.toPlainText().strip()
+        if not text or not self.send_button.isEnabled():
+            return
+        self.sendRequested.emit(text)
+
+    def _update_send_enabled(self) -> None:
+        self.send_button.setEnabled(
+            self._model_available
+            and not self._running
+            and bool(self.conversation_input.toPlainText().strip())
+        )
+
+    def _refresh_interaction(self) -> None:
+        editable = self._model_available and not self._running
+        self.conversation_input.setEnabled(editable)
+        if self._model_available:
+            self.conversation_input.setPlaceholderText("描述要对已挂文件执行的操作…")
+        else:
+            self.conversation_input.setPlaceholderText("未配置 MODEL，对话已禁用")
+        self.new_conversation_button.setEnabled(not self._running)
+        self._update_send_enabled()
+        if not self._model_available:
+            status = self._model_reason or "未配置 MODEL，对话已禁用。"
+        elif self._running:
+            status = "助手正在后台处理，界面可继续浏览图层。"
+        else:
+            status = "模型已配置 · 密钥只从环境读取，不会显示在界面。"
+        self.status_label.setText(status)
+        self.model_status_label.setText(status)
+
+    def input_text(self) -> str:
+        """返回输入框中的文本。"""
+        return self.conversation_input.toPlainText()
+
+    def clear_input(self) -> None:
+        """清空输入框，发送成功后由主窗口调用。"""
+        self.conversation_input.clear()
+
+    # ------------------------------------------------------------------
+    # 会话、消息与上下文
+    # ------------------------------------------------------------------
+    def set_model_available(self, available: bool, reason: str = "") -> None:
+        """更新模型可用状态；只显示「已配置/未配置」，不显示任何密钥。"""
+        self._model_available = bool(available)
+        if reason:
+            self._model_reason = reason
+        self._refresh_interaction()
+
+    def set_running(self, running: bool) -> None:
+        """在后台运行期间禁用发送，避免并发请求。"""
+        self._running = bool(running)
+        self._refresh_interaction()
+
+    def set_conversations(
+        self,
+        summaries: Sequence[ConversationSummary],
+        current_id: str | None,
+    ) -> None:
+        """用短标签展示任务内的多段对话。"""
+        self._conversation_ids = [item.conversation_id for item in summaries]
+        self.conversation_tabs.blockSignals(True)
+        while self.conversation_tabs.count():
+            self.conversation_tabs.removeTab(0)
+        current_index = -1
+        for summary in summaries:
+            index = self.conversation_tabs.addTab(_short_title(summary.title))
+            self.conversation_tabs.setTabData(index, summary.conversation_id)
+            self.conversation_tabs.setTabToolTip(
+                index,
+                f"{summary.title}\n{summary.updated_at}\n{summary.message_count} 条消息",
+            )
+            if summary.conversation_id == current_id:
+                current_index = index
+        plus_index = self.conversation_tabs.addTab("＋")
+        self.conversation_tabs.setTabData(plus_index, None)
+        self.conversation_tabs.setTabToolTip(plus_index, "在当前任务中新开一段对话")
+        if current_index < 0 and summaries:
+            current_index = 0
+        self.conversation_tabs.setCurrentIndex(
+            current_index if current_index >= 0 else plus_index
+        )
+        self.conversation_tabs.blockSignals(False)
+
+    def set_messages(self, messages: Sequence[ConversationMessage]) -> None:
+        """显示当前会话的消息。"""
+        self._messages = list(messages)
+        self.transcript.setHtml(
+            _messages_html(
+                self._messages,
+                "还没有消息。挂上图层后，在下方描述要对文件执行的操作。",
+            )
+        )
+        self._scroll_to_bottom(self.transcript)
+
+    def set_attached_layers(self, layers: Sequence[tuple[str, str, str]]) -> None:
+        """显示当前任务已挂上的文件芯片，路径放进提示和对话上下文。"""
+        while self.attached_layout.count():
+            item = self.attached_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self.attached_labels = []
+        if not layers:
+            hint = QLabel("未挂上文件 · 打开 GeoTIFF 后会随任务注入上下文", self.attached_container)
+            hint.setObjectName("PlaceholderNote")
+            self.attached_layout.addWidget(hint)
+            self.attached_labels.append(hint)
+        else:
+            for name, path, role in layers:
+                chip = QLabel(f"◈ {name}", self.attached_container)
+                chip.setObjectName("FileChip")
+                chip.setToolTip(f"{path}\n角色：{role}")
+                self.attached_layout.addWidget(chip)
+                self.attached_labels.append(chip)
+        self.attached_layout.addStretch(1)
+
+    def set_capabilities(self, text: str) -> None:
+        """显示「对已挂文件能做什么」的简短目录。"""
+        self.capability_label.setText(text)
+        self.capability_label.setToolTip(text)
+
+    # ------------------------------------------------------------------
+    # 履历页
+    # ------------------------------------------------------------------
     def _build_history_tab(self) -> QWidget:
         page = QWidget(self)
         layout = QVBoxLayout(page)
-        layout.setContentsMargins(14, 12, 14, 14)
+        layout.setContentsMargins(12, 10, 12, 12)
         layout.setSpacing(8)
         heading = QLabel("处理履历", page)
         heading.setObjectName("SectionTitle")
         layout.addWidget(heading)
         note = QLabel(
-            "暂无处理履历。后续阶段会在这里记录任务操作和运行结果。",
+            "多段对话按任务保存在 conversations/ 中，点选左侧条目可回看。",
             page,
         )
         note.setObjectName("PlaceholderNote")
         note.setWordWrap(True)
         layout.addWidget(note)
-        layout.addStretch(1)
+
+        self.history_list = QListWidget(page)
+        self.history_list.setObjectName("HistoryList")
+        self.history_list.setMaximumHeight(132)
+        self.history_list.itemClicked.connect(self._on_history_item)
+        layout.addWidget(self.history_list)
+
+        self.history_transcript = QTextBrowser(page)
+        self.history_transcript.setObjectName("HistoryTranscript")
+        self.history_transcript.setOpenExternalLinks(False)
+        layout.addWidget(self.history_transcript, 1)
         return page
+
+    def _on_history_item(self, item: QListWidgetItem) -> None:
+        conversation_id = item.data(Qt.UserRole)
+        if conversation_id:
+            self.historyConversationSelected.emit(str(conversation_id))
+
+    def set_history(
+        self,
+        summaries: Sequence[ConversationSummary],
+        current_id: str | None,
+    ) -> None:
+        """在履历页列出任务内所有会话。"""
+        self.history_list.blockSignals(True)
+        self.history_list.clear()
+        selected_row = -1
+        for row, summary in enumerate(summaries):
+            item = QListWidgetItem(self.history_list)
+            item.setText(f"{summary.title} · {summary.message_count} 条")
+            item.setToolTip(f"{summary.updated_at}\n{summary.conversation_id}")
+            item.setData(Qt.UserRole, summary.conversation_id)
+            if summary.conversation_id == current_id:
+                selected_row = row
+        if summaries and selected_row >= 0:
+            self.history_list.setCurrentRow(selected_row)
+        self.history_list.blockSignals(False)
+
+    def set_history_messages(
+        self,
+        messages: Sequence[ConversationMessage],
+        *,
+        title: str = "",
+    ) -> None:
+        """在履历页显示某一会话的消息。"""
+        prefix = f"{title}\n\n" if title else ""
+        body = _messages_html(
+            messages,
+            "这段会话还没有消息。",
+        )
+        prefix_html = (
+            f'<p style="color:{SAGE}; font-weight:600; margin:0 0 8px 0;">'
+            f"{html.escape(prefix.strip())}</p>"
+            if prefix.strip()
+            else ""
+        )
+        self.history_transcript.setHtml(prefix_html + body)
+        self._scroll_to_bottom(self.history_transcript)
+
+    @staticmethod
+    def _scroll_to_bottom(browser: QTextBrowser) -> None:
+        bar = browser.verticalScrollBar()
+        bar.setValue(bar.maximum())

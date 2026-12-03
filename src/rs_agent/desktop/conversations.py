@@ -1,0 +1,305 @@
+"""任务内的多段对话与本地履历。
+
+对话按任务保存在 ``<任务目录>/conversations/``：``index.json`` 记录会话索引，
+每个会话一个 JSON 文件。写入沿用任务元数据的做法，先写临时文件再 ``os.replace``，
+避免留下写了一半的历史。这里只保存纯文本消息，不保存任何密钥或模型请求参数。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from rs_agent.desktop.tasks import Task
+
+CONVERSATIONS_DIRECTORY = "conversations"
+CONVERSATION_INDEX_FILE = "index.json"
+CONVERSATION_ROLES = frozenset({"user", "assistant"})
+
+
+def _now_iso() -> str:
+    """返回带时区的 UTC 时间字符串。"""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _validate_conversation_id(conversation_id: str) -> str:
+    """拒绝会逃出 conversations 目录的会话标识。"""
+    chosen = conversation_id.strip()
+    if not chosen or chosen in {".", ".."}:
+        raise ValueError("会话标识不能为空，也不能是 . 或 ..")
+    if "/" in chosen or "\\" in chosen or Path(chosen).is_absolute():
+        raise ValueError("会话标识不能包含路径分隔符，也不能是绝对路径")
+    if Path(chosen).name != chosen:
+        raise ValueError("会话标识必须是单级文件名")
+    return chosen
+
+
+def conversations_dir(task: Task) -> Path:
+    """返回任务的对话目录，不存在时创建。"""
+    folder = task.root / CONVERSATIONS_DIRECTORY
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def conversation_path(task: Task, conversation_id: str) -> Path:
+    """返回单个会话 JSON 的路径。"""
+    chosen = _validate_conversation_id(conversation_id)
+    return conversations_dir(task) / f"{chosen}.json"
+
+
+def _index_path(task: Task) -> Path:
+    return conversations_dir(task) / CONVERSATION_INDEX_FILE
+
+
+def _write_json(path: Path, payload: Any) -> None:
+    """先写临时文件再替换，避免留下写了一半的 JSON。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _read_json(path: Path, description: str) -> Any:
+    """读取 JSON，并把格式或权限问题转成明确的 ValueError。"""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise ValueError(f"找不到{description}：{path}") from exc
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"无法读取{description}：{path}（{exc}）") from exc
+
+
+@dataclass(frozen=True)
+class ConversationMessage:
+    """会话中的一条纯文本消息。"""
+
+    role: str
+    content: str
+    created_at: str
+
+    def to_dict(self) -> dict[str, str]:
+        """转换成可写入会话 JSON 的普通字典。"""
+        return {
+            "role": self.role,
+            "content": self.content,
+            "created_at": self.created_at,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> "ConversationMessage":
+        """从会话 JSON 恢复一条消息。"""
+        role = str(payload.get("role", ""))
+        if role not in CONVERSATION_ROLES:
+            raise ValueError(f"会话消息角色不正确：{role!r}")
+        content = payload.get("content")
+        if not isinstance(content, str):
+            raise ValueError("会话消息内容必须是文本")
+        return cls(
+            role=role,
+            content=content,
+            created_at=str(payload.get("created_at") or ""),
+        )
+
+
+@dataclass(frozen=True)
+class ConversationSummary:
+    """会话索引中的一项，供右侧短标签和履历列表使用。"""
+
+    conversation_id: str
+    title: str
+    created_at: str
+    updated_at: str
+    message_count: int
+
+    def to_dict(self) -> dict[str, Any]:
+        """转换成可写入 index.json 的普通字典。"""
+        return {
+            "conversation_id": self.conversation_id,
+            "title": self.title,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "message_count": self.message_count,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> "ConversationSummary":
+        """从 index.json 恢复会话摘要。"""
+        try:
+            return cls(
+                conversation_id=_validate_conversation_id(
+                    str(payload["conversation_id"])
+                ),
+                title=str(payload.get("title") or "未命名对话"),
+                created_at=str(payload.get("created_at") or ""),
+                updated_at=str(payload.get("updated_at") or ""),
+                message_count=int(payload.get("message_count") or 0),
+            )
+        except KeyError as exc:
+            raise ValueError(f"会话索引缺少字段：{exc}") from exc
+
+
+@dataclass
+class Conversation:
+    """一段完整对话及其消息。"""
+
+    conversation_id: str
+    title: str
+    created_at: str
+    updated_at: str
+    messages: list[ConversationMessage] = field(default_factory=list)
+
+    @property
+    def summary(self) -> ConversationSummary:
+        """生成索引所需的摘要。"""
+        return ConversationSummary(
+            conversation_id=self.conversation_id,
+            title=self.title,
+            created_at=self.created_at,
+            updated_at=self.updated_at,
+            message_count=len(self.messages),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """转换成可写入会话 JSON 的普通字典。"""
+        return {
+            "conversation_id": self.conversation_id,
+            "title": self.title,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "messages": [message.to_dict() for message in self.messages],
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> "Conversation":
+        """从会话 JSON 恢复完整对话。"""
+        raw_messages = payload.get("messages", [])
+        if not isinstance(raw_messages, list):
+            raise ValueError("会话消息列表格式不正确")
+        messages: list[ConversationMessage] = []
+        for entry in raw_messages:
+            if not isinstance(entry, dict):
+                raise ValueError("会话消息格式不正确")
+            messages.append(ConversationMessage.from_dict(entry))
+        return cls(
+            conversation_id=_validate_conversation_id(
+                str(payload["conversation_id"])
+            ),
+            title=str(payload.get("title") or "未命名对话"),
+            created_at=str(payload.get("created_at") or ""),
+            updated_at=str(payload.get("updated_at") or ""),
+            messages=messages,
+        )
+
+
+def list_conversations(task: Task) -> list[ConversationSummary]:
+    """按索引顺序列出任务中的会话。"""
+    path = _index_path(task)
+    if not path.exists():
+        return []
+    payload = _read_json(path, "会话索引")
+    if isinstance(payload, dict):
+        entries = payload.get("conversations", [])
+    elif isinstance(payload, list):
+        entries = payload
+    else:
+        raise ValueError(f"会话索引格式不正确：{path}")
+    if not isinstance(entries, list):
+        raise ValueError(f"会话索引格式不正确：{path}")
+    summaries: list[ConversationSummary] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError(f"会话索引记录格式不正确：{path}")
+        summaries.append(ConversationSummary.from_dict(entry))
+    return summaries
+
+
+def _write_index(task: Task, summaries: list[ConversationSummary]) -> None:
+    _write_json(
+        _index_path(task),
+        {"conversations": [summary.to_dict() for summary in summaries]},
+    )
+
+
+def create_conversation(
+    task: Task,
+    *,
+    title: str | None = None,
+    conversation_id: str | None = None,
+) -> Conversation:
+    """在任务中新建一段对话，并把摘要写入索引。"""
+    summaries = list_conversations(task)
+    chosen_id = _validate_conversation_id(conversation_id or uuid.uuid4().hex)
+    path = conversation_path(task, chosen_id)
+    if path.exists():
+        raise FileExistsError(f"会话文件已存在：{path}")
+    chosen_title = (title or "").strip() or f"对话 {len(summaries) + 1}"
+    timestamp = _now_iso()
+    conversation = Conversation(
+        conversation_id=chosen_id,
+        title=chosen_title,
+        created_at=timestamp,
+        updated_at=timestamp,
+    )
+    _write_json(path, conversation.to_dict())
+    summaries.append(conversation.summary)
+    _write_index(task, summaries)
+    return conversation
+
+
+def load_conversation(task: Task, conversation_id: str) -> Conversation:
+    """从任务文件夹重新读取一段对话。"""
+    path = conversation_path(task, conversation_id)
+    payload = _read_json(path, "会话历史")
+    if not isinstance(payload, dict):
+        raise ValueError(f"会话历史格式不正确：{path}")
+    try:
+        conversation = Conversation.from_dict(payload)
+    except KeyError as exc:
+        raise ValueError(f"会话历史缺少字段：{exc}") from exc
+    if conversation.conversation_id != _validate_conversation_id(conversation_id):
+        raise ValueError(f"会话标识与文件名不一致：{path}")
+    return conversation
+
+
+def append_message(
+    task: Task,
+    conversation_id: str,
+    role: str,
+    content: str,
+    *,
+    created_at: str | None = None,
+) -> Conversation:
+    """向会话追加一条消息，并同步更新会话文件与索引。"""
+    if role not in CONVERSATION_ROLES:
+        raise ValueError(f"不支持的消息角色：{role!r}")
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("消息内容不能为空")
+    conversation = load_conversation(task, conversation_id)
+    conversation.messages.append(
+        ConversationMessage(
+            role=role,
+            content=content,
+            created_at=created_at or _now_iso(),
+        )
+    )
+    conversation.updated_at = _now_iso()
+    _write_json(conversation_path(task, conversation_id), conversation.to_dict())
+    summaries = list_conversations(task)
+    updated: list[ConversationSummary] = []
+    found = False
+    for summary in summaries:
+        if summary.conversation_id == conversation_id:
+            updated.append(conversation.summary)
+            found = True
+        else:
+            updated.append(summary)
+    if not found:
+        updated.append(conversation.summary)
+    _write_index(task, updated)
+    return conversation
