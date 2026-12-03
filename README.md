@@ -9,6 +9,7 @@
 - Python 3.11 或更高版本
 - 运行依赖固定为 `pydantic-ai==2.77.0`、`numpy==2.5.5`、`rasterio==1.5.2`、`opencv-python-headless==4.14.0.94`
 - 测试依赖为 `pytest==8.4.2`
+- 桌面工作站依赖为可选的 `PySide6==6.8.3`，只在安装 `desktop` extra 时引入
 
 不使用 Pydantic AI Gateway、Logfire 或 pydantic-ai-harness。模型标识和接口密钥只从环境变量读取。没有密钥时，仍然可以做栅格计算、列出工具和运行测试。
 
@@ -29,6 +30,48 @@ uv venv
 source .venv/bin/activate
 uv pip install -e ".[dev]"
 ```
+
+## 桌面影像工作站（第一阶段）
+
+桌面壳是同一个 `rs-agent` 包里的可选组件，安装时不会让纯命令行环境强依赖 Qt：
+
+```bash
+pip install -e ".[desktop]"
+# 需要同时跑测试时：
+pip install -e ".[dev,desktop]"
+```
+
+启动窗口：
+
+```bash
+rs-agent-desktop
+# 或者：
+python -m rs_agent.desktop
+# 启动时直接打开一幅 GeoTIFF：
+rs-agent-desktop /data/影像.tif
+```
+
+无显示器环境可做离屏启动冒烟：
+
+```bash
+QT_QPA_PLATFORM=offscreen rs-agent-desktop --smoke-test
+QT_QPA_PLATFORM=offscreen python -m rs_agent.desktop --smoke-test
+```
+
+`--smoke-test` 会创建窗口、处理一次事件后正常退出，返回码为 0。`--help` 只打印用法，不要求图形环境。
+
+第一阶段提供：
+
+- 新建/打开任务，任务文件夹固定包含 `input/`、`results/`、`reports/`；
+- 打开本地 GeoTIFF 并登记为输入图层；原文件只读，不会被覆盖；
+- 查看图层列表、真实元数据、快视图、比例尺、总览和状态栏；
+- 按文件实际波段切换灰度、真彩色、假彩色或自定义波段；
+- 线性分位拉伸（默认 2–98%）；
+- 导出当前快视图为新的 GeoTIFF，并登记为结果图层。
+
+本阶段不要求 `MODEL`，不会发起网络请求，也不会调用模型。右侧「对话 / 履历」只是禁用占位；对话 worker、消息历史、NDVI 等算法接线留到后续阶段。仓库目前没有附带样例栅格，因此空状态里的「样例」按钮保持禁用，请打开本地 GeoTIFF。
+
+桌面字体优先使用 Noto Sans CJK SC，并回退到 Noto Sans、Segoe UI、微软雅黑等本机字体；字体缺失时使用 Qt 默认字体。窗口支持 Linux 与 Windows，在无显示器测试中使用 Qt 的 `offscreen` 平台插件。
 
 ## 不调用模型，直接算指数
 
@@ -209,11 +252,12 @@ Landsat-8 会找 `MTL.txt` 和 `_B1.TIF` 到 `_B7.TIF`。太阳天顶角是 90 �
 pytest
 ```
 
-测试不调用大模型，也不需要接口密钥。它们会运行抽出的 `rs_algorithms` 原有用例，并检查 GeoTIFF 读写、指数、辐射定标和工具注册。当前环境如果是 Linux x86_64，还会实际运行捆绑的 6S。
+测试不调用大模型，也不需要接口密钥。它们会运行抽出的 `rs_algorithms` 原有用例，并检查 GeoTIFF 读写、指数、辐射定标和工具注册。桌面测试会在 `QT_QPA_PLATFORM=offscreen` 下构造窗口，因此需要先安装 `.[dev,desktop]`。当前环境如果是 Linux x86_64，还会实际运行捆绑的 6S。
 
 ## 代码在哪里
 
 - `src/rs_algorithms/`：抽出的数组算法，不读文件、不启动 GeoDa
 - `src/rs_agent/io/`：rasterio 读写适配
 - `src/rs_agent/tools/`：给人和智能体调用的普通函数
+- `src/rs_agent/desktop/`：桌面任务、图层、元数据、快视图与 PySide6 窗口
 - `src/rs_agent/agent.py`：把这些函数注册为 Pydantic AI 工具

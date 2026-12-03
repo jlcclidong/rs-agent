@@ -1,0 +1,1256 @@
+"""rs-agent 桌面影像工作站主窗口（第一阶段）。
+
+窗口只负责任务、图层、元数据和快视图浏览；右侧对话区是明确的禁用占位，
+不创建对话线程、不保存消息历史，也不导入或调用模型。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import QPoint, QStandardPaths, Qt
+from PySide6.QtGui import QAction, QCloseEvent
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QMainWindow,
+    QMenu,
+    QMenuBar,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QSizeGrip,
+    QSpinBox,
+    QSplitter,
+    QStackedWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from rs_agent.desktop.canvas import EmptyState, LayerCard, PreviewCanvas
+from rs_agent.desktop.panels import ConversationPanel, MetadataPanel
+from rs_agent.desktop.preview import (
+    DEFAULT_MAX_SIZE,
+    Preview,
+    PreviewError,
+    build_preview,
+    composition_options,
+    describe_bands,
+    write_preview_geotiff,
+)
+from rs_agent.desktop.raster_metadata import RasterMetadata, read_raster_metadata
+from rs_agent.desktop.tasks import (
+    DEFAULT_LAYER_ROLE,
+    Layer,
+    Task,
+    create_task,
+    list_layers,
+    open_task,
+    register_layer,
+)
+from rs_agent.desktop.theme import SAGE, TEXT_MUTED
+
+STRETCH_OPTIONS: list[tuple[str, tuple[float, float]]] = [
+    ("线性 2–98%", (2.0, 98.0)),
+    ("线性 1–99%", (1.0, 99.0)),
+    ("线性 0–100%", (0.0, 100.0)),
+    ("线性 5–95%", (5.0, 95.0)),
+]
+
+
+def _default_bands(band_count: int) -> tuple[int, ...]:
+    """没有用户选择时的保守合成：单波段灰度或前三波段真彩色。"""
+    if band_count >= 3:
+        return (1, 2, 3)
+    return (1,)
+
+
+def _composition_name(bands: tuple[int, ...]) -> str:
+    """按波段组合给出合成方式名称。"""
+    if len(bands) == 1:
+        return "灰度"
+    if bands == (1, 2, 3):
+        return "真彩色"
+    return "假彩色"
+
+
+def _composition_label(bands: tuple[int, ...]) -> str:
+    """界面上的合成字幕，例如「假彩色 · B4-B3-B2」。"""
+    return f"{_composition_name(bands)} · {describe_bands(bands)}"
+
+
+@dataclass
+class LayerEntry:
+    """窗口内存中的一个图层及其预览状态。"""
+
+    layer: Layer
+    metadata: RasterMetadata | None = None
+    preview: Preview | None = None
+    bands: tuple[int, ...] = field(default_factory=tuple)
+    visible: bool = True
+    load_error: str = ""
+
+    @property
+    def composition(self) -> str:
+        """当前合成方式字幕。"""
+        if self.bands:
+            return _composition_label(self.bands)
+        if self.metadata is not None:
+            return _composition_label(_default_bands(self.metadata.band_count))
+        return "仅登记 · 点击读取"
+
+
+class TitleBar(QFrame):
+    """自绘标题栏，保证最小化、最大化、关闭按钮始终在右侧。"""
+
+    def __init__(self, window: "MainWindow") -> None:
+        super().__init__(window)
+        self._window = window
+        self._drag_position: QPoint | None = None
+        self.setObjectName("TitleBar")
+        self.setFixedHeight(40)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(14, 0, 0, 0)
+        layout.setSpacing(8)
+
+        mark = QLabel("◧", self)
+        mark.setStyleSheet(f"color: {SAGE}; font-size: 15px;")
+        layout.addWidget(mark)
+
+        self.title_label = QLabel("rs-agent — 未命名项目", self)
+        self.title_label.setObjectName("TitleText")
+        layout.addWidget(self.title_label)
+
+        self.task_chip = QPushButton("任务 · 未命名", self)
+        self.task_chip.setObjectName("TaskChip")
+        self.task_chip.setCursor(Qt.PointingHandCursor)
+        layout.addWidget(self.task_chip)
+
+        hint = QLabel("影像工作站", self)
+        hint.setObjectName("TitleHint")
+        layout.addWidget(hint)
+        layout.addStretch(1)
+
+        self.minimize_button = QPushButton("—", self)
+        self.minimize_button.setObjectName("WindowButton")
+        self.minimize_button.setToolTip("最小化")
+        self.minimize_button.clicked.connect(self._window.showMinimized)
+        layout.addWidget(self.minimize_button)
+
+        self.maximize_button = QPushButton("□", self)
+        self.maximize_button.setObjectName("WindowButton")
+        self.maximize_button.setToolTip("最大化 / 还原")
+        self.maximize_button.clicked.connect(self._toggle_maximized)
+        layout.addWidget(self.maximize_button)
+
+        self.close_button = QPushButton("×", self)
+        self.close_button.setObjectName("CloseButton")
+        self.close_button.setToolTip("关闭")
+        self.close_button.clicked.connect(self._window.close)
+        layout.addWidget(self.close_button)
+
+    def set_title(self, title: str) -> None:
+        """更新标题文本。"""
+        self.title_label.setText(title)
+
+    def _toggle_maximized(self) -> None:
+        if self._window.isMaximized():
+            self._window.showNormal()
+        else:
+            self._window.showMaximized()
+
+    def mousePressEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """按住标题栏拖动无边框窗口。"""
+        if event.button() == Qt.LeftButton:  # type: ignore[attr-defined]
+            self._drag_position = (
+                event.globalPosition().toPoint() - self._window.frameGeometry().topLeft()  # type: ignore[attr-defined]
+            )
+        super().mousePressEvent(event)  # type: ignore[arg-type]
+
+    def mouseMoveEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """移动无边框窗口。"""
+        if self._drag_position is not None and event.buttons() & Qt.LeftButton:  # type: ignore[attr-defined]
+            self._window.move(
+                event.globalPosition().toPoint() - self._drag_position  # type: ignore[attr-defined]
+            )
+        super().mouseMoveEvent(event)  # type: ignore[arg-type]
+
+    def mouseReleaseEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """结束窗口拖动。"""
+        self._drag_position = None
+        super().mouseReleaseEvent(event)  # type: ignore[arg-type]
+
+    def mouseDoubleClickEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """双击标题栏切换最大化。"""
+        if event.button() == Qt.LeftButton:  # type: ignore[attr-defined]
+            self._toggle_maximized()
+
+
+class MainWindow(QMainWindow):
+    """桌面影像工作站主窗口。"""
+
+    def __init__(
+        self,
+        workspace_root: str | Path | None = None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._workspace_root = (
+            Path(workspace_root).expanduser().resolve() if workspace_root else None
+        )
+        self._task: Task | None = None
+        self._entries: dict[str, LayerEntry] = {}
+        self._cards: dict[str, LayerCard] = {}
+        self._current_layer_id: str | None = None
+        self._current_preview: Preview | None = None
+        self._known_tasks: dict[str, Task] = {}
+
+        self.setWindowTitle("rs-agent — 未命名项目")
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
+        self.resize(1440, 900)
+        self.setMinimumSize(1024, 680)
+        self._build_ui()
+        self._build_menus()
+        self._show_empty_state()
+
+    # ------------------------------------------------------------------
+    # 界面搭建
+    # ------------------------------------------------------------------
+    def _build_ui(self) -> None:
+        central = QWidget(self)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        self.setCentralWidget(central)
+
+        self.title_bar = TitleBar(self)
+        self.title_bar.task_chip.setMenu(self._build_task_menu())
+        root.addWidget(self.title_bar)
+
+        self.menu_bar = QMenuBar(central)
+        root.addWidget(self.menu_bar)
+
+        self.splitter = QSplitter(Qt.Horizontal, central)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(1)
+        root.addWidget(self.splitter, 1)
+
+        self.left_panel = self._build_left_panel()
+        self.center_panel = self._build_center_panel()
+        self.right_panel = self._build_right_panel()
+        self.splitter.addWidget(self.left_panel)
+        self.splitter.addWidget(self.center_panel)
+        self.splitter.addWidget(self.right_panel)
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setStretchFactor(2, 0)
+        self.splitter.setSizes([292, 840, 320])
+
+    def _build_left_panel(self) -> QWidget:
+        panel = QFrame(self)
+        panel.setObjectName("SidePanel")
+        panel.setMinimumWidth(250)
+        panel.setMaximumWidth(380)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        header = QWidget(panel)
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(14, 12, 10, 10)
+        header_layout.setSpacing(6)
+        title = QLabel("图层", header)
+        title.setObjectName("SectionTitle")
+        header_layout.addWidget(title)
+        self.layer_count = QLabel("0", header)
+        self.layer_count.setObjectName("SectionCount")
+        header_layout.addWidget(self.layer_count)
+        header_layout.addStretch(1)
+
+        self.add_layer_button = QPushButton("＋", header)
+        self.add_layer_button.setObjectName("IconButton")
+        self.add_layer_button.setToolTip("添加影像图层")
+        self.add_layer_button.clicked.connect(self._open_image_dialog)
+        header_layout.addWidget(self.add_layer_button)
+
+        self.more_layer_button = QPushButton("⋯", header)
+        self.more_layer_button.setObjectName("IconButton")
+        self.more_layer_button.setToolTip("更多图层操作")
+        more_menu = QMenu(self.more_layer_button)
+        show_all = QAction("显示全部图层", more_menu)
+        show_all.triggered.connect(self._show_all_layers)
+        more_menu.addAction(show_all)
+        reload_action = QAction("重新读取当前图层", more_menu)
+        reload_action.triggered.connect(self._reload_current)
+        more_menu.addAction(reload_action)
+        more_menu.addSeparator()
+        task_folder_action = QAction("打开任务文件夹", more_menu)
+        task_folder_action.triggered.connect(self._open_task_folder)
+        more_menu.addAction(task_folder_action)
+        self.more_layer_button.setMenu(more_menu)
+        header_layout.addWidget(self.more_layer_button)
+        layout.addWidget(header)
+
+        divider = QFrame(panel)
+        divider.setObjectName("PanelDivider")
+        layout.addWidget(divider)
+
+        self.layer_scroll = QScrollArea(panel)
+        self.layer_scroll.setWidgetResizable(True)
+        self.layer_container = QWidget(self.layer_scroll)
+        self.layer_layout = QVBoxLayout(self.layer_container)
+        self.layer_layout.setContentsMargins(10, 10, 10, 10)
+        self.layer_layout.setSpacing(6)
+        self.layer_empty = QWidget(self.layer_container)
+        empty_layout = QVBoxLayout(self.layer_empty)
+        empty_layout.setContentsMargins(4, 14, 4, 4)
+        empty_layout.setSpacing(4)
+        empty_title = QLabel("暂无图层", self.layer_empty)
+        empty_title.setObjectName("SectionTitle")
+        empty_hint = QLabel(
+            "打开影像后将在此按叠放序列列出。", self.layer_empty
+        )
+        empty_hint.setObjectName("EmptyHint")
+        empty_hint.setWordWrap(True)
+        empty_layout.addWidget(empty_title)
+        empty_layout.addWidget(empty_hint)
+        self.layer_layout.addWidget(self.layer_empty)
+        self.layer_layout.addStretch(1)
+        self.layer_scroll.setWidget(self.layer_container)
+        layout.addWidget(self.layer_scroll, 1)
+
+        divider_bottom = QFrame(panel)
+        divider_bottom.setObjectName("PanelDivider")
+        layout.addWidget(divider_bottom)
+        self.metadata_panel = MetadataPanel(panel)
+        layout.addWidget(self.metadata_panel)
+        return panel
+
+    def _build_center_panel(self) -> QWidget:
+        center = QWidget(self)
+        layout = QVBoxLayout(center)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        toolbar = QFrame(center)
+        toolbar.setObjectName("PreviewToolbar")
+        bar = QHBoxLayout(toolbar)
+        bar.setContentsMargins(10, 6, 10, 6)
+        bar.setSpacing(6)
+
+        self.pan_button = QPushButton("平移", toolbar)
+        self.pan_button.setObjectName("ToolButton")
+        self.pan_button.setCheckable(True)
+        self.pan_button.setToolTip("按住画面拖动平移")
+        bar.addWidget(self.pan_button)
+
+        self.zoom_out_button = QPushButton("－", toolbar)
+        self.zoom_out_button.setObjectName("ToolButton")
+        self.zoom_out_button.setToolTip("缩小")
+        bar.addWidget(self.zoom_out_button)
+
+        self.zoom_in_button = QPushButton("＋", toolbar)
+        self.zoom_in_button.setObjectName("ToolButton")
+        self.zoom_in_button.setToolTip("放大")
+        bar.addWidget(self.zoom_in_button)
+
+        self.fit_button = QPushButton("适应", toolbar)
+        self.fit_button.setObjectName("ToolButton")
+        self.fit_button.setToolTip("适应窗口")
+        bar.addWidget(self.fit_button)
+
+        bar.addSpacing(8)
+        stretch_label = QLabel("拉伸", toolbar)
+        stretch_label.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 11px;")
+        bar.addWidget(stretch_label)
+        self.stretch_combo = QComboBox(toolbar)
+        for text, value in STRETCH_OPTIONS:
+            self.stretch_combo.addItem(text, value)
+        self.stretch_combo.setToolTip("线性分位拉伸区间")
+        bar.addWidget(self.stretch_combo)
+
+        bar.addSpacing(8)
+        bands_label = QLabel("波段", toolbar)
+        bands_label.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 11px;")
+        bar.addWidget(bands_label)
+        self.bands_combo = QComboBox(toolbar)
+        self.bands_combo.setMinimumWidth(156)
+        self.bands_combo.setToolTip("按文件实际波段选择灰度或彩色合成")
+        self.bands_combo.addItem("—", "empty")
+        bar.addWidget(self.bands_combo)
+
+        self.band_spins: list[QSpinBox] = []
+        for index in range(3):
+            spin = QSpinBox(toolbar)
+            spin.setRange(1, 1)
+            spin.setPrefix(f"B{index + 1} ")
+            spin.setVisible(False)
+            spin.setToolTip(f"自定义第 {index + 1} 个合成波段")
+            bar.addWidget(spin)
+            self.band_spins.append(spin)
+
+        bar.addStretch(1)
+        self.compare_button = QPushButton("对比", toolbar)
+        self.compare_button.setObjectName("ToolButton")
+        self.compare_button.setEnabled(False)
+        self.compare_button.setToolTip("分栏对比将在后续阶段提供。")
+        bar.addWidget(self.compare_button)
+
+        self.export_button = QPushButton("导出", toolbar)
+        self.export_button.setObjectName("PrimaryButton")
+        self.export_button.setMinimumWidth(76)
+        self.export_button.setToolTip("把当前快视图另存为新图层")
+        bar.addWidget(self.export_button)
+        layout.addWidget(toolbar)
+
+        self.preview_stack = QStackedWidget(center)
+        self.empty_state = EmptyState(self.preview_stack)
+        self.empty_state.openRequested.connect(self._open_image_dialog)
+        self.canvas = PreviewCanvas(self.preview_stack)
+        self.preview_stack.addWidget(self.empty_state)
+        self.preview_stack.addWidget(self.canvas)
+        layout.addWidget(self.preview_stack, 1)
+
+        status = QFrame(center)
+        status.setObjectName("StatusBar")
+        status_layout = QHBoxLayout(status)
+        status_layout.setContentsMargins(12, 0, 6, 0)
+        status_layout.setSpacing(6)
+        self.status_label = QLabel(
+            "未打开影像 · 投影 — · 坐标 — · 像元 —", status
+        )
+        self.status_label.setObjectName("StatusText")
+        status_layout.addWidget(self.status_label)
+        status_layout.addStretch(1)
+        self.status_scale = QLabel("", status)
+        self.status_scale.setObjectName("StatusAccent")
+        status_layout.addWidget(self.status_scale)
+        grip = QSizeGrip(status)
+        status_layout.addWidget(grip, 0, Qt.AlignRight | Qt.AlignBottom)
+        layout.addWidget(status)
+
+        self.pan_button.toggled.connect(self._on_pan_toggled)
+        self.zoom_in_button.clicked.connect(self.canvas.zoom_in)
+        self.zoom_out_button.clicked.connect(self.canvas.zoom_out)
+        self.fit_button.clicked.connect(self.canvas.fit_to_window)
+        self.stretch_combo.currentIndexChanged.connect(self._on_stretch_changed)
+        self.bands_combo.currentIndexChanged.connect(self._on_bands_changed)
+        for spin in self.band_spins:
+            spin.valueChanged.connect(self._on_custom_band_changed)
+        self.canvas.cursorMoved.connect(self._on_canvas_cursor)
+        self.canvas.cursorLeft.connect(self._on_canvas_cursor_left)
+        self.canvas.zoomChanged.connect(self._on_canvas_zoom)
+        self.export_button.clicked.connect(self._export_dialog)
+        return center
+
+    def _build_right_panel(self) -> QWidget:
+        panel = QFrame(self)
+        panel.setObjectName("RightPanel")
+        panel.setMinimumWidth(280)
+        panel.setMaximumWidth(390)
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        header = QWidget(panel)
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(14, 12, 14, 8)
+        title = QLabel("助手", header)
+        title.setObjectName("SectionTitle")
+        header_layout.addWidget(title)
+        header_layout.addStretch(1)
+        phase = QLabel("第一阶段 · 只读占位", header)
+        phase.setObjectName("SectionCount")
+        header_layout.addWidget(phase)
+        layout.addWidget(header)
+
+        divider = QFrame(panel)
+        divider.setObjectName("PanelDivider")
+        layout.addWidget(divider)
+        self.conversation_panel = ConversationPanel(panel)
+        layout.addWidget(self.conversation_panel, 1)
+        return panel
+
+    # ------------------------------------------------------------------
+    # 菜单
+    # ------------------------------------------------------------------
+    def _build_menus(self) -> None:
+        file_menu = self.menu_bar.addMenu("文件")
+        self._add_action(file_menu, "新建任务…", self._create_task_dialog)
+        self._add_action(file_menu, "打开任务…", self._open_task_dialog)
+        file_menu.addSeparator()
+        self._add_action(file_menu, "打开影像…", self._open_image_dialog)
+        self._add_action(file_menu, "导出当前预览…", self._export_dialog)
+        file_menu.addSeparator()
+        self._add_action(file_menu, "退出", self.close)
+
+        edit_menu = self.menu_bar.addMenu("编辑")
+        self._add_action(edit_menu, "撤销", None)
+        self._add_action(edit_menu, "重做", None)
+        edit_menu.addSeparator()
+        self._add_action(edit_menu, "首选项…", None)
+
+        view_menu = self.menu_bar.addMenu("视图")
+        self._add_action(view_menu, "适应窗口", self.canvas.fit_to_window)
+        self._add_action(view_menu, "放大", self.canvas.zoom_in)
+        self._add_action(view_menu, "缩小", self.canvas.zoom_out)
+        view_menu.addSeparator()
+        self.left_panel_action = self._add_action(
+            view_menu, "图层面板", self._toggle_left_panel, checkable=True
+        )
+        self.left_panel_action.setChecked(True)
+        self.right_panel_action = self._add_action(
+            view_menu, "助手面板", self._toggle_right_panel, checkable=True
+        )
+        self.right_panel_action.setChecked(True)
+
+        process_menu = self.menu_bar.addMenu("处理")
+        for text in ("计算指数 / NDVI", "大气校正", "正射", "配准", "生成报告"):
+            action = self._add_action(process_menu, text, None)
+            action.setToolTip("第一阶段尚未实现，算法接线留到后续阶段。")
+
+        window_menu = self.menu_bar.addMenu("窗口")
+        self._add_action(window_menu, "最小化", self.showMinimized)
+        self._add_action(window_menu, "最大化 / 还原", self._toggle_maximized)
+        self._add_action(window_menu, "关闭", self.close)
+
+        help_menu = self.menu_bar.addMenu("帮助")
+        self._add_action(help_menu, "使用说明", self._show_help)
+        self._add_action(help_menu, "关于 rs-agent", self._show_about)
+
+    @staticmethod
+    def _add_action(
+        menu: QMenu,
+        text: str,
+        slot: object,
+        *,
+        checkable: bool = False,
+    ) -> QAction:
+        action = QAction(text, menu)
+        action.setCheckable(checkable)
+        if slot is None:
+            action.setEnabled(False)
+        else:
+            action.triggered.connect(slot)  # type: ignore[arg-type]
+        menu.addAction(action)
+        return action
+
+    def _build_task_menu(self) -> QMenu:
+        menu = QMenu(self)
+        self.task_menu = menu
+        self._refresh_task_menu()
+        return menu
+
+    def _refresh_task_menu(self) -> None:
+        if not hasattr(self, "task_menu"):
+            return
+        self.task_menu.clear()
+        new_action = self.task_menu.addAction("新建任务…")
+        new_action.triggered.connect(self._create_task_dialog)
+        open_action = self.task_menu.addAction("打开任务…")
+        open_action.triggered.connect(self._open_task_dialog)
+        if self._known_tasks:
+            self.task_menu.addSeparator()
+            for task in self._known_tasks.values():
+                action = self.task_menu.addAction(task.name)
+                action.setCheckable(True)
+                action.setChecked(self._task is not None and task.root == self._task.root)
+                action.triggered.connect(lambda _=False, item=task: self._switch_task(item))
+
+    def _toggle_left_panel(self, checked: bool) -> None:
+        self.left_panel.setVisible(checked)
+
+    def _toggle_right_panel(self, checked: bool) -> None:
+        self.right_panel.setVisible(checked)
+
+    def _toggle_maximized(self) -> None:
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    # ------------------------------------------------------------------
+    # 任务
+    # ------------------------------------------------------------------
+    def default_workspace_root(self) -> Path:
+        """返回用户本地任务根目录，绝不写入仓库。"""
+        if self._workspace_root is not None:
+            return self._workspace_root
+        base = QStandardPaths.writableLocation(QStandardPaths.AppDataLocation)
+        root = Path(base) if base else Path.home() / ".local" / "share" / "rs-agent"
+        return root / "workspace"
+
+    @property
+    def current_task(self) -> Task | None:
+        """当前任务。"""
+        return self._task
+
+    @property
+    def current_layer(self) -> Layer | None:
+        """当前选中的图层。"""
+        entry = self._entries.get(self._current_layer_id or "")
+        return entry.layer if entry is not None else None
+
+    @property
+    def current_preview(self) -> Preview | None:
+        """当前显示的快视图。"""
+        return self._current_preview
+
+    def create_task_in(
+        self, workspace_root: str | Path, name: str, *, task_id: str | None = None
+    ) -> Task:
+        """在指定工作区创建任务并设为当前任务。"""
+        task = create_task(workspace_root, name, task_id=task_id)
+        self._known_tasks[str(task.root)] = task
+        self._set_task(task, load_existing=False)
+        return task
+
+    def open_task_from(self, task_dir: str | Path) -> Task:
+        """打开磁盘上的任务并恢复已登记图层。"""
+        task = open_task(task_dir)
+        self._known_tasks[str(task.root)] = task
+        self._set_task(task, load_existing=True)
+        return task
+
+    def _set_task(self, task: Task, *, load_existing: bool) -> None:
+        self._task = task
+        self._clear_entries()
+        if load_existing:
+            for layer in list_layers(task):
+                entry = self._make_entry(layer)
+                self._entries[layer.layer_id] = entry
+                self._add_layer_card(entry)
+            if self._entries:
+                self.select_layer(next(iter(self._entries)))
+        self._refresh_layers()
+        self._refresh_task_menu()
+        if not self._entries:
+            self._show_empty_state()
+        self._update_title()
+
+    def _make_entry(self, layer: Layer) -> LayerEntry:
+        entry = LayerEntry(layer=layer)
+        try:
+            metadata = read_raster_metadata(layer.path)
+        except ValueError as exc:
+            entry.load_error = str(exc)
+            return entry
+        entry.metadata = metadata
+        entry.bands = _default_bands(metadata.band_count)
+        return entry
+
+    def _make_result_entry(self, layer: Layer, preview: Preview) -> LayerEntry:
+        entry = LayerEntry(layer=layer, bands=preview.bands, preview=preview)
+        try:
+            entry.metadata = read_raster_metadata(layer.path)
+        except ValueError as exc:
+            entry.load_error = str(exc)
+        return entry
+
+    def _create_task_dialog(self) -> None:
+        start = str(self.default_workspace_root().parent)
+        folder = QFileDialog.getExistingDirectory(self, "选择任务工作区", start)
+        if not folder:
+            return
+        name, accepted = QInputDialog.getText(self, "新建任务", "任务名称：")
+        if not accepted or not name.strip():
+            return
+        try:
+            self.create_task_in(folder, name.strip())
+        except (OSError, ValueError) as exc:
+            self._show_error("无法新建任务", str(exc))
+
+    def _open_task_dialog(self) -> None:
+        folder = QFileDialog.getExistingDirectory(
+            self, "打开任务文件夹", str(self.default_workspace_root().parent)
+        )
+        if not folder:
+            return
+        try:
+            self.open_task_from(folder)
+        except (OSError, ValueError) as exc:
+            self._show_error("无法打开任务", str(exc))
+
+    def _switch_task(self, task: Task) -> None:
+        if self._task is not None and self._task.root == task.root:
+            return
+        try:
+            self.open_task_from(task.root)
+        except (OSError, ValueError) as exc:
+            self._show_error("无法切换任务", str(exc))
+
+    def _open_task_folder(self) -> None:
+        if self._task is None:
+            self._show_info("尚未创建任务", "请先新建或打开一个任务。")
+            return
+        self._show_info("任务文件夹", str(self._task.root))
+
+    # ------------------------------------------------------------------
+    # 影像与图层
+    # ------------------------------------------------------------------
+    def _open_image_dialog(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "打开 GeoTIFF",
+            str(Path.home()),
+            "栅格影像 (*.tif *.tiff *.TIF *.TIFF);;所有文件 (*)",
+        )
+        if not path:
+            return
+        try:
+            self.open_raster(path)
+        except (OSError, ValueError) as exc:
+            self._show_error("无法打开影像", str(exc))
+
+    def open_raster(
+        self,
+        path: str | Path,
+        *,
+        bands: tuple[int, ...] | None = None,
+        percentiles: tuple[float, float] = (2.0, 98.0),
+    ) -> Layer:
+        """读取影像、确保存在任务、登记输入图层并显示快视图。
+
+        源文件只读取，不复制也不覆盖。还没有当前任务时，会在用户本地
+        工作区自动创建一个「未命名任务」。
+        """
+        source = Path(path).expanduser()
+        if not source.is_file():
+            raise PreviewError(f"影像文件不存在：{source}")
+        metadata = read_raster_metadata(source)
+        selected = bands or _default_bands(metadata.band_count)
+        preview = build_preview(
+            source,
+            max_size=DEFAULT_MAX_SIZE,
+            bands=selected,
+            percentiles=percentiles,
+        )
+        if self._task is None:
+            self.create_task_in(self.default_workspace_root(), "未命名任务")
+        assert self._task is not None
+        layer = register_layer(
+            self._task,
+            source,
+            display_name=source.name,
+            role=DEFAULT_LAYER_ROLE,
+        )
+        entry = LayerEntry(
+            layer=layer,
+            metadata=metadata,
+            preview=preview,
+            bands=selected,
+        )
+        self._entries[layer.layer_id] = entry
+        self._add_layer_card(entry)
+        self._refresh_layers()
+        self.select_layer(layer.layer_id, force=True)
+        return layer
+
+    def select_layer(self, layer_id: str, *, force: bool = False) -> None:
+        """选中图层；首次选中时才生成快视图，避免占用过多内存。"""
+        entry = self._entries.get(layer_id)
+        if entry is None:
+            return
+        if self._current_layer_id == layer_id and not force:
+            return
+        self._current_layer_id = layer_id
+        for card_id, card in self._cards.items():
+            card.set_selected(card_id == layer_id)
+        if entry.metadata is None:
+            try:
+                entry.metadata = read_raster_metadata(entry.layer.path)
+                entry.bands = _default_bands(entry.metadata.band_count)
+                entry.load_error = ""
+            except ValueError as exc:
+                entry.load_error = str(exc)
+                self._show_layer_error(entry)
+                return
+        if entry.preview is None:
+            try:
+                with self._wait_cursor():
+                    entry.preview = build_preview(
+                        entry.layer.path,
+                        max_size=DEFAULT_MAX_SIZE,
+                        bands=entry.bands,
+                        percentiles=self._current_percentiles(),
+                    )
+            except PreviewError as exc:
+                entry.load_error = str(exc)
+                self._show_layer_error(entry)
+                return
+        self._sync_controls(entry)
+        self._apply_entry_preview(entry)
+        self._update_title()
+
+    def _apply_entry_preview(self, entry: LayerEntry) -> None:
+        preview = entry.preview
+        if preview is None:
+            self._show_layer_error(entry)
+            return
+        if not entry.visible:
+            self._current_preview = None
+            self.canvas.clear_preview()
+            self.preview_stack.setCurrentWidget(self.canvas)
+            self._update_metadata(entry)
+            self.status_label.setText("图层已隐藏 · 投影 — · 坐标 — · 像元 —")
+            self._set_preview_controls_enabled(False)
+            return
+        self._current_preview = preview
+        crs = entry.metadata.crs if entry.metadata is not None else None
+        projected = bool(crs is not None and crs.is_projected)
+        geographic = bool(crs is not None and crs.is_geographic)
+        self.canvas.set_preview(preview, projected=projected, geographic=geographic)
+        self.preview_stack.setCurrentWidget(self.canvas)
+        self._set_preview_controls_enabled(True)
+        self._update_metadata(entry)
+        self._update_status(entry)
+        self._update_layer_subtitle(entry)
+
+    def _show_layer_error(self, entry: LayerEntry) -> None:
+        self._current_preview = None
+        self.canvas.clear_preview()
+        self.preview_stack.setCurrentWidget(self.canvas)
+        self._set_preview_controls_enabled(False)
+        self.metadata_panel.clear()
+        self.status_label.setText(f"无法显示图层 · {entry.load_error or '读取失败'}")
+        self.status_scale.setText("")
+
+    def _update_metadata(self, entry: LayerEntry) -> None:
+        if entry.metadata is None:
+            self.metadata_panel.clear()
+            return
+        self.metadata_panel.set_metadata(
+            entry.layer.display_name, entry.metadata, entry.composition
+        )
+
+    def _refresh_layers(self) -> None:
+        self.layer_empty.setVisible(not self._entries)
+        self.layer_count.setText(f"{len(self._entries)}")
+        self.metadata_panel.setEnabled(bool(self._entries))
+
+    def _add_layer_card(self, entry: LayerEntry) -> None:
+        if entry.layer.layer_id in self._cards:
+            return
+        card = LayerCard(
+            entry.layer.layer_id,
+            entry.layer.display_name,
+            entry.composition,
+            visible=entry.visible,
+            parent=self.layer_container,
+        )
+        card.selectRequested.connect(self.select_layer)
+        card.visibilityToggled.connect(self._toggle_layer_visibility)
+        card.set_selected(entry.layer.layer_id == self._current_layer_id)
+        self._cards[entry.layer.layer_id] = card
+        insert_at = max(0, self.layer_layout.count() - 2)
+        self.layer_layout.insertWidget(insert_at, card)
+
+    def _rebuild_layer_cards(self) -> None:
+        for card in self._cards.values():
+            self.layer_layout.removeWidget(card)
+            card.deleteLater()
+        self._cards.clear()
+        for entry in self._entries.values():
+            self._add_layer_card(entry)
+
+    def _clear_entries(self) -> None:
+        self._current_layer_id = None
+        self._current_preview = None
+        self._entries.clear()
+        self.canvas.clear_preview()
+        self.metadata_panel.clear()
+        for card in self._cards.values():
+            self.layer_layout.removeWidget(card)
+            card.deleteLater()
+        self._cards.clear()
+
+    def _update_layer_subtitle(self, entry: LayerEntry) -> None:
+        card = self._cards.get(entry.layer.layer_id)
+        if card is not None:
+            card.set_subtitle(entry.composition)
+
+    def _toggle_layer_visibility(self, layer_id: str, visible: bool) -> None:
+        entry = self._entries.get(layer_id)
+        if entry is None:
+            return
+        entry.visible = visible
+        if layer_id == self._current_layer_id:
+            self._apply_entry_preview(entry)
+        self._refresh_layers()
+
+    def _show_all_layers(self) -> None:
+        for entry in self._entries.values():
+            entry.visible = True
+            card = self._cards.get(entry.layer.layer_id)
+            if card is not None:
+                card.set_visible(True)
+        if self._current_layer_id:
+            self._apply_entry_preview(self._entries[self._current_layer_id])
+        self._refresh_layers()
+
+    def _reload_current(self) -> None:
+        if self._current_layer_id is None:
+            return
+        entry = self._entries[self._current_layer_id]
+        entry.preview = None
+        entry.metadata = None
+        entry.load_error = ""
+        self.select_layer(self._current_layer_id, force=True)
+
+    # ------------------------------------------------------------------
+    # 预览控制
+    # ------------------------------------------------------------------
+    def _current_percentiles(self) -> tuple[float, float]:
+        value = self.stretch_combo.currentData()
+        if isinstance(value, (tuple, list)) and len(value) == 2:
+            return (float(value[0]), float(value[1]))
+        return (2.0, 98.0)
+
+    @staticmethod
+    def _bands_from_data(value: object) -> tuple[int, ...] | None:
+        """把下拉框中的 QVariant 波段数据转换成整数元组。"""
+        if value is None or isinstance(value, str):
+            return None
+        if isinstance(value, (tuple, list)) and value:
+            return tuple(int(item) for item in value)
+        return None
+
+    def _find_bands_index(self, bands: tuple[int, ...]) -> int:
+        """手动比较波段元组，避免 QComboBox.findData 对元组的错误匹配。"""
+        for index in range(self.bands_combo.count()):
+            if self._bands_from_data(self.bands_combo.itemData(index)) == bands:
+                return index
+        return -1
+
+    def _find_stretch_index(self, percentiles: tuple[float, float]) -> int:
+        """手动比较拉伸区间，兼容 PySide 返回的列表形式。"""
+        for index in range(self.stretch_combo.count()):
+            value = self.stretch_combo.itemData(index)
+            if isinstance(value, (tuple, list)) and len(value) == 2:
+                candidate = (float(value[0]), float(value[1]))
+                if candidate == percentiles:
+                    return index
+        return -1
+
+    def _current_bands(self) -> tuple[int, ...] | None:
+        """返回下拉框当前选择的波段元组；自定义项返回 None。"""
+        value = self.bands_combo.currentData()
+        return self._bands_from_data(value)
+
+    def _sync_controls(self, entry: LayerEntry) -> None:
+        if entry.metadata is None:
+            return
+        count = entry.metadata.band_count
+        self.bands_combo.blockSignals(True)
+        self.bands_combo.clear()
+        for text, bands in composition_options(count):
+            label = _composition_label(bands)
+            self.bands_combo.addItem(label, bands)
+        self.bands_combo.addItem("自定义波段", None)
+        custom = False
+        if entry.bands:
+            index = self._find_bands_index(entry.bands)
+            if index >= 0:
+                self.bands_combo.setCurrentIndex(index)
+            else:
+                custom = True
+                self.bands_combo.setCurrentIndex(self.bands_combo.count() - 1)
+        self.bands_combo.blockSignals(False)
+        for index, spin in enumerate(self.band_spins):
+            spin.blockSignals(True)
+            spin.setRange(1, max(1, count))
+            if entry.bands and index < len(entry.bands):
+                spin.setValue(entry.bands[index])
+            spin.setVisible(custom and (count >= 3 or index == 0))
+            spin.blockSignals(False)
+        self.stretch_combo.blockSignals(True)
+        current = self._current_percentiles()
+        index = self._find_stretch_index(current)
+        if index >= 0:
+            self.stretch_combo.setCurrentIndex(index)
+        self.stretch_combo.blockSignals(False)
+
+    def _on_stretch_changed(self, index: int) -> None:
+        if index < 0 or self._current_layer_id is None:
+            return
+        entry = self._entries.get(self._current_layer_id)
+        if entry is None or entry.bands is None:
+            return
+        self._rebuild_preview(entry, entry.bands, self._current_percentiles())
+
+    def _on_bands_changed(self, index: int) -> None:
+        if index < 0 or self._current_layer_id is None:
+            return
+        entry = self._entries[self._current_layer_id]
+        bands = self._bands_from_data(self.bands_combo.itemData(index))
+        custom = bands is None
+        count = entry.metadata.band_count if entry.metadata else 1
+        for spin_index, spin in enumerate(self.band_spins):
+            spin.setVisible(custom and (count >= 3 or spin_index == 0))
+        if custom:
+            self._apply_custom_bands()
+            return
+        self._rebuild_preview(entry, bands, self._current_percentiles())
+
+    def _on_custom_band_changed(self, value: int) -> None:
+        if self._bands_from_data(self.bands_combo.currentData()) is not None:
+            return
+        self._apply_custom_bands()
+
+    def _apply_custom_bands(self) -> None:
+        if self._current_layer_id is None:
+            return
+        entry = self._entries.get(self._current_layer_id)
+        if entry is None:
+            return
+        count = entry.metadata.band_count if entry.metadata else 1
+        if count >= 3:
+            bands = tuple(spin.value() for spin in self.band_spins)
+        else:
+            bands = (self.band_spins[0].value(),)
+        self._rebuild_preview(entry, bands, self._current_percentiles())
+
+    def _rebuild_preview(
+        self,
+        entry: LayerEntry,
+        bands: tuple[int, ...],
+        percentiles: tuple[float, float],
+    ) -> None:
+        try:
+            with self._wait_cursor():
+                entry.preview = build_preview(
+                    entry.layer.path,
+                    max_size=DEFAULT_MAX_SIZE,
+                    bands=bands,
+                    percentiles=percentiles,
+                )
+            entry.bands = bands
+            entry.load_error = ""
+        except PreviewError as exc:
+            entry.load_error = str(exc)
+            self._show_layer_error(entry)
+            return
+        if self._current_layer_id == entry.layer.layer_id:
+            self._apply_entry_preview(entry)
+
+    def _set_preview_controls_enabled(self, enabled: bool) -> None:
+        for widget in (
+            self.bands_combo,
+            self.stretch_combo,
+            self.zoom_in_button,
+            self.zoom_out_button,
+            self.fit_button,
+            self.pan_button,
+            self.export_button,
+        ):
+            widget.setEnabled(enabled)
+        for spin in self.band_spins:
+            spin.setEnabled(enabled)
+        if not enabled:
+            self.status_scale.setText("")
+
+    def _on_pan_toggled(self, checked: bool) -> None:
+        self.canvas.setCursor(Qt.OpenHandCursor if checked else Qt.ArrowCursor)
+
+    def _on_canvas_zoom(self, zoom: float) -> None:
+        if self._current_preview is None:
+            self.status_scale.setText("")
+            return
+        self.status_scale.setText(f"缩放 {int(round(zoom * 100))}%")
+
+    def _on_canvas_cursor(self, x: float, y: float, values: str) -> None:
+        if self._current_preview is None:
+            return
+        if x != x or y != y:  # NaN
+            coordinate = "—"
+        else:
+            coordinate = f"{x:.2f}, {y:.2f}"
+        entry = self._entries.get(self._current_layer_id or "")
+        metadata = entry.metadata if entry else None
+        epsg = "—"
+        if metadata is not None and metadata.crs_epsg is not None:
+            epsg = f"EPSG:{metadata.crs_epsg}"
+        self.status_label.setText(
+            f"预览 {self._current_preview.preview_scale_text} · 投影 {epsg} · "
+            f"坐标 {coordinate} · 像元 {values}"
+        )
+
+    def _on_canvas_cursor_left(self) -> None:
+        if self._current_layer_id is None:
+            return
+        entry = self._entries.get(self._current_layer_id)
+        if entry is not None and self._current_preview is not None:
+            self._update_status(entry)
+
+    def _update_status(self, entry: LayerEntry) -> None:
+        preview = entry.preview
+        metadata = entry.metadata
+        if preview is None:
+            self.status_label.setText(
+                "未打开影像 · 投影 — · 坐标 — · 像元 —"
+            )
+            self.status_scale.setText("")
+            return
+        epsg = "—"
+        if metadata is not None and metadata.crs_epsg is not None:
+            epsg = f"EPSG:{metadata.crs_epsg}"
+        pyramid = f"L{preview.overview_level}"
+        self.status_label.setText(
+            f"预览 {preview.preview_scale_text} · 投影 {epsg} · 坐标 — · "
+            f"像元 — · 地面分辨率 {preview.ground_resolution_text} · 金字塔 {pyramid}"
+        )
+        self.status_scale.setText(f"缩放 {self.canvas.zoom_percent}%")
+
+    # ------------------------------------------------------------------
+    # 空状态与标题
+    # ------------------------------------------------------------------
+    def _show_empty_state(self) -> None:
+        self._current_preview = None
+        self.canvas.clear_preview()
+        self.preview_stack.setCurrentWidget(self.empty_state)
+        self.bands_combo.blockSignals(True)
+        self.bands_combo.clear()
+        self.bands_combo.addItem("—", "empty")
+        self.bands_combo.blockSignals(False)
+        for spin in self.band_spins:
+            spin.setVisible(False)
+        self._set_preview_controls_enabled(False)
+        self.status_label.setText("未打开影像 · 投影 — · 坐标 — · 像元 —")
+        self.status_scale.setText("")
+        self.metadata_panel.clear()
+        self._refresh_layers()
+        self._update_title()
+
+    def _update_title(self) -> None:
+        entry = self._entries.get(self._current_layer_id or "")
+        if entry is not None:
+            subject = entry.layer.display_name
+        elif self._task is not None:
+            subject = self._task.name
+        else:
+            subject = "未命名项目"
+        title = f"rs-agent — {subject}"
+        self.setWindowTitle(title)
+        self.title_bar.set_title(title)
+        if self._task is None:
+            self.title_bar.task_chip.setText("任务 · 未命名")
+            self.title_bar.task_chip.setToolTip("尚未创建任务")
+        else:
+            self.title_bar.task_chip.setText(f"任务 · {self._task.name}")
+            self.title_bar.task_chip.setToolTip(str(self._task.root))
+
+    # ------------------------------------------------------------------
+    # 导出
+    # ------------------------------------------------------------------
+    def export_preview(self, destination: str | Path | None = None) -> str:
+        """把当前快视图另存为新的 GeoTIFF，并登记为结果图层。"""
+        if self._current_preview is None:
+            raise PreviewError("当前没有可导出的快视图")
+        if self._task is None:
+            raise PreviewError("请先新建或打开任务，再导出快视图")
+        if destination is None:
+            stem = Path(self._current_preview.source_path).stem
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            destination = self._task.results_dir / f"{stem}_预览_{stamp}.tif"
+        target = Path(destination).expanduser()
+        if target.exists():
+            raise PreviewError(f"导出目标已存在，不会覆盖：{target}")
+        written = write_preview_geotiff(self._current_preview, target)
+        layer = register_layer(
+            self._task,
+            written,
+            display_name=f"{Path(written).stem} · 预览",
+            role="result",
+        )
+        preview = build_preview(
+            written,
+            max_size=DEFAULT_MAX_SIZE,
+            bands=(1, 2, 3) if self._current_preview.is_color else (1,),
+        )
+        entry = self._make_result_entry(layer, preview)
+        entry.visible = True
+        self._entries[layer.layer_id] = entry
+        self._add_layer_card(entry)
+        self._refresh_layers()
+        self.select_layer(layer.layer_id, force=True)
+        return written
+
+    def _export_dialog(self) -> None:
+        if self._current_preview is None:
+            self._show_info("尚未打开影像", "请先打开一幅 GeoTIFF，再导出快视图。")
+            return
+        if self._task is None:
+            self._show_info("尚未创建任务", "请先新建或打开任务，再导出快视图。")
+            return
+        default = self._task.results_dir / (
+            f"{Path(self._current_preview.source_path).stem}_预览.tif"
+        )
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "导出当前快视图",
+            str(default),
+            "GeoTIFF (*.tif *.tiff)",
+        )
+        if not path:
+            return
+        try:
+            written = self.export_preview(path)
+        except (OSError, ValueError) as exc:
+            self._show_error("无法导出快视图", str(exc))
+            return
+        self._show_info(
+            "导出完成",
+            f"快视图已另存为新图层：\n{written}\n\n"
+            "这是预览级 GeoTIFF；完整产品导出留到后续阶段。",
+        )
+
+    # ------------------------------------------------------------------
+    # 辅助
+    # ------------------------------------------------------------------
+    def _show_error(self, title: str, message: str) -> None:
+        QMessageBox.warning(self, title, message)
+
+    def _show_info(self, title: str, message: str) -> None:
+        QMessageBox.information(self, title, message)
+
+    def _show_help(self) -> None:
+        self._show_info(
+            "使用说明",
+            "1. 新建或打开任务，任务文件夹包含 input、results、reports。\n"
+            "2. 打开 GeoTIFF 后，原图会登记为输入图层，快视图只做降采样读取。\n"
+            "3. 可用工具栏切换拉伸与波段合成；导出会另存为新图层。\n"
+            "4. 对话与算法接线将在后续阶段提供。",
+        )
+
+    def _show_about(self) -> None:
+        self._show_info(
+            "关于 rs-agent",
+            "rs-agent 桌面影像工作站 · 第一阶段\n"
+            "任务、图层、元数据与快视图浏览。\n"
+            "本阶段不调用模型，不发起网络请求。",
+        )
+
+    def _wait_cursor(self) -> "_WaitCursor":
+        return _WaitCursor()
+
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """关闭窗口前不弹出阻塞提示，第一阶段没有未保存的对话状态。"""
+        event.accept()
+
+
+class _WaitCursor:
+    """临时切换等待光标，保证读取异常时也能恢复。"""
+
+    def __enter__(self) -> None:
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        QApplication.restoreOverrideCursor()

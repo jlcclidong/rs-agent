@@ -1,0 +1,561 @@
+"""快视图画布、空状态与图层卡片等基础控件。"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+)
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from rs_agent.desktop.preview import Preview
+from rs_agent.desktop.theme import (
+    CANVAS,
+    PANEL_RAISED,
+    SAGE,
+    SAGE_BRIGHT,
+    TEXT,
+    TEXT_FAINT,
+    TEXT_MUTED,
+)
+
+
+class TerrainGlyph(QWidget):
+    """空状态中的简单地貌与网格图标，不使用聊天气泡或闪光符号。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(132, 96)
+
+    def paintEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """绘制低对比度网格、山脊与地平线。"""
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.fillRect(self.rect(), QColor(PANEL_RAISED))
+
+        grid_pen = QPen(QColor(56, 61, 53), 1)
+        painter.setPen(grid_pen)
+        for x in range(16, self.width(), 22):
+            painter.drawLine(x, 12, x, self.height() - 12)
+        for y in range(16, self.height(), 22):
+            painter.drawLine(12, y, self.width() - 12, y)
+
+        painter.setPen(QPen(QColor(93, 109, 89), 1.4))
+        horizon = self.height() - 28
+        path = QPainterPath(QPointF(14, horizon))
+        path.lineTo(38, horizon - 22)
+        path.lineTo(55, horizon - 10)
+        path.lineTo(74, horizon - 36)
+        path.lineTo(93, horizon - 14)
+        path.lineTo(118, horizon - 25)
+        painter.drawPath(path)
+
+        painter.setPen(QPen(QColor(143, 168, 141, 170), 1.2))
+        painter.drawLine(18, horizon + 8, self.width() - 18, horizon + 8)
+        painter.end()
+
+
+class EmptyState(QWidget):
+    """未打开影像时的专业工作台空状态。"""
+
+    openRequested = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("EmptyState")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(32, 32, 32, 32)
+        layout.setSpacing(14)
+        layout.addStretch(1)
+
+        eyebrow = QLabel("影像工作台", self)
+        eyebrow.setAlignment(Qt.AlignCenter)
+        eyebrow.setStyleSheet(f"color: {SAGE}; font-size: 11px; letter-spacing: 2px;")
+        layout.addWidget(eyebrow)
+
+        glyph = TerrainGlyph(self)
+        glyph_row = QHBoxLayout()
+        glyph_row.addStretch(1)
+        glyph_row.addWidget(glyph)
+        glyph_row.addStretch(1)
+        layout.addLayout(glyph_row)
+
+        title = QLabel("尚未打开影像", self)
+        title.setAlignment(Qt.AlignCenter)
+        title.setStyleSheet(f"color: {TEXT}; font-size: 19px; font-weight: 600;")
+        layout.addWidget(title)
+
+        subtitle = QLabel("打开本地 GeoTIFF，或先用样例走一遍主路径", self)
+        subtitle.setAlignment(Qt.AlignCenter)
+        subtitle.setWordWrap(True)
+        subtitle.setMaximumWidth(430)
+        subtitle.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 12px;")
+        subtitle_row = QHBoxLayout()
+        subtitle_row.addStretch(1)
+        subtitle_row.addWidget(subtitle)
+        subtitle_row.addStretch(1)
+        layout.addLayout(subtitle_row)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(10)
+        buttons.addStretch(1)
+        self.open_button = QPushButton("打开影像", self)
+        self.open_button.setObjectName("OutlineButton")
+        self.open_button.setMinimumWidth(104)
+        self.open_button.clicked.connect(self.openRequested.emit)
+        buttons.addWidget(self.open_button)
+
+        self.sample_button = QPushButton("样例", self)
+        self.sample_button.setObjectName("PrimaryButton")
+        self.sample_button.setMinimumWidth(96)
+        self.sample_button.setEnabled(False)
+        self.sample_button.setToolTip("仓库暂无样例栅格；请打开本地 GeoTIFF。")
+        buttons.addWidget(self.sample_button)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
+
+        hint = QLabel("支持带地理参考的 GeoTIFF；原始文件只读，不会被覆盖。", self)
+        hint.setAlignment(Qt.AlignCenter)
+        hint.setStyleSheet(f"color: {TEXT_FAINT}; font-size: 11px;")
+        layout.addWidget(hint)
+        layout.addStretch(1)
+
+
+class LayerCard(QFrame):
+    """左侧图层列表中的一张卡片。"""
+
+    selectRequested = Signal(str)
+    visibilityToggled = Signal(str, bool)
+
+    def __init__(
+        self,
+        layer_id: str,
+        name: str,
+        subtitle: str,
+        *,
+        visible: bool = True,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.layer_id = layer_id
+        self._selected = False
+        self._visible = visible
+        self.setObjectName("LayerCard")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(8, 7, 8, 7)
+        layout.setSpacing(7)
+
+        self.eye_button = QPushButton(self)
+        self.eye_button.setObjectName("EyeButton")
+        self.eye_button.setCheckable(True)
+        self.eye_button.setChecked(visible)
+        self.eye_button.setFixedSize(22, 22)
+        self.eye_button.clicked.connect(self._on_eye_clicked)
+        layout.addWidget(self.eye_button, 0, Qt.AlignTop)
+
+        text_box = QVBoxLayout()
+        text_box.setContentsMargins(0, 0, 0, 0)
+        text_box.setSpacing(2)
+        self.name_label = QLabel(name, self)
+        self.name_label.setObjectName("LayerName")
+        self.name_label.setToolTip(name)
+        self.name_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.subtitle_label = QLabel(subtitle, self)
+        self.subtitle_label.setObjectName("LayerSubtitle")
+        self.subtitle_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        text_box.addWidget(self.name_label)
+        text_box.addWidget(self.subtitle_label)
+        layout.addLayout(text_box, 1)
+
+        self.set_visible(visible)
+        self.set_selected(False)
+
+    @property
+    def visible(self) -> bool:
+        """图层当前是否可见。"""
+        return self._visible
+
+    def set_subtitle(self, text: str) -> None:
+        """更新合成方式字幕。"""
+        self.subtitle_label.setText(text)
+
+    def set_selected(self, selected: bool) -> None:
+        """切换鼠尾草绿选中态。"""
+        self._selected = selected
+        self.setProperty("selected", "true" if selected else "false")
+        self.style().unpolish(self)
+        self.style().polish(self)
+
+    def set_visible(self, visible: bool) -> None:
+        """同步眼睛按钮与图层可见性。"""
+        self._visible = visible
+        self.eye_button.blockSignals(True)
+        self.eye_button.setChecked(visible)
+        self.eye_button.setText("◉" if visible else "○")
+        self.eye_button.setToolTip("隐藏图层" if visible else "显示图层")
+        self.eye_button.setProperty("visible", "true" if visible else "false")
+        self.eye_button.style().unpolish(self.eye_button)
+        self.eye_button.style().polish(self.eye_button)
+        self.eye_button.blockSignals(False)
+
+    def _on_eye_clicked(self) -> None:
+        checked = self.eye_button.isChecked()
+        self.set_visible(checked)
+        self.visibilityToggled.emit(self.layer_id, checked)
+
+    def mousePressEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """点击卡片任意空白处即选中图层。"""
+        self.selectRequested.emit(self.layer_id)
+        super().mousePressEvent(event)  # type: ignore[arg-type]
+
+
+class PreviewCanvas(QWidget):
+    """显示快视图、比例尺与总览定位图的自绘画布。"""
+
+    cursorMoved = Signal(float, float, str)
+    cursorLeft = Signal()
+    zoomChanged = Signal(float)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setMinimumSize(360, 260)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self._preview: Preview | None = None
+        self._image: QImage | None = None
+        self._unit = "m"
+        self._zoom = 1.0
+        self._pan = QPointF(0.0, 0.0)
+        self._dragging = False
+        self._drag_last = QPointF()
+        self._fit_scale = 1.0
+
+    @property
+    def preview(self) -> Preview | None:
+        """当前显示的预览。"""
+        return self._preview
+
+    @property
+    def zoom_percent(self) -> int:
+        """相对适应窗口的缩放百分比。"""
+        return int(round(self._zoom * 100))
+
+    def set_projected(self, projected: bool, *, geographic: bool = False) -> None:
+        """设置比例尺使用米、度还是无单位。"""
+        self._unit = "m" if projected else ("°" if geographic else "")
+        self.update()
+
+    def set_preview(
+        self, preview: Preview, *, projected: bool, geographic: bool = False
+    ) -> None:
+        """载入快视图并复位到适应窗口。"""
+        self._preview = preview
+        self._unit = "m" if projected else ("°" if geographic else "")
+        array = np.ascontiguousarray(preview.array)
+        if preview.is_color:
+            height, width = array.shape[:2]
+            self._image = QImage(
+                array.data, width, height, width * 3, QImage.Format_RGB888
+            ).copy()
+        else:
+            height, width = array.shape[:2]
+            self._image = QImage(
+                array.data, width, height, width, QImage.Format_Grayscale8
+            ).copy()
+        self.fit_to_window()
+
+    def clear_preview(self) -> None:
+        """清除画面，回到空背景。"""
+        self._preview = None
+        self._image = None
+        self._zoom = 1.0
+        self._pan = QPointF(0.0, 0.0)
+        self.update()
+
+    def fit_to_window(self) -> None:
+        """让整幅快视图适应画布。"""
+        self._zoom = 1.0
+        self._pan = QPointF(0.0, 0.0)
+        self._recalculate_fit()
+        self.zoomChanged.emit(self._zoom)
+        self.update()
+
+    def zoom_in(self) -> None:
+        """向中心放大一档。"""
+        self._set_zoom_around(self._zoom * 1.25, QPointF(self.width() / 2, self.height() / 2))
+
+    def zoom_out(self) -> None:
+        """向中心缩小一档。"""
+        self._set_zoom_around(self._zoom / 1.25, QPointF(self.width() / 2, self.height() / 2))
+
+    def _recalculate_fit(self) -> None:
+        if self._preview is None:
+            self._fit_scale = 1.0
+            return
+        margin = 26.0
+        available_w = max(1.0, self.width() - margin * 2)
+        available_h = max(1.0, self.height() - margin * 2)
+        self._fit_scale = max(
+            0.0001,
+            min(available_w / self._preview.width, available_h / self._preview.height),
+        )
+
+    def _draw_geometry(self) -> tuple[float, QPointF, QRectF]:
+        if self._preview is None:
+            return 1.0, QPointF(0, 0), QRectF()
+        self._recalculate_fit()
+        scale = self._fit_scale * self._zoom
+        draw_width = self._preview.width * scale
+        draw_height = self._preview.height * scale
+        origin = QPointF(
+            (self.width() - draw_width) / 2 + self._pan.x(),
+            (self.height() - draw_height) / 2 + self._pan.y(),
+        )
+        return scale, origin, QRectF(origin.x(), origin.y(), draw_width, draw_height)
+
+    def _set_zoom_around(self, target_zoom: float, anchor: QPointF) -> None:
+        if self._preview is None:
+            return
+        previous_zoom = self._zoom
+        clamped = min(40.0, max(0.08, target_zoom))
+        if abs(clamped - previous_zoom) < 1e-6:
+            return
+        scale, origin, _ = self._draw_geometry()
+        image_point = QPointF(
+            (anchor.x() - origin.x()) / scale,
+            (anchor.y() - origin.y()) / scale,
+        )
+        self._zoom = clamped
+        new_scale = self._fit_scale * self._zoom
+        new_origin = QPointF(
+            anchor.x() - image_point.x() * new_scale,
+            anchor.y() - image_point.y() * new_scale,
+        )
+        centered_origin = QPointF(
+            (self.width() - self._preview.width * new_scale) / 2,
+            (self.height() - self._preview.height * new_scale) / 2,
+        )
+        self._pan = new_origin - centered_origin
+        self.zoomChanged.emit(self._zoom)
+        self.update()
+
+    def wheelEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """滚轮以光标为中心缩放。"""
+        if self._preview is None:
+            return
+        delta = event.angleDelta().y()  # type: ignore[attr-defined]
+        if delta == 0:
+            return
+        factor = 1.2 if delta > 0 else 1 / 1.2
+        self._set_zoom_around(
+            self._zoom * factor, QPointF(event.position())  # type: ignore[attr-defined]
+        )
+
+    def mousePressEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """按住左键或中键平移画面。"""
+        if self._preview is None:
+            return
+        if event.button() in (Qt.LeftButton, Qt.MiddleButton):  # type: ignore[attr-defined]
+            self._dragging = True
+            self._drag_last = QPointF(event.position())  # type: ignore[attr-defined]
+            self.setCursor(Qt.ClosedHandCursor)
+
+    def mouseMoveEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """拖动平移，并持续报告地理坐标和像元值。"""
+        position = QPointF(event.position())  # type: ignore[attr-defined]
+        if self._dragging:
+            delta = position - self._drag_last
+            self._pan += delta
+            self._drag_last = position
+            self.update()
+        self._emit_cursor_position(position)
+
+    def mouseReleaseEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """结束拖动。"""
+        self._dragging = False
+        self.setCursor(Qt.ArrowCursor)
+
+    def leaveEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """光标离开画布时清除坐标显示。"""
+        self.cursorLeft.emit()
+        super().leaveEvent(event)  # type: ignore[arg-type]
+
+    def _emit_cursor_position(self, position: QPointF) -> None:
+        if self._preview is None:
+            return
+        scale, origin, _ = self._draw_geometry()
+        image_x = int(math.floor((position.x() - origin.x()) / scale))
+        image_y = int(math.floor((position.y() - origin.y()) / scale))
+        if not (
+            0 <= image_x < self._preview.width and 0 <= image_y < self._preview.height
+        ):
+            self.cursorLeft.emit()
+            return
+        column = image_x * self._preview.source_width / self._preview.width
+        row = image_y * self._preview.source_height / self._preview.height
+        try:
+            inverse = ~self._preview.source_transform
+            geo_x, geo_y = inverse * (column + 0.5, row + 0.5)
+        except (TypeError, ValueError):
+            geo_x, geo_y = float("nan"), float("nan")
+
+        pixel = self._preview.array[image_y, image_x]
+        if self._preview.is_color:
+            values = " / ".join(str(int(item)) for item in pixel)
+        else:
+            values = str(int(pixel))
+        self.cursorMoved.emit(float(geo_x), float(geo_y), values)
+
+    def paintEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """绘制深色画布、快视图、比例尺与总览图。"""
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.fillRect(self.rect(), QColor(CANVAS))
+
+        if self._preview is None or self._image is None:
+            painter.end()
+            return
+
+        scale, origin, draw_rect = self._draw_geometry()
+        painter.drawImage(draw_rect, self._image)
+        painter.setPen(QPen(QColor(64, 70, 61), 1))
+        painter.drawRect(draw_rect)
+
+        self._paint_preview_badge(painter)
+        self._paint_scale_bar(painter, scale)
+        self._paint_minimap(painter)
+        painter.end()
+
+    def _paint_preview_badge(self, painter: QPainter) -> None:
+        if self._preview is None:
+            return
+        text = (
+            f"快视图 {self._preview.preview_scale_text} · "
+            f"抽稀至 {self._preview.ground_resolution_text}"
+        )
+        font = QFont(self.font())
+        font.setPixelSize(11)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        width = metrics.horizontalAdvance(text) + 20
+        rect = QRectF(14, 14, width, 26)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(20, 22, 19, 215))
+        painter.drawRoundedRect(rect, 6, 6)
+        painter.setPen(QColor(SAGE_BRIGHT))
+        painter.drawText(rect, Qt.AlignCenter, text)
+
+    def _paint_scale_bar(self, painter: QPainter, scale: float) -> None:
+        if self._preview is None or scale <= 0:
+            return
+        resolution = max(self._preview.ground_resolution[0], 0.0)
+        meters_per_pixel = resolution / scale
+        if not math.isfinite(meters_per_pixel) or meters_per_pixel <= 0:
+            return
+        raw = meters_per_pixel * 110
+        exponent = math.floor(math.log10(raw)) if raw > 0 else 0
+        base = raw / (10**exponent) if raw > 0 else 1
+        if base < 2:
+            nice = 1
+        elif base < 5:
+            nice = 2
+        else:
+            nice = 5
+        distance = nice * (10**exponent)
+        bar_width = min(220.0, max(36.0, distance / meters_per_pixel))
+        if self._unit == "m":
+            if distance >= 1000:
+                label = f"{distance / 1000:.1f} km"
+            elif distance >= 10:
+                label = f"{distance:.0f} m"
+            else:
+                label = f"{distance:.1f} m"
+        elif self._unit == "°":
+            label = f"{distance:.3f}°"
+        else:
+            label = f"{distance:.3g}"
+
+        x = 18.0
+        y = float(self.height() - 26)
+        font = QFont(self.font())
+        font.setPixelSize(11)
+        painter.setFont(font)
+        painter.setPen(QPen(QColor(228, 232, 223), 2))
+        painter.drawLine(QPointF(x, y), QPointF(x + bar_width, y))
+        painter.drawLine(QPointF(x, y - 5), QPointF(x, y + 1))
+        painter.drawLine(QPointF(x + bar_width, y - 5), QPointF(x + bar_width, y + 1))
+        painter.setPen(QColor(TEXT))
+        painter.drawText(
+            QRectF(x, y - 22, max(120.0, bar_width + 40), 18),
+            Qt.AlignLeft | Qt.AlignVCenter,
+            label,
+        )
+
+    def _paint_minimap(self, painter: QPainter) -> None:
+        if self._preview is None or self._image is None:
+            return
+        width = 156.0
+        height = max(60.0, width * self._preview.height / self._preview.width)
+        height = min(height, 112.0)
+        x = self.width() - width - 16
+        y = self.height() - height - 16
+        frame = QRectF(x, y, width, height)
+
+        painter.setPen(QPen(QColor(66, 72, 62), 1))
+        painter.setBrush(QColor(20, 22, 19, 210))
+        painter.drawRoundedRect(frame.adjusted(-6, -22, 6, 6), 7, 7)
+
+        title_font = QFont(self.font())
+        title_font.setPixelSize(10)
+        painter.setFont(title_font)
+        painter.setPen(QColor(TEXT_FAINT))
+        painter.drawText(
+            QRectF(x, y - 19, width, 14), Qt.AlignLeft | Qt.AlignVCenter, "总览"
+        )
+
+        painter.setBrush(QColor(8, 9, 8))
+        painter.setPen(Qt.NoPen)
+        painter.drawRect(frame)
+        painter.drawImage(frame, self._image)
+
+        scale, origin, _ = self._draw_geometry()
+        if scale <= 0:
+            return
+        visible_left = max(0.0, -origin.x() / scale)
+        visible_top = max(0.0, -origin.y() / scale)
+        visible_right = min(
+            float(self._preview.width), (self.width() - origin.x()) / scale
+        )
+        visible_bottom = min(
+            float(self._preview.height), (self.height() - origin.y()) / scale
+        )
+        if visible_right <= visible_left or visible_bottom <= visible_top:
+            return
+        nx = frame.x() + (visible_left / self._preview.width) * frame.width()
+        ny = frame.y() + (visible_top / self._preview.height) * frame.height()
+        nw = (visible_right - visible_left) / self._preview.width * frame.width()
+        nh = (visible_bottom - visible_top) / self._preview.height * frame.height()
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(SAGE_BRIGHT), 1.2))
+        painter.drawRect(QRectF(nx, ny, nw, nh))
