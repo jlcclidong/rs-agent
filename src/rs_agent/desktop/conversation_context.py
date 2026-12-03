@@ -11,6 +11,10 @@ import functools
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
+from rs_agent.desktop.algorithm_registry import (
+    capability_text as _registry_capability_text,
+    index_algorithms,
+)
 from rs_agent.desktop.raster_metadata import RasterMetadata, read_raster_metadata
 from rs_agent.desktop.tasks import Layer, Task
 
@@ -92,9 +96,12 @@ def build_agent_context(
         [
             "",
             "可以对这些文件做什么：",
-            "桌面 NDVI 主路径：为已挂图层指定红光/近红外角色，或在一个多波段文件里选择红光与近红外波段；",
+            "桌面指数主路径覆盖归一化植被指数（NDVI）、归一化水体指数（NDWI）、"
+            "增强型植被指数（EVI）和土壤调节植被指数（SAVI）：为已挂图层指定红光、"
+            "绿光、蓝光、近红外等角色，或在一个多波段文件里选择对应波段；",
             "先按文件头预检网格，不一致时由用户确认重采样方向或先检查文件；",
-            "整数影像先引导辐射定标，再计算 NDVI 并另存到任务 results/ 下的新图层。",
+            "整数影像先引导辐射定标，再计算指数并另存到任务 results/ 下的新图层。",
+            "正射、配准与大气校正也通过桌面登记表启动，并在后台线程调用已有工具。",
             "也可以按文件路径调用下列已注册工具，读取或写出 GeoTIFF：",
             "  " + "、".join(names),
             "涉及 NDVI、NDWI、EVI、SAVI 时，整数影像必须先确认辐射定标；",
@@ -110,19 +117,17 @@ def capability_text(
     *,
     tool_names: Sequence[str] | None = None,
 ) -> str:
-    """生成右侧面板的简短能力说明，突出桌面 NDVI 主路径。"""
-    names = _tool_names(tool_names)
-    if layers:
-        prefix = f"当前任务已挂上 {len(layers)} 个文件。"
-    else:
-        prefix = "当前任务还没有挂上文件。"
-    preview_names = "、".join(names[:6])
-    if len(names) > 6:
-        preview_names += " 等"
-    return (
-        f"{prefix}NDVI 主路径：为已挂图层指定红光与近红外角色，"
-        "或在一个多波段文件里选择红光/近红外波段；先做网格预检，"
-        "不一致时由你确认重采样方向或先检查文件；整数影像先辐射定标，"
-        "再计算 NDVI 并另存为任务 results/ 下的新图层。"
-        f"对话中另有 {len(names)} 个已注册工具可调用（{preview_names}）。"
+    """生成右侧面板的中文能力说明。
+
+    说明来自统一算法登记表，以用户能完成什么为主；工具名只作为末尾的
+    可调用目录出现，不再让英文函数名占据侧栏主体。
+    """
+    return _registry_capability_text(
+        layers,
+        tool_names=None if tool_names is None else tuple(str(name) for name in tool_names),
     )
+
+
+def index_algorithm_names() -> tuple[str, ...]:
+    """返回侧栏与指数入口可选的指数算法中文名。"""
+    return tuple(spec.name for spec in index_algorithms())

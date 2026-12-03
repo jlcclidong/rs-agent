@@ -13,6 +13,26 @@ from rs_agent.desktop.alignment import (
     align_raster,
     unique_path,
 )
+from rs_agent.desktop.algorithm_registry import (
+    ALGORITHMS,
+    AlgorithmRole,
+    AlgorithmSpec,
+    all_algorithms,
+    capability_text,
+    get_algorithm,
+    index_algorithms,
+)
+from rs_agent.desktop.algorithm_workflow import (
+    AlgorithmInputInspection,
+    AlgorithmRunResult,
+    AlgorithmWorkflowError,
+    IndexJob,
+    SceneJob,
+    execute_algorithm_job,
+    execute_index_job,
+    execute_scene_job,
+    inspect_index_inputs,
+)
 from rs_agent.desktop.conversations import (
     Conversation,
     ConversationMessage,
@@ -49,6 +69,19 @@ from rs_agent.desktop.preview import (
     write_preview_geotiff,
 )
 from rs_agent.desktop.raster_metadata import RasterMetadata, read_raster_metadata
+from rs_agent.desktop.reporting import (
+    ReportResult,
+    build_report_markdown,
+    generate_task_report,
+    write_task_report,
+)
+from rs_agent.desktop.sixs_availability import (
+    SixsAvailability,
+    SixsUnavailableError,
+    check_sixs_availability,
+    ensure_sixs_available,
+    is_sixs_available,
+)
 from rs_agent.desktop.tasks import (
     Layer,
     Task,
@@ -60,8 +93,14 @@ from rs_agent.desktop.tasks import (
 )
 
 __all__ = [
+    "ALGORITHMS",
     "ALIGN_NIR_TO_RED",
     "ALIGN_RED_TO_NIR",
+    "AlgorithmInputInspection",
+    "AlgorithmRole",
+    "AlgorithmRunResult",
+    "AlgorithmSpec",
+    "AlgorithmWorkflowError",
     "AlignmentRequest",
     "AlignmentResult",
     "BandSelection",
@@ -72,6 +111,7 @@ __all__ = [
     "GridDifference",
     "GridMismatchError",
     "GridPreflight",
+    "IndexJob",
     "InferredNdviSelection",
     "Layer",
     "NdviInputInspection",
@@ -81,18 +121,35 @@ __all__ = [
     "Preview",
     "PreviewError",
     "RasterMetadata",
+    "ReportResult",
+    "SceneJob",
+    "SixsAvailability",
+    "SixsUnavailableError",
     "Task",
     "align_raster",
+    "all_algorithms",
     "append_message",
     "build_preview",
+    "build_report_markdown",
+    "capability_text",
+    "check_sixs_availability",
     "compare_grids",
     "composition_options",
     "create_conversation",
     "create_task",
     "describe_bands",
+    "ensure_sixs_available",
+    "execute_algorithm_job",
+    "execute_index_job",
     "execute_ndvi_job",
+    "execute_scene_job",
+    "generate_task_report",
+    "get_algorithm",
+    "index_algorithms",
     "infer_ndvi_selection",
+    "inspect_index_inputs",
     "inspect_ndvi_inputs",
+    "is_sixs_available",
     "list_conversations",
     "list_layers",
     "load_conversation",
@@ -102,4 +159,5 @@ __all__ = [
     "unique_path",
     "update_layer_role",
     "write_preview_geotiff",
+    "write_task_report",
 ]

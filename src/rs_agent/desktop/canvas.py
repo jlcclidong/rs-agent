@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSplitter,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -562,24 +563,199 @@ class PreviewCanvas(QWidget):
         painter.drawRect(QRectF(nx, ny, nw, nh))
 
 
-class ComparisonView(QWidget):
-    """结果与来源的分屏对比视图。
+class SwipeComparisonView(QWidget):
+    """结果与来源的滑动对比视图。
 
-    左右两侧各自复用 :class:`PreviewCanvas`，只接收已经生成好的快视图，
-    不会为对比重新读取整幅影像。左侧放结果，右侧放计算所用来源。
+    只使用已经生成好的 :class:`Preview`，在内存中绘制两张快视图，不重新
+    读取整幅影像。分割线可左右拖动：左侧显示结果，右侧显示来源。
     """
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setMinimumSize(360, 260)
+        self.setMouseTracking(True)
+        self._left_preview: Preview | None = None
+        self._right_preview: Preview | None = None
+        self._left_image: QImage | None = None
+        self._right_image: QImage | None = None
+        self._left_caption = "结果"
+        self._right_caption = "来源"
+        self._fraction = 0.5
+        self._last_rect = QRectF()
+
+    @property
+    def split_fraction(self) -> float:
+        """左侧结果占画面的比例，0–1。"""
+        return self._fraction
+
+    def set_split_fraction(self, fraction: float) -> None:
+        """设置分割线位置，供拖动和测试使用。"""
+        self._fraction = min(0.95, max(0.05, float(fraction)))
+        self.update()
+
+    def set_pair(
+        self,
+        left: Preview,
+        right: Preview,
+        *,
+        left_caption: str,
+        right_caption: str,
+        left_projected: bool = False,
+        right_projected: bool = False,
+        left_geographic: bool = False,
+        right_geographic: bool = False,
+    ) -> None:
+        """载入左右快视图；投影参数保留以兼容分屏视图的调用方式。"""
+        self._left_preview = left
+        self._right_preview = right
+        self._left_image = _preview_qimage(left)
+        self._right_image = _preview_qimage(right)
+        self._left_caption = left_caption
+        self._right_caption = right_caption
+        self.update()
+
+    def clear(self) -> None:
+        """清空两张快视图。"""
+        self._left_preview = None
+        self._right_preview = None
+        self._left_image = None
+        self._right_image = None
+        self._left_caption = "结果"
+        self._right_caption = "来源"
+        self._fraction = 0.5
+        self.update()
+
+    def _image_rect(self) -> QRectF:
+        if self._left_image is None or self._right_image is None:
+            return QRectF()
+        margin = 22.0
+        available_w = max(1.0, self.width() - margin * 2)
+        available_h = max(1.0, self.height() - margin * 2)
+        width = max(1, self._left_image.width())
+        height = max(1, self._left_image.height())
+        scale = min(available_w / width, available_h / height)
+        draw_w = width * scale
+        draw_h = height * scale
+        return QRectF(
+            (self.width() - draw_w) / 2,
+            (self.height() - draw_h) / 2,
+            draw_w,
+            draw_h,
+        )
+
+    def mousePressEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """按下左键即移动分割线。"""
+        if event.button() == Qt.LeftButton:  # type: ignore[attr-defined]
+            self._move_split(event.position().x())  # type: ignore[attr-defined]
+
+    def mouseMoveEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """拖动时持续更新分割线。"""
+        if event.buttons() & Qt.LeftButton:  # type: ignore[attr-defined]
+            self._move_split(event.position().x())  # type: ignore[attr-defined]
+
+    def _move_split(self, x: float) -> None:
+        rect = self._last_rect if self._last_rect.width() > 0 else self._image_rect()
+        if rect.width() <= 0:
+            return
+        self.set_split_fraction((x - rect.x()) / rect.width())
+
+    def paintEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """绘制右侧底图，再按分割线裁切左侧结果，并画出分割手柄。"""
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.fillRect(self.rect(), QColor(CANVAS))
+        if (
+            self._left_image is None
+            or self._right_image is None
+            or self._left_preview is None
+            or self._right_preview is None
+        ):
+            painter.end()
+            return
+        rect = self._image_rect()
+        self._last_rect = rect
+        painter.drawImage(rect, self._right_image)
+
+        split_x = rect.x() + rect.width() * self._fraction
+        painter.save()
+        painter.setClipRect(QRectF(rect.x(), rect.y(), split_x - rect.x(), rect.height()))
+        painter.drawImage(rect, self._left_image)
+        painter.restore()
+
+        painter.setPen(QPen(QColor(SAGE_BRIGHT), 2))
+        painter.drawLine(QPointF(split_x, rect.y()), QPointF(split_x, rect.bottom()))
+        handle = QRectF(split_x - 8, rect.center().y() - 26, 16, 52)
+        painter.setBrush(QColor(20, 22, 19, 225))
+        painter.setPen(QPen(QColor(SAGE_BRIGHT), 1.5))
+        painter.drawRoundedRect(handle, 8, 8)
+        painter.setPen(QColor(SAGE_BRIGHT))
+        painter.drawText(handle, Qt.AlignCenter, "◂▸")
+
+        painter.setPen(QPen(QColor(64, 70, 61), 1))
+        painter.drawRect(rect)
+        self._paint_caption(painter, rect, left=True)
+        self._paint_caption(painter, rect, left=False)
+        painter.end()
+
+    def _paint_caption(self, painter: QPainter, rect: QRectF, *, left: bool) -> None:
+        text = self._left_caption if left else self._right_caption
+        font = QFont(self.font())
+        font.setPixelSize(11)
+        painter.setFont(font)
+        metrics = painter.fontMetrics()
+        width = metrics.horizontalAdvance(text) + 18
+        x = rect.x() + 12 if left else rect.right() - width - 12
+        box = QRectF(x, rect.y() + 12, width, 24)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(20, 22, 19, 210))
+        painter.drawRoundedRect(box, 6, 6)
+        painter.setPen(QColor(SAGE_BRIGHT))
+        painter.drawText(box, Qt.AlignCenter, text)
+
+
+def _preview_qimage(preview: Preview) -> QImage:
+    """把内存中的快视图转成 QImage，不重新读取源栅格。"""
+    array = np.ascontiguousarray(preview.array)
+    if preview.is_color:
+        height, width = array.shape[:2]
+        return QImage(
+            array.data, width, height, width * 3, QImage.Format_RGB888
+        ).copy()
+    height, width = array.shape[:2]
+    return QImage(
+        array.data, width, height, width, QImage.Format_Grayscale8
+    ).copy()
+
+
+class ComparisonView(QWidget):
+    """结果与来源的对比视图，保留左右分屏并增加滑动模式。
+
+    左右两侧各自复用 :class:`PreviewCanvas`；滑动模式复用同一组快视图。
+    两种模式都不会为对比重新读取整幅影像。默认仍为分屏。
+    """
+
+    MODE_SPLIT = "split"
+    MODE_SWIPE = "swipe"
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._mode = self.MODE_SPLIT
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        splitter = QSplitter(Qt.Horizontal, self)
-        splitter.setChildrenCollapsible(False)
-        splitter.setHandleWidth(1)
+        self.stack = QStackedWidget(self)
+        self.split_page = QWidget(self.stack)
+        split_layout = QVBoxLayout(self.split_page)
+        split_layout.setContentsMargins(0, 0, 0, 0)
+        split_layout.setSpacing(0)
 
-        left_panel = QWidget(splitter)
+        self.splitter = QSplitter(Qt.Horizontal, self.split_page)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.setHandleWidth(1)
+
+        left_panel = QWidget(self.splitter)
         left_layout = QVBoxLayout(left_panel)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(0)
@@ -589,7 +765,7 @@ class ComparisonView(QWidget):
         self.left_canvas = PreviewCanvas(left_panel)
         left_layout.addWidget(self.left_canvas, 1)
 
-        right_panel = QWidget(splitter)
+        right_panel = QWidget(self.splitter)
         right_layout = QVBoxLayout(right_panel)
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(0)
@@ -599,11 +775,41 @@ class ComparisonView(QWidget):
         self.right_canvas = PreviewCanvas(right_panel)
         right_layout.addWidget(self.right_canvas, 1)
 
-        splitter.addWidget(left_panel)
-        splitter.addWidget(right_panel)
-        splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 1)
-        layout.addWidget(splitter)
+        self.splitter.addWidget(left_panel)
+        self.splitter.addWidget(right_panel)
+        self.splitter.setStretchFactor(0, 1)
+        self.splitter.setStretchFactor(1, 1)
+        split_layout.addWidget(self.splitter)
+
+        self.swipe_view = SwipeComparisonView(self.stack)
+        self.stack.addWidget(self.split_page)
+        self.stack.addWidget(self.swipe_view)
+        self.stack.setCurrentWidget(self.split_page)
+        layout.addWidget(self.stack)
+
+    @property
+    def mode(self) -> str:
+        """当前对比模式：``split`` 或 ``swipe``。"""
+        return self._mode
+
+    @property
+    def swipe_mode(self) -> bool:
+        """是否处于滑动对比模式。"""
+        return self._mode == self.MODE_SWIPE
+
+    @property
+    def split_mode(self) -> bool:
+        """是否处于左右分屏模式。"""
+        return self._mode == self.MODE_SPLIT
+
+    def set_mode(self, mode: str) -> None:
+        """在分屏与滑动之间切换；未知模式保持分屏。"""
+        if mode not in {self.MODE_SPLIT, self.MODE_SWIPE}:
+            mode = self.MODE_SPLIT
+        self._mode = mode
+        self.stack.setCurrentWidget(
+            self.swipe_view if mode == self.MODE_SWIPE else self.split_page
+        )
 
     def set_pair(
         self,
@@ -626,6 +832,16 @@ class ComparisonView(QWidget):
         self.right_canvas.set_preview(
             right, projected=right_projected, geographic=right_geographic
         )
+        self.swipe_view.set_pair(
+            left,
+            right,
+            left_caption=left_caption,
+            right_caption=right_caption,
+            left_projected=left_projected,
+            right_projected=right_projected,
+            left_geographic=left_geographic,
+            right_geographic=right_geographic,
+        )
 
     def clear(self) -> None:
         """清空对比画面。"""
@@ -633,3 +849,5 @@ class ComparisonView(QWidget):
         self.right_canvas.clear_preview()
         self.left_label.setText("结果")
         self.right_label.setText("来源")
+        self.swipe_view.clear()
+        self.set_mode(self.MODE_SPLIT)

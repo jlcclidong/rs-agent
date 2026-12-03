@@ -29,7 +29,7 @@ from rs_agent.desktop.conversations import (
     ConversationMessage,
     ConversationSummary,
 )
-from rs_agent.desktop.ndvi_workflow import ROLE_LABELS
+from rs_agent.desktop.ndvi_workflow import BAND_ROLES, ROLE_LABELS
 from rs_agent.desktop.raster_metadata import RasterMetadata
 from rs_agent.desktop.theme import SAGE, SAGE_BRIGHT, TEXT, TEXT_FAINT, TEXT_MUTED
 
@@ -448,7 +448,7 @@ class ConversationPanel(QTabWidget):
                 chip_layout = QHBoxLayout(chip)
                 chip_layout.setContentsMargins(6, 1, 3, 1)
                 chip_layout.setSpacing(3)
-                band_text = f" · B{band}" if band and role in {"red", "nir"} else ""
+                band_text = f" · B{band}" if band and role in BAND_ROLES else ""
                 label = QLabel(f"◈ {name}{band_text}", chip)
                 label.setObjectName("FileChipLabel")
                 role_text = ROLE_LABELS.get(role, role)

@@ -35,14 +35,35 @@ from rs_agent.tools.radiometry import radiometric_calibration
 ROLE_INPUT = "input"
 ROLE_RED = "red"
 ROLE_NIR = "nir"
+ROLE_GREEN = "green"
+ROLE_BLUE = "blue"
+ROLE_DEM = "dem"
+ROLE_REFERENCE = "reference"
+ROLE_BASELINE = "baseline"
 ROLE_RESULT = "result"
 ROLE_LABELS = {
     ROLE_INPUT: "未指定",
     ROLE_RED: "红光",
     ROLE_NIR: "近红外",
+    ROLE_GREEN: "绿光",
+    ROLE_BLUE: "蓝光",
+    ROLE_DEM: "DEM",
+    ROLE_REFERENCE: "参考影像",
+    ROLE_BASELINE: "基准影像",
     ROLE_RESULT: "结果",
 }
-ASSIGNABLE_ROLES = (ROLE_INPUT, ROLE_RED, ROLE_NIR)
+ASSIGNABLE_ROLES = (
+    ROLE_INPUT,
+    ROLE_RED,
+    ROLE_NIR,
+    ROLE_GREEN,
+    ROLE_BLUE,
+    ROLE_DEM,
+    ROLE_REFERENCE,
+    ROLE_BASELINE,
+)
+# 带波段含义的角色；界面芯片在这些角色后显示波段号。
+BAND_ROLES = {ROLE_RED, ROLE_NIR, ROLE_GREEN, ROLE_BLUE}
 
 CALIBRATION_AUTO = "auto"
 CALIBRATION_CALIBRATE = "calibrate"

@@ -87,7 +87,8 @@ def test_context_lists_attached_layers_and_tool_directory(tmp_path: Path) -> Non
 
     capability = capability_text([layer], tool_names=("compute_ndvi",))
     assert "已挂上 1 个文件" in capability
-    assert "compute_ndvi" in capability
+    assert "归一化植被指数" in capability
+    assert "网格预检" in capability
 
 
 def test_conversation_rejects_path_traversal(tmp_path: Path) -> None:

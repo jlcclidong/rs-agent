@@ -477,9 +477,9 @@ def test_window_registers_ndvi_result_and_enables_comparison(
 
 
 def test_capability_text_describes_ndvi_in_chinese() -> None:
-    """能力文案是专业中文主路径说明，不只是英文工具名拼接。"""
+    """能力文案是专业中文说明，不只是英文工具名拼接。"""
     text = capability_text([], tool_names=("compute_ndvi",))
-    for keyword in ("NDVI 主路径", "红光", "近红外", "网格预检", "辐射定标"):
+    for keyword in ("归一化植被指数", "红光", "近红外", "网格预检", "辐射定标"):
         assert keyword in text
     assert "compute_ndvi" in text
     assert len(text) > 60

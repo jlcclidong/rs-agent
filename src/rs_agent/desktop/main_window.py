@@ -1,9 +1,9 @@
-"""rs-agent 桌面影像工作站主窗口（第三阶段）。
+"""rs-agent 桌面影像工作站主窗口（第四阶段）。
 
-窗口负责影像、任务、图层、元数据与快视图浏览；「处理 → 计算 NDVI…」提供
-角色绑定、网格预检与后台 NDVI 计算。右侧「对话 / 履历」在配置了 ``MODEL``
-时可用，并把任务内已挂文件注入后台智能体线程。没有模型时窗口仍可正常启动，
-NDVI 主路径仍可用，只禁用对话输入。模型请求只在
+窗口负责影像、任务、图层、元数据与快视图浏览；「处理」菜单按统一算法
+登记表启动指数、正射、配准、大气校正和报告。右侧「对话 / 履历」在配置了
+``MODEL`` 时可用，并把任务内已挂文件注入后台智能体线程。没有模型时窗口仍可
+正常启动，处理流程与报告仍可用，只禁用对话输入。模型请求只在
 :mod:`rs_agent.desktop.agent_worker` 的线程里发起，主线程只负责发任务和接收信号。
 """
 
@@ -43,6 +43,14 @@ from rs_agent.desktop.agent_worker import (
     is_model_available,
     conversation_history_to_messages,
 )
+from rs_agent.desktop.algorithm_dialog import AlgorithmWizard
+from rs_agent.desktop.algorithm_registry import (
+    ATMOSPHERE_ALGORITHM_IDS,
+    all_algorithms,
+    get_algorithm,
+    index_algorithms,
+)
+from rs_agent.desktop.algorithm_workflow import AlgorithmRunResult
 from rs_agent.desktop.canvas import (
     ComparisonView,
     EmptyState,
@@ -78,6 +86,8 @@ from rs_agent.desktop.preview import (
     write_preview_geotiff,
 )
 from rs_agent.desktop.raster_metadata import RasterMetadata, read_raster_metadata
+from rs_agent.desktop.report_dialog import ReportViewerDialog
+from rs_agent.desktop.reporting import ReportResult, generate_task_report
 from rs_agent.desktop.tasks import (
     DEFAULT_LAYER_ROLE,
     Layer,
@@ -249,6 +259,9 @@ class MainWindow(QMainWindow):
         self._known_tasks: dict[str, Task] = {}
         self._layer_roles: dict[str, str] = {}
         self._last_ndvi_result: NdviRunResult | None = None
+        self._last_algorithm_result: AlgorithmRunResult | None = None
+        self._last_report: ReportResult | None = None
+        self._report_dialog: ReportViewerDialog | None = None
         self._compare_active = False
 
         # 只读取当前进程环境；真正的 .env 由 app.main 在创建窗口前加载。
@@ -458,6 +471,14 @@ class MainWindow(QMainWindow):
         self.compare_button.toggled.connect(self._toggle_compare)
         bar.addWidget(self.compare_button)
 
+        self.compare_mode_combo = QComboBox(toolbar)
+        self.compare_mode_combo.addItem("分屏", ComparisonView.MODE_SPLIT)
+        self.compare_mode_combo.addItem("滑动", ComparisonView.MODE_SWIPE)
+        self.compare_mode_combo.setToolTip("在左右分屏与可拖动分割线的滑动对比之间切换")
+        self.compare_mode_combo.setEnabled(False)
+        self.compare_mode_combo.currentIndexChanged.connect(self._on_compare_mode_changed)
+        bar.addWidget(self.compare_mode_combo)
+
         self.export_button = QPushButton("导出", toolbar)
         self.export_button.setObjectName("PrimaryButton")
         self.export_button.setMinimumWidth(76)
@@ -523,7 +544,7 @@ class MainWindow(QMainWindow):
         title.setObjectName("SectionTitle")
         header_layout.addWidget(title)
         header_layout.addStretch(1)
-        phase = QLabel("第三阶段 · NDVI 主路径", header)
+        phase = QLabel("第四阶段 · 统一算法与报告", header)
         phase.setObjectName("SectionCount")
         header_layout.addWidget(phase)
         layout.addWidget(header)
@@ -583,14 +604,43 @@ class MainWindow(QMainWindow):
 
         process_menu = self.menu_bar.addMenu("处理")
         self.ndvi_action = self._add_action(
-            process_menu, "计算指数 / NDVI…", self._open_ndvi_dialog
+            process_menu, "计算指数 / NDVI…", self._choose_index_algorithm
         )
         self.ndvi_action.setToolTip(
-            "为已挂图层指定红光/近红外角色，预检网格并引导辐射定标，再写出 NDVI 结果。"
+            "选择 NDVI、NDWI、EVI 或 SAVI，为已挂图层指定角色，预检网格并引导辐射定标。"
         )
-        for text in ("大气校正", "正射", "配准", "生成报告"):
-            action = self._add_action(process_menu, text, None)
-            action.setToolTip("NDVI 主路径已可用；其它算法向导留到后续阶段。")
+        index_menu = process_menu.addMenu("指数算法")
+        for spec in index_algorithms():
+            action = self._add_action(
+                index_menu,
+                spec.name,
+                lambda _checked=False, chosen=spec.algorithm_id: self.open_index_algorithm(chosen),
+            )
+            action.setToolTip(spec.summary)
+        atmosphere_menu = process_menu.addMenu("大气校正")
+        for algorithm_id in ATMOSPHERE_ALGORITHM_IDS:
+            spec = get_algorithm(algorithm_id)
+            action = self._add_action(
+                atmosphere_menu,
+                spec.name,
+                lambda _checked=False, chosen=algorithm_id: self._open_algorithm_dialog(chosen),
+            )
+            action.setToolTip(spec.summary)
+        self._add_action(
+            process_menu,
+            "正射…",
+            lambda _checked=False: self._open_algorithm_dialog("ortho"),
+        )
+        self._add_action(
+            process_menu,
+            "配准…",
+            lambda _checked=False: self._open_algorithm_dialog("registration"),
+        )
+        process_menu.addSeparator()
+        self._add_action(process_menu, "生成报告…", self._generate_report_action)
+        self._add_action(process_menu, "打开报告…", self._open_report_action)
+        process_menu.addSeparator()
+        self._add_action(process_menu, "其它算法…", self._open_algorithm_chooser)
 
         window_menu = self.menu_bar.addMenu("窗口")
         self._add_action(window_menu, "最小化", self.showMinimized)
@@ -679,6 +729,16 @@ class MainWindow(QMainWindow):
         """当前显示的快视图。"""
         return self._current_preview
 
+    @property
+    def last_report(self) -> ReportResult | None:
+        """最近一次生成的报告。"""
+        return self._last_report
+
+    @property
+    def last_algorithm_result(self) -> AlgorithmRunResult | None:
+        """最近一次通用算法运行结果。"""
+        return self._last_algorithm_result
+
     def create_task_in(
         self, workspace_root: str | Path, name: str, *, task_id: str | None = None
     ) -> Task:
@@ -702,6 +762,8 @@ class MainWindow(QMainWindow):
         self._conversations = []
         self._layer_roles = {}
         self._last_ndvi_result = None
+        self._last_algorithm_result = None
+        self._last_report = None
         self._clear_entries()
         if hasattr(self, "run_summary"):
             self.run_summary.set_summary([], expand=False)
@@ -811,7 +873,10 @@ class MainWindow(QMainWindow):
         )
 
     def _model_unavailable_reason(self) -> str:
-        return "未配置 MODEL，对话已禁用；NDVI 主路径、影像、任务、预览与导出仍可使用。"
+        return (
+            "未配置 MODEL，对话已禁用；指数、正射、配准、大气校正、报告、"
+            "影像、任务、预览与导出仍可使用。"
+        )
 
     def _refresh_conversation_context(self) -> None:
         """更新已挂文件芯片、角色下拉框和能力说明，不重建消息记录。"""
@@ -1294,12 +1359,14 @@ class MainWindow(QMainWindow):
         if hasattr(self, "compare_button"):
             available = len(self._entries) >= 2
             self.compare_button.setEnabled(available)
+            if hasattr(self, "compare_mode_combo"):
+                self.compare_mode_combo.setEnabled(available)
             if not available and self.compare_button.isChecked():
                 self.compare_button.setChecked(False)
             self.compare_button.setToolTip(
-                "结果与来源分屏对比"
+                "结果与来源分屏或滑动对比"
                 if available
-                else "至少需要两个可用图层才能分屏对比。"
+                else "至少需要两个可用图层才能对比。"
             )
 
     def _add_layer_card(self, entry: LayerEntry) -> None:
@@ -1338,6 +1405,10 @@ class MainWindow(QMainWindow):
             self.compare_button.blockSignals(True)
             self.compare_button.setChecked(False)
             self.compare_button.blockSignals(False)
+        if hasattr(self, "compare_mode_combo"):
+            self.compare_mode_combo.blockSignals(True)
+            self.compare_mode_combo.setCurrentIndex(0)
+            self.compare_mode_combo.blockSignals(False)
         self._compare_active = False
         self.metadata_panel.clear()
         for card in self._cards.values():
@@ -1681,7 +1752,7 @@ class MainWindow(QMainWindow):
             self.compare_button.setChecked(False)
             self.compare_button.blockSignals(False)
             self.status_label.setText(
-                "对比需要两个可显示图层；请先完成一次 NDVI 或再打开一幅影像。"
+                "对比需要两个可显示图层；请先完成一次指数处理或再打开一幅影像。"
             )
             return
         left, right, left_caption, right_caption = pair
@@ -1702,12 +1773,25 @@ class MainWindow(QMainWindow):
             left_geographic=left_geographic,
             right_geographic=right_geographic,
         )
+        self.compare_view.set_mode(str(self.compare_mode_combo.currentData()))
         self.preview_stack.setCurrentWidget(self.compare_view)
         self._compare_active = True
+        mode_text = "滑动" if self.compare_view.mode == ComparisonView.MODE_SWIPE else "分屏"
         self.status_label.setText(
-            f"对比 · 左：{left_caption} · 右：{right_caption}"
+            f"{mode_text}对比 · 左：{left_caption} · 右：{right_caption}"
         )
         self.status_scale.setText("")
+
+    def _on_compare_mode_changed(self, index: int) -> None:
+        """在分屏与滑动对比之间切换，不改动已载入的快视图。"""
+        if not hasattr(self, "compare_view"):
+            return
+        self.compare_view.set_mode(str(self.compare_mode_combo.itemData(index)))
+        if self._compare_active:
+            mode_text = (
+                "滑动" if self.compare_view.mode == ComparisonView.MODE_SWIPE else "分屏"
+            )
+            self.status_label.setText(mode_text + "对比 · 拖动分割线可查看结果与来源。")
 
     def _open_ndvi_dialog(self) -> None:
         """打开 NDVI 向导；没有 MODEL 也能走完整计算流程。"""
@@ -1737,12 +1821,141 @@ class MainWindow(QMainWindow):
         wizard.runCompleted.connect(self._on_ndvi_completed)
         wizard.exec()
 
+    def _choose_index_algorithm(self) -> None:
+        """在 NDVI、NDWI、EVI 与 SAVI 之间选择，再打开对应向导。"""
+        specs = index_algorithms()
+        names = [spec.name for spec in specs]
+        chosen, accepted = QInputDialog.getItem(
+            self,
+            "选择指数算法",
+            "算法：",
+            names,
+            0,
+            False,
+        )
+        if not accepted:
+            return
+        try:
+            algorithm_id = specs[names.index(chosen)].algorithm_id
+        except (ValueError, IndexError):
+            return
+        self.open_index_algorithm(algorithm_id)
+
+    def open_index_algorithm(self, algorithm_id: str) -> None:
+        """按算法标识打开指数向导；NDVI 继续使用原有主路径。"""
+        if algorithm_id == "ndvi":
+            self._open_ndvi_dialog()
+            return
+        self._open_algorithm_dialog(algorithm_id)
+
+    def _open_algorithm_dialog(self, algorithm_id: str) -> None:
+        """按登记表打开通用算法向导；没有 MODEL 也能使用。"""
+        if self._task is None:
+            self._show_info(
+                "尚未创建任务",
+                "请先新建或打开任务；处理结果会写入任务 results/ 或 reports/。",
+            )
+            return
+        try:
+            layers = list_layers(self._task)
+        except (OSError, ValueError) as exc:
+            self._show_error("无法读取图层", str(exc))
+            return
+        try:
+            spec = get_algorithm(algorithm_id)
+        except KeyError as exc:
+            self._show_error("未知算法", str(exc))
+            return
+        wizard = AlgorithmWizard(
+            self._task,
+            layers,
+            spec.algorithm_id,
+            metadata_by_path=self._metadata_by_path(),
+            parent=self,
+        )
+        wizard.runCompleted.connect(self._on_algorithm_completed)
+        wizard.exec()
+
+    def _open_algorithm_chooser(self) -> None:
+        """从统一登记表启动其它算法；未接入的向导会说明原因。"""
+        specs = list(all_algorithms())
+        names = [f"{spec.name} · {spec.result_text}" for spec in specs]
+        chosen, accepted = QInputDialog.getItem(
+            self,
+            "算法目录",
+            "选择已登记算法：",
+            names,
+            0,
+            False,
+        )
+        if not accepted:
+            return
+        try:
+            algorithm_id = specs[names.index(chosen)].algorithm_id
+        except (ValueError, IndexError):
+            return
+        if algorithm_id in {"ndvi", "ndwi", "evi", "savi"}:
+            self.open_index_algorithm(algorithm_id)
+        else:
+            self._open_algorithm_dialog(algorithm_id)
+
+    def _on_algorithm_completed(self, result: object) -> None:
+        """登记通用算法结果；报告型结果直接打开内嵌预览。"""
+        if self._closing or self._task is None:
+            return
+        if isinstance(result, NdviRunResult):
+            self._on_ndvi_completed(result)
+            return
+        if not isinstance(result, AlgorithmRunResult):
+            self._show_error("结果无法识别", "处理已结束，但返回结果不是可登记的桌面结果。")
+            return
+        self._last_ndvi_result = None
+        self._last_algorithm_result = result
+        registered: list[Layer] = []
+        first_preview: tuple[Layer, Preview] | None = None
+        for path in result.output_paths:
+            if not str(path).lower().endswith((".tif", ".tiff")):
+                continue
+            try:
+                layer = register_layer(
+                    self._task,
+                    path,
+                    display_name=f"{Path(path).stem} · {result.name}",
+                    role="result",
+                )
+                preview = build_preview(
+                    path,
+                    max_size=DEFAULT_MAX_SIZE,
+                    bands=(1,),
+                    percentiles=self._current_percentiles(),
+                )
+            except (OSError, ValueError) as exc:
+                self._show_error("无法登记处理结果", str(exc))
+                continue
+            self._layer_roles[layer.layer_id] = "result"
+            entry = self._make_result_entry(layer, preview)
+            entry.visible = True
+            self._entries[layer.layer_id] = entry
+            self._add_layer_card(entry)
+            registered.append(layer)
+            if first_preview is None:
+                first_preview = (layer, preview)
+        self.run_summary.set_summary(list(result.summary_lines), expand=True)
+        self._refresh_layers()
+        if registered and first_preview is not None:
+            self.select_layer(first_preview[0].layer_id, force=True)
+        if result.report_path is not None and not registered:
+            self._show_report(result.report_path)
+        self._refresh_conversation_context()
+        self._update_title()
+
     def _on_ndvi_completed(self, result: object) -> None:
         """把 worker 写出的 NDVI 登记为结果图层并刷新「这次用了什么」。"""
         if self._closing or not isinstance(result, NdviRunResult):
             return
         if self._task is None:
             return
+        self._last_algorithm_result = None
         try:
             layer = register_layer(
                 self._task,
@@ -1770,6 +1983,77 @@ class MainWindow(QMainWindow):
         self.select_layer(layer.layer_id, force=True)
         self._refresh_conversation_context()
 
+    # ------------------------------------------------------------------
+    # 报告
+    # ------------------------------------------------------------------
+    def generate_report(self) -> ReportResult:
+        """把当前任务报告写入 reports/，返回正文与路径。
+
+        没有最近一次运行结果时，仍会根据当前任务图层和元数据生成可读报告。
+        """
+        if self._task is None:
+            raise ValueError("请先新建或打开任务，再生成报告。")
+        try:
+            layers = list_layers(self._task)
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"无法读取任务图层：{exc}") from exc
+        last_run = self._last_algorithm_result or self._last_ndvi_result
+        report = generate_task_report(
+            self._task,
+            layers,
+            metadata_by_path=self._metadata_by_path(),
+            last_run=last_run,
+        )
+        self._last_report = report
+        self.status_label.setText(f"报告已写入 {report.path}")
+        return report
+
+    def _generate_report_action(self, *args: object) -> None:
+        """菜单动作：写报告并在内嵌预览中打开。"""
+        try:
+            report = self.generate_report()
+        except (OSError, ValueError) as exc:
+            self._show_error("无法生成报告", str(exc))
+            return
+        self._show_report(report.path, report.text)
+
+    def open_report(self, path: str | Path) -> ReportViewerDialog:
+        """打开指定报告文件；窗口和测试都通过这里进入内嵌预览。"""
+        return self._show_report(path)
+
+    def _open_report_action(self, *args: object) -> None:
+        """选择任务 reports/ 中已有报告并打开。"""
+        if self._task is None:
+            self._show_info("尚未创建任务", "请先新建或打开任务，再打开报告。")
+            return
+        start = str(self._task.reports_dir)
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "打开报告",
+            start,
+            "报告 (*.md *.txt *.json);;所有文件 (*)",
+        )
+        if not path:
+            return
+        self._show_report(path)
+
+    def _show_report(self, path: str | Path, text: str | None = None) -> ReportViewerDialog:
+        """在非模态内嵌预览中显示报告；测试不会因外部应用挂起。"""
+        if self._report_dialog is not None:
+            try:
+                self._report_dialog.close()
+            except RuntimeError:
+                pass
+        try:
+            dialog = ReportViewerDialog(path, text=text, parent=self)
+        except (OSError, UnicodeError) as exc:
+            self._show_error("无法打开报告", str(exc))
+            raise
+        self._report_dialog = dialog
+        dialog.setAttribute(Qt.WA_DeleteOnClose, True)
+        dialog.show()
+        return dialog
+
     def _show_empty_state(self) -> None:
         self._current_preview = None
         self.canvas.clear_preview()
@@ -1779,6 +2063,10 @@ class MainWindow(QMainWindow):
             self.compare_button.blockSignals(True)
             self.compare_button.setChecked(False)
             self.compare_button.blockSignals(False)
+        if hasattr(self, "compare_mode_combo"):
+            self.compare_mode_combo.blockSignals(True)
+            self.compare_mode_combo.setCurrentIndex(0)
+            self.compare_mode_combo.blockSignals(False)
         self._compare_active = False
         self.preview_stack.setCurrentWidget(self.empty_state)
         self.bands_combo.blockSignals(True)
@@ -1892,23 +2180,30 @@ class MainWindow(QMainWindow):
             "使用说明",
             "1. 新建或打开任务，任务文件夹包含 input、results、reports、conversations。\n"
             "2. 打开 GeoTIFF 后，原图会登记为输入图层，快视图只做降采样读取。\n"
-            "3. 在「处理 → 计算指数 / NDVI…」中为图层指定红光/近红外角色，或在多波段文件里选波段；"
-            "系统先按文件头预检网格，不一致时询问重采样方向，整数影像先引导辐射定标。\n"
-            "4. NDVI、定标与对齐结果都写入任务 results/，不覆盖原图；结果会登记为新图层。\n"
-            "5. 工具栏「对比」可用结果与来源分屏对照；右侧「这次用了什么」列出角色、网格、定标与输出路径。\n"
-            f"6. {self._model_unavailable_reason() if not self._model_available else '已配置 MODEL，可在右侧对话中让助手调用已注册工具；回复在后台线程生成。'}\n"
-            "7. 每段对话保存在任务文件夹的 conversations/ 中，可在「履历」回看。",
+            "3. 「处理 → 计算指数 / NDVI…」可选 NDVI、NDWI、EVI、SAVI；为图层指定角色或 "
+            "在多波段文件里选波段。系统先按文件头预检网格，不一致时询问重采样方向，"
+            "整数影像先引导辐射定标。\n"
+            "4. 「处理 → 大气校正 / 正射 / 配准」使用统一算法登记表，并在后台线程调用已有工具；"
+            "6S 在当前平台不可用时会明确提示「当前平台不可用 / 需自备 6S」。\n"
+            "5. 指数、定标、对齐与整景结果都写入任务 results/，不覆盖原图；结果会登记为新图层。\n"
+            "6. 工具栏「对比」可在结果与来源之间切换分屏或滑动模式；右侧「这次用了什么」列出角色、"
+            "网格、定标与输出路径。\n"
+            "7. 「处理 → 生成报告…」把报告写入任务 reports/，可在内嵌预览或本机默认应用中打开。\n"
+            f"8. {self._model_unavailable_reason() if not self._model_available else '已配置 MODEL，可在右侧对话中让助手调用已注册工具；回复在后台线程生成。'}\n"
+            "9. 每段对话保存在任务文件夹的 conversations/ 中，可在「履历」回看。",
         )
 
     def _show_about(self) -> None:
         self._show_info(
             "关于 rs-agent",
-            "rs-agent 桌面影像工作站 · 第三阶段\n"
-            "任务、图层、元数据、快视图、对话操作层与 NDVI 主路径。\n"
-            "NDVI 支持角色绑定、网格预检与显式对齐、整数影像辐射定标引导；"
+            "rs-agent 桌面影像工作站 · 第四阶段\n"
+            "任务、图层、元数据、快视图、统一算法登记、任务报告与对话操作层。\n"
+            "指数支持 NDVI、NDWI、EVI、SAVI；正射、配准、大气校正复用已有工具，"
             "计算在后台线程执行。\n"
+            "报告写入任务 reports/，可在内嵌预览或本机默认应用中打开；"
+            "6S 不可用时会明确提示，不伪造系数。\n"
             "对话只在配置 MODEL 后启用，并只从环境读取密钥；"
-            "没有模型时 NDVI 主路径与其它浏览功能仍可使用。",
+            "没有模型时处理、报告与其它浏览功能仍可使用。",
         )
 
     def _wait_cursor(self) -> "_WaitCursor":

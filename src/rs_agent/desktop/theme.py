@@ -419,7 +419,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
     background: {PANEL};
 }}
 
-/* 第三阶段 NDVI 主路径与角色芯片 */
+/* 第四阶段算法角色芯片、报告与对比控件 */
 #ConversationTabBar {{
     background: transparent;
 }}

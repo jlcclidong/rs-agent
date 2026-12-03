@@ -22,7 +22,8 @@ from rasterio.warp import reproject
 
 ALIGN_RED_TO_NIR = "red_to_nir"
 ALIGN_NIR_TO_RED = "nir_to_red"
-ALIGN_DIRECTIONS = (ALIGN_RED_TO_NIR, ALIGN_NIR_TO_RED)
+ALIGN_TO_REFERENCE = "to_reference"
+ALIGN_DIRECTIONS = (ALIGN_RED_TO_NIR, ALIGN_NIR_TO_RED, ALIGN_TO_REFERENCE)
 
 RESAMPLING_METHODS: dict[str, Resampling] = {
     "nearest": Resampling.nearest,
@@ -80,7 +81,9 @@ class AlignmentRequest:
         """对齐方向的中文说明。"""
         if self.direction == ALIGN_RED_TO_NIR:
             return "把红光重采样到近红外网格"
-        return "把近红外重采样到红光网格"
+        if self.direction == ALIGN_NIR_TO_RED:
+            return "把近红外重采样到红光网格"
+        return "把输入重采样到参考网格"
 
 
 @dataclass(frozen=True)
@@ -124,7 +127,9 @@ class AlignmentResult:
         """对齐方向的中文说明。"""
         if self.direction == ALIGN_RED_TO_NIR:
             return "把红光重采样到近红外网格"
-        return "把近红外重采样到红光网格"
+        if self.direction == ALIGN_NIR_TO_RED:
+            return "把近红外重采样到红光网格"
+        return "把输入重采样到参考网格"
 
     @property
     def method_label(self) -> str:
