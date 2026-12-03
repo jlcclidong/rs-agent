@@ -20,6 +20,13 @@ env/
 .env.*
 !.env.example
 
+# 用户外观偏好（真实路径在用户配置目录；这里防止误把本地副本提交）
+.appearance.json
+appearance.local.json
+appearance.json
+appearance.json.tmp
+rs-agent-appearance.json
+
 # 测试与工具缓存
 .pytest_cache/
 .mypy_cache/

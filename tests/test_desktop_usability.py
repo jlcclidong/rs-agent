@@ -288,6 +288,10 @@ def test_conversation_is_wider_and_supports_at_file_selection(
         assert panel.mention_list.isVisible()
         assert panel.mention_list.count() == 1
 
+        # 只有一条候选时列表按内容收缩，不能仍占满固定高度。
+        assert panel.mention_list.height() < 148
+        assert panel.mention_list.height() <= panel.MENTION_ROW_HEIGHT + 4
+
         panel.select_mention(0)
         qapp.processEvents()  # type: ignore[attr-defined]
         assert "@at-file.tif" in input_box.toPlainText()
@@ -527,7 +531,7 @@ def test_composer_input_grows_with_content_and_stops_at_max(
 def test_reference_chip_can_be_closed_and_removes_mention(
     tmp_path: Path, qapp: object
 ) -> None:
-    """引用芯片可关闭，关闭后 mentioned_paths 不再包含该文件。"""
+    """引用芯片可关闭，关闭后路径和输入框里的 @文件名 一起移除。"""
     source = tmp_path / "引用.tif"
     _write_sample(source)
     window = MainWindow(
@@ -538,12 +542,13 @@ def test_reference_chip_can_be_closed_and_removes_mention(
         window.open_raster(source)
         qapp.processEvents()  # type: ignore[attr-defined]
         panel = window.conversation_panel
-        panel.conversation_input.setPlainText("@")
+        panel.conversation_input.setPlainText("请保留这段草稿 @")
         qapp.processEvents()  # type: ignore[attr-defined]
         panel.select_mention(0)
         qapp.processEvents()  # type: ignore[attr-defined]
         path = str(source.resolve())
         assert panel.mentioned_paths() == [path]
+        assert "@引用.tif" in panel.input_text()
         chip = panel.reference_chip(path)
         assert chip is not None
         chip.close_button.click()  # type: ignore[attr-defined]
@@ -551,8 +556,30 @@ def test_reference_chip_can_be_closed_and_removes_mention(
         assert panel.mentioned_paths() == []
         assert panel.attached_labels == []
         assert not panel.reference_container.isVisible()
+        assert "@引用.tif" not in panel.input_text()
+        assert "请保留这段草稿" in panel.input_text()
     finally:
         window.close()
+
+
+def test_layer_card_keeps_full_name_in_tooltip_and_limits_role_width(
+    qapp: object,
+) -> None:
+    """长文件名不藏掉名称：tooltip 是完整名，角色下拉不会把名称挤没。"""
+    long_name = "2026年三江源高分辨率地表覆盖分类成果最终修订版.tif"
+    card = LayerCard("long", long_name, "真彩色 · B1-B2-B3")
+    try:
+        card.resize(240, 52)
+        card.show()
+        qapp.processEvents()  # type: ignore[attr-defined]
+        assert card.toolTip() == long_name
+        assert card.name_label.toolTip() == long_name
+        assert card.name_label.isVisible()
+        assert card.name_label.full_text() == long_name
+        assert card.role_combo.maximumWidth() <= 88
+        assert card.name_label.width() > 0
+    finally:
+        card.close()
 
 
 def test_empty_conversation_tabs_have_no_extra_plus(

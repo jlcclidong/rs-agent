@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QStandardPaths, Qt
-from PySide6.QtGui import QAction, QCloseEvent
+from PySide6.QtGui import QAction, QActionGroup, QCloseEvent
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -102,7 +102,14 @@ from rs_agent.desktop.tasks import (
     unregister_layer,
     update_layer_role,
 )
-from rs_agent.desktop.theme import SAGE, TEXT_MUTED
+from rs_agent.desktop.theme import (
+    Palette,
+    available_palettes,
+    current_palette,
+    current_theme_id,
+    set_current_palette,
+    switch_application_theme,
+)
 
 STRETCH_OPTIONS: list[tuple[str, tuple[float, float]]] = [
     ("线性 2–98%", (2.0, 98.0)),
@@ -169,7 +176,8 @@ class TitleBar(QFrame):
         layout.setSpacing(8)
 
         mark = QLabel("◧", self)
-        mark.setStyleSheet(f"color: {SAGE}; font-size: 15px;")
+        mark.setStyleSheet(f"color: {current_palette().sage}; font-size: 15px;")
+        self.mark_label = mark
         layout.addWidget(mark)
 
         self.title_label = QLabel("rs-agent — 未命名项目", self)
@@ -207,6 +215,12 @@ class TitleBar(QFrame):
     def set_title(self, title: str) -> None:
         """更新标题文本。"""
         self.title_label.setText(title)
+
+    def apply_palette(self, palette: Palette) -> None:
+        """主题切换时更新标题栏强调符号颜色。"""
+        self.mark_label.setStyleSheet(
+            f"color: {palette.sage}; font-size: 15px;"
+        )
 
     def _toggle_maximized(self) -> None:
         if self._window.isMaximized():
@@ -250,10 +264,16 @@ class MainWindow(QMainWindow):
         parent: QWidget | None = None,
         *,
         model_available_override: bool | None = None,
+        appearance_config_dir: str | Path | None = None,
     ) -> None:
         super().__init__(parent)
         self._workspace_root = (
             Path(workspace_root).expanduser().resolve() if workspace_root else None
+        )
+        self._appearance_config_dir = (
+            Path(appearance_config_dir).expanduser()
+            if appearance_config_dir is not None
+            else None
         )
         self._task: Task | None = None
         self._entries: dict[str, LayerEntry] = {}
@@ -292,6 +312,7 @@ class MainWindow(QMainWindow):
         self._build_menus()
         self._show_empty_state()
         self._refresh_conversation_panel()
+        self.apply_palette(current_palette())
 
     # ------------------------------------------------------------------
     # 界面搭建
@@ -449,7 +470,10 @@ class MainWindow(QMainWindow):
 
         bar.addSpacing(8)
         stretch_label = QLabel("拉伸", toolbar)
-        stretch_label.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 11px;")
+        stretch_label.setStyleSheet(
+            f"color: {current_palette().text_muted}; font-size: 11px;"
+        )
+        self.stretch_label = stretch_label
         bar.addWidget(stretch_label)
         self.stretch_combo = QComboBox(toolbar)
         for text, value in STRETCH_OPTIONS:
@@ -459,7 +483,10 @@ class MainWindow(QMainWindow):
 
         bar.addSpacing(8)
         bands_label = QLabel("波段", toolbar)
-        bands_label.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 11px;")
+        bands_label.setStyleSheet(
+            f"color: {current_palette().text_muted}; font-size: 11px;"
+        )
+        self.bands_label = bands_label
         bar.addWidget(bands_label)
         self.bands_combo = QComboBox(toolbar)
         self.bands_combo.setMinimumWidth(156)
@@ -616,6 +643,25 @@ class MainWindow(QMainWindow):
         )
         self.right_panel_action.setChecked(True)
 
+        # 外观子菜单使用互斥选项；选择后立即替换样式表并写入用户偏好。
+        appearance_menu = view_menu.addMenu("外观")
+        self.appearance_group = QActionGroup(self)
+        self.appearance_group.setExclusive(True)
+        self.appearance_actions: dict[str, QAction] = {}
+        for palette in available_palettes():
+            action = self._add_action(
+                appearance_menu,
+                palette.name,
+                lambda _checked=False, chosen=palette.theme_id: self.set_appearance(
+                    chosen
+                ),
+                checkable=True,
+            )
+            action.setChecked(palette.theme_id == current_theme_id())
+            action.setToolTip(f"切换到{palette.name}")
+            self.appearance_group.addAction(action)
+            self.appearance_actions[palette.theme_id] = action
+
         process_menu = self.menu_bar.addMenu("处理")
         self.ndvi_action = self._add_action(
             process_menu, "计算指数 / NDVI…", self._choose_index_algorithm
@@ -664,6 +710,25 @@ class MainWindow(QMainWindow):
         help_menu = self.menu_bar.addMenu("帮助")
         self._add_action(help_menu, "使用说明", self._show_help)
         self._add_action(help_menu, "关于 rs-agent", self._show_about)
+
+    def set_appearance(self, theme_id: str) -> None:
+        """切换外观并保存到用户配置目录，不改任务或项目 ``.env``。"""
+        app = QApplication.instance()
+        if app is not None:
+            palette = switch_application_theme(
+                app, theme_id, config_dir=self._appearance_config_dir
+            )
+        else:  # pragma: no cover - 正常桌面窗口总有 QApplication
+            palette = set_current_palette(theme_id)
+        self.apply_palette(palette)
+
+    def apply_palette(self, palette: Palette) -> None:
+        """刷新主窗口里用内联颜色着色的工具条标签与菜单勾选。"""
+        label_style = f"color: {palette.text_muted}; font-size: 11px;"
+        self.stretch_label.setStyleSheet(label_style)
+        self.bands_label.setStyleSheet(label_style)
+        for theme_id, action in getattr(self, "appearance_actions", {}).items():
+            action.setChecked(theme_id == palette.theme_id)
 
     @staticmethod
     def _add_action(

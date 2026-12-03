@@ -31,15 +31,38 @@ from PySide6.QtWidgets import (
 
 from rs_agent.desktop.ndvi_workflow import ROLE_LABELS
 from rs_agent.desktop.preview import Preview
-from rs_agent.desktop.theme import (
-    CANVAS,
-    PANEL_RAISED,
-    SAGE,
-    SAGE_BRIGHT,
-    TEXT,
-    TEXT_FAINT,
-    TEXT_MUTED,
-)
+from rs_agent.desktop.theme import Palette, current_palette
+
+
+class ElidedLabel(QLabel):
+    """按当前宽度省略显示的单行标签，完整文本始终保留在 tooltip。"""
+
+    def __init__(self, text: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._full_text = text
+        self.setToolTip(text)
+        self._update_text()
+
+    def full_text(self) -> str:
+        """返回未省略的完整文本。"""
+        return self._full_text
+
+    def set_full_text(self, text: str) -> None:
+        """更新完整文本、tooltip 与当前省略显示。"""
+        self._full_text = text
+        self.setToolTip(text)
+        self._update_text()
+
+    def resizeEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        super().resizeEvent(event)  # type: ignore[arg-type]
+        self._update_text()
+
+    def _update_text(self) -> None:
+        width = max(0, self.contentsRect().width())
+        elided = self.fontMetrics().elidedText(
+            self._full_text, Qt.ElideMiddle, width
+        )
+        super().setText(elided)
 
 
 class TerrainGlyph(QWidget):
@@ -51,18 +74,19 @@ class TerrainGlyph(QWidget):
 
     def paintEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
         """绘制低对比度网格、山脊与地平线。"""
+        palette = current_palette()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.fillRect(self.rect(), QColor(PANEL_RAISED))
+        painter.fillRect(self.rect(), QColor(palette.panel_raised))
 
-        grid_pen = QPen(QColor(56, 61, 53), 1)
+        grid_pen = QPen(QColor(palette.terrain_grid), 1)
         painter.setPen(grid_pen)
         for x in range(16, self.width(), 22):
             painter.drawLine(x, 12, x, self.height() - 12)
         for y in range(16, self.height(), 22):
             painter.drawLine(12, y, self.width() - 12, y)
 
-        painter.setPen(QPen(QColor(93, 109, 89), 1.4))
+        painter.setPen(QPen(QColor(palette.terrain_ridge), 1.4))
         horizon = self.height() - 28
         path = QPainterPath(QPointF(14, horizon))
         path.lineTo(38, horizon - 22)
@@ -72,7 +96,9 @@ class TerrainGlyph(QWidget):
         path.lineTo(118, horizon - 25)
         painter.drawPath(path)
 
-        painter.setPen(QPen(QColor(143, 168, 141, 170), 1.2))
+        horizon_color = QColor(palette.terrain_horizon)
+        horizon_color.setAlpha(170)
+        painter.setPen(QPen(horizon_color, 1.2))
         painter.drawLine(18, horizon + 8, self.width() - 18, horizon + 8)
         painter.end()
 
@@ -92,10 +118,11 @@ class EmptyState(QWidget):
 
         eyebrow = QLabel("影像工作台", self)
         eyebrow.setAlignment(Qt.AlignCenter)
-        eyebrow.setStyleSheet(f"color: {SAGE}; font-size: 11px; letter-spacing: 2px;")
+        self.eyebrow_label = eyebrow
         layout.addWidget(eyebrow)
 
         glyph = TerrainGlyph(self)
+        self.glyph = glyph
         glyph_row = QHBoxLayout()
         glyph_row.addStretch(1)
         glyph_row.addWidget(glyph)
@@ -104,14 +131,14 @@ class EmptyState(QWidget):
 
         title = QLabel("尚未打开影像", self)
         title.setAlignment(Qt.AlignCenter)
-        title.setStyleSheet(f"color: {TEXT}; font-size: 19px; font-weight: 600;")
+        self.title_label = title
         layout.addWidget(title)
 
         subtitle = QLabel("打开本地 GeoTIFF，或先用样例走一遍主路径", self)
         subtitle.setAlignment(Qt.AlignCenter)
         subtitle.setWordWrap(True)
         subtitle.setMaximumWidth(430)
-        subtitle.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 12px;")
+        self.subtitle_label = subtitle
         subtitle_row = QHBoxLayout()
         subtitle_row.addStretch(1)
         subtitle_row.addWidget(subtitle)
@@ -138,9 +165,26 @@ class EmptyState(QWidget):
 
         hint = QLabel("支持带地理参考的 GeoTIFF；原始文件只读，不会被覆盖。", self)
         hint.setAlignment(Qt.AlignCenter)
-        hint.setStyleSheet(f"color: {TEXT_FAINT}; font-size: 11px;")
+        self.hint_label = hint
         layout.addWidget(hint)
         layout.addStretch(1)
+        self.apply_palette(current_palette())
+
+    def apply_palette(self, palette: Palette) -> None:
+        """主题切换时刷新空状态里的内联颜色。"""
+        self.eyebrow_label.setStyleSheet(
+            f"color: {palette.sage}; font-size: 11px; letter-spacing: 2px;"
+        )
+        self.title_label.setStyleSheet(
+            f"color: {palette.text}; font-size: 19px; font-weight: 600;"
+        )
+        self.subtitle_label.setStyleSheet(
+            f"color: {palette.text_muted}; font-size: 12px;"
+        )
+        self.hint_label.setStyleSheet(
+            f"color: {palette.text_faint}; font-size: 11px;"
+        )
+        self.glyph.update()
 
 
 class LayerCard(QFrame):
@@ -169,6 +213,8 @@ class LayerCard(QFrame):
         self.setObjectName("LayerCard")
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        # 长文件名在卡片任意处悬停都能看到完整值。
+        self.setToolTip(name)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(8, 7, 8, 7)
@@ -185,10 +231,10 @@ class LayerCard(QFrame):
         text_box = QVBoxLayout()
         text_box.setContentsMargins(0, 0, 0, 0)
         text_box.setSpacing(2)
-        self.name_label = QLabel(name, self)
+        self.name_label = ElidedLabel(name, self)
         self.name_label.setObjectName("LayerName")
-        self.name_label.setToolTip(name)
-        self.name_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.name_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.name_label.setMinimumWidth(40)
         self.subtitle_label = QLabel(subtitle, self)
         self.subtitle_label.setObjectName("LayerSubtitle")
         self.subtitle_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -202,8 +248,8 @@ class LayerCard(QFrame):
         self.role_combo.setCursor(Qt.ArrowCursor)
         self.role_combo.setFocusPolicy(Qt.StrongFocus)
         self.role_combo.setToolTip("指定该文件在指数计算中的角色")
-        self.role_combo.setMinimumWidth(62)
-        self.role_combo.setMaximumWidth(88)
+        self.role_combo.setMinimumWidth(58)
+        self.role_combo.setMaximumWidth(78)
         self.role_combo.currentIndexChanged.connect(self._on_role_changed)
         layout.addWidget(self.role_combo, 0, Qt.AlignVCenter)
         self.set_role(role)
@@ -486,11 +532,12 @@ class PreviewCanvas(QWidget):
         self.cursorMoved.emit(float(geo_x), float(geo_y), values)
 
     def paintEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
-        """绘制深色画布、快视图、比例尺与总览图。"""
+        """绘制当前主题画布、快视图、比例尺与总览图。"""
+        palette = current_palette()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
-        painter.fillRect(self.rect(), QColor(CANVAS))
+        painter.fillRect(self.rect(), QColor(palette.canvas))
 
         if self._preview is None or self._image is None:
             painter.end()
@@ -498,15 +545,15 @@ class PreviewCanvas(QWidget):
 
         scale, origin, draw_rect = self._draw_geometry()
         painter.drawImage(draw_rect, self._image)
-        painter.setPen(QPen(QColor(64, 70, 61), 1))
+        painter.setPen(QPen(QColor(palette.canvas_frame), 1))
         painter.drawRect(draw_rect)
 
-        self._paint_preview_badge(painter)
-        self._paint_scale_bar(painter, scale)
-        self._paint_minimap(painter)
+        self._paint_preview_badge(painter, palette)
+        self._paint_scale_bar(painter, scale, palette)
+        self._paint_minimap(painter, palette)
         painter.end()
 
-    def _paint_preview_badge(self, painter: QPainter) -> None:
+    def _paint_preview_badge(self, painter: QPainter, palette: Palette) -> None:
         if self._preview is None:
             return
         text = (
@@ -520,12 +567,16 @@ class PreviewCanvas(QWidget):
         width = metrics.horizontalAdvance(text) + 20
         rect = QRectF(14, 14, width, 26)
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(20, 22, 19, 215))
+        overlay = QColor(palette.canvas_overlay)
+        overlay.setAlpha(215)
+        painter.setBrush(overlay)
         painter.drawRoundedRect(rect, 6, 6)
-        painter.setPen(QColor(SAGE_BRIGHT))
+        painter.setPen(QColor(palette.sage_bright))
         painter.drawText(rect, Qt.AlignCenter, text)
 
-    def _paint_scale_bar(self, painter: QPainter, scale: float) -> None:
+    def _paint_scale_bar(
+        self, painter: QPainter, scale: float, palette: Palette
+    ) -> None:
         if self._preview is None or scale <= 0:
             return
         resolution = max(self._preview.ground_resolution[0], 0.0)
@@ -560,18 +611,18 @@ class PreviewCanvas(QWidget):
         font = QFont(self.font())
         font.setPixelSize(11)
         painter.setFont(font)
-        painter.setPen(QPen(QColor(228, 232, 223), 2))
+        painter.setPen(QPen(QColor(palette.scale_tick), 2))
         painter.drawLine(QPointF(x, y), QPointF(x + bar_width, y))
         painter.drawLine(QPointF(x, y - 5), QPointF(x, y + 1))
         painter.drawLine(QPointF(x + bar_width, y - 5), QPointF(x + bar_width, y + 1))
-        painter.setPen(QColor(TEXT))
+        painter.setPen(QColor(palette.text))
         painter.drawText(
             QRectF(x, y - 22, max(120.0, bar_width + 40), 18),
             Qt.AlignLeft | Qt.AlignVCenter,
             label,
         )
 
-    def _paint_minimap(self, painter: QPainter) -> None:
+    def _paint_minimap(self, painter: QPainter, palette: Palette) -> None:
         if self._preview is None or self._image is None:
             return
         width = 156.0
@@ -581,19 +632,21 @@ class PreviewCanvas(QWidget):
         y = self.height() - height - 16
         frame = QRectF(x, y, width, height)
 
-        painter.setPen(QPen(QColor(66, 72, 62), 1))
-        painter.setBrush(QColor(20, 22, 19, 210))
+        painter.setPen(QPen(QColor(palette.minimap_frame), 1))
+        minimap_overlay = QColor(palette.canvas_overlay)
+        minimap_overlay.setAlpha(210)
+        painter.setBrush(minimap_overlay)
         painter.drawRoundedRect(frame.adjusted(-6, -22, 6, 6), 7, 7)
 
         title_font = QFont(self.font())
         title_font.setPixelSize(10)
         painter.setFont(title_font)
-        painter.setPen(QColor(TEXT_FAINT))
+        painter.setPen(QColor(palette.text_faint))
         painter.drawText(
             QRectF(x, y - 19, width, 14), Qt.AlignLeft | Qt.AlignVCenter, "总览"
         )
 
-        painter.setBrush(QColor(8, 9, 8))
+        painter.setBrush(QColor(palette.canvas_deep))
         painter.setPen(Qt.NoPen)
         painter.drawRect(frame)
         painter.drawImage(frame, self._image)
@@ -616,7 +669,7 @@ class PreviewCanvas(QWidget):
         nw = (visible_right - visible_left) / self._preview.width * frame.width()
         nh = (visible_bottom - visible_top) / self._preview.height * frame.height()
         painter.setBrush(Qt.NoBrush)
-        painter.setPen(QPen(QColor(SAGE_BRIGHT), 1.2))
+        painter.setPen(QPen(QColor(palette.sage_bright), 1.2))
         painter.drawRect(QRectF(nx, ny, nw, nh))
 
 
@@ -791,8 +844,9 @@ class SwipeComparisonView(QWidget):
 
     def paintEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
         """绘制右侧底图，再按分割线裁切左侧结果，并画出分割手柄。"""
+        palette = current_palette()
         painter = QPainter(self)
-        painter.fillRect(self.rect(), QColor(CANVAS))
+        painter.fillRect(self.rect(), QColor(palette.canvas))
         if (
             self._left_image is None
             or self._right_image is None
@@ -802,7 +856,7 @@ class SwipeComparisonView(QWidget):
             painter.end()
             return
         rect = self._image_rect()
-        # 影像使用不透明合成与整数对齐绘制，避免深色 CANVAS 在平滑缩放或裁剪边缘
+        # 影像使用不透明合成与整数对齐绘制，避免当前主题画布在平滑缩放或裁剪边缘
         # 混进像素，导致整幅滑动对比比单幅预览、分屏明显偏暗。
         image_rect = QRectF(rect.toAlignedRect())
         self._last_rect = image_rect
@@ -827,28 +881,34 @@ class SwipeComparisonView(QWidget):
         # 手柄、分割线和标题条仍可覆盖在影像上，但不给整幅影像加半透明遮罩。
         painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
         painter.setRenderHint(QPainter.Antialiasing, True)
-        painter.setPen(QPen(QColor(20, 22, 19, 190), self.LINE_WIDTH + 2))
+        line_backdrop = QColor(palette.canvas_overlay)
+        line_backdrop.setAlpha(190)
+        painter.setPen(QPen(line_backdrop, self.LINE_WIDTH + 2))
         painter.drawLine(QPointF(split_x, image_rect.y()), QPointF(split_x, image_rect.bottom()))
-        painter.setPen(QPen(QColor(SAGE_BRIGHT), self.LINE_WIDTH))
+        painter.setPen(QPen(QColor(palette.sage_bright), self.LINE_WIDTH))
         painter.drawLine(QPointF(split_x, image_rect.y()), QPointF(split_x, image_rect.bottom()))
-        painter.setBrush(QColor(20, 22, 19, 235))
-        painter.setPen(QPen(QColor(SAGE_BRIGHT), 2))
+        handle_backdrop = QColor(palette.canvas_overlay)
+        handle_backdrop.setAlpha(235)
+        painter.setBrush(handle_backdrop)
+        painter.setPen(QPen(QColor(palette.sage_bright), 2))
         painter.drawRoundedRect(handle, 10, 10)
-        painter.setPen(QColor(SAGE_BRIGHT))
+        painter.setPen(QColor(palette.sage_bright))
         handle_font = QFont(self.font())
         handle_font.setPixelSize(13)
         handle_font.setBold(True)
         painter.setFont(handle_font)
         painter.drawText(handle, Qt.AlignCenter, "◂ ▸")
 
-        painter.setPen(QPen(QColor(64, 70, 61), 1))
+        painter.setPen(QPen(QColor(palette.canvas_frame), 1))
         painter.setBrush(Qt.NoBrush)
         painter.drawRect(image_rect)
-        self._paint_caption(painter, image_rect, left=True)
-        self._paint_caption(painter, image_rect, left=False)
+        self._paint_caption(painter, image_rect, left=True, palette=palette)
+        self._paint_caption(painter, image_rect, left=False, palette=palette)
         painter.end()
 
-    def _paint_caption(self, painter: QPainter, rect: QRectF, *, left: bool) -> None:
+    def _paint_caption(
+        self, painter: QPainter, rect: QRectF, *, left: bool, palette: Palette
+    ) -> None:
         text = self._left_caption if left else self._right_caption
         font = QFont(self.font())
         font.setPixelSize(11)
@@ -858,9 +918,11 @@ class SwipeComparisonView(QWidget):
         x = rect.x() + 12 if left else rect.right() - width - 12
         box = QRectF(x, rect.y() + 12, width, 24)
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(20, 22, 19, 210))
+        caption_backdrop = QColor(palette.canvas_overlay)
+        caption_backdrop.setAlpha(210)
+        painter.setBrush(caption_backdrop)
         painter.drawRoundedRect(box, 6, 6)
-        painter.setPen(QColor(SAGE_BRIGHT))
+        painter.setPen(QColor(palette.sage_bright))
         painter.drawText(box, Qt.AlignCenter, text)
 
 

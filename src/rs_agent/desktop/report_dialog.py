@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from rs_agent.desktop.theme import TEXT_MUTED
+from rs_agent.desktop.theme import Palette, current_palette
 
 
 class ReportViewerDialog(QDialog):
@@ -49,9 +49,12 @@ class ReportViewerDialog(QDialog):
         heading.setObjectName("SectionTitle")
         layout.addWidget(heading)
         path_label = QLabel(str(self._path), self)
-        path_label.setStyleSheet(f"color: {TEXT_MUTED}; font-size: 11px;")
+        path_label.setStyleSheet(
+            f"color: {current_palette().text_muted}; font-size: 11px;"
+        )
         path_label.setWordWrap(True)
         path_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.path_label = path_label
         layout.addWidget(path_label)
 
         self.viewer = QTextBrowser(self)
@@ -79,6 +82,12 @@ class ReportViewerDialog(QDialog):
     def text(self) -> str:
         """报告正文。"""
         return self._text
+
+    def apply_palette(self, palette: Palette) -> None:
+        """主题切换时更新路径标签的内联颜色。"""
+        self.path_label.setStyleSheet(
+            f"color: {palette.text_muted}; font-size: 11px;"
+        )
 
     @property
     def report_path(self) -> Path:

@@ -34,7 +34,7 @@ from rs_agent.desktop.conversations import (
 )
 from rs_agent.desktop.ndvi_workflow import ROLE_LABELS
 from rs_agent.desktop.raster_metadata import RasterMetadata
-from rs_agent.desktop.theme import SAGE, SAGE_BRIGHT, TEXT, TEXT_FAINT, TEXT_MUTED
+from rs_agent.desktop.theme import Palette, current_palette
 
 
 def _driver_text(metadata: RasterMetadata) -> str:
@@ -234,22 +234,27 @@ def _render_message_content(content: str) -> str:
     return "".join(lines)
 
 
-def _messages_html(messages: Sequence[ConversationMessage], empty_hint: str) -> str:
+def _messages_html(
+    messages: Sequence[ConversationMessage],
+    empty_hint: str,
+    palette: Palette | None = None,
+) -> str:
     """把消息渲染成紧凑的工作台文本，不使用大面积聊天气泡。"""
+    colors = palette or current_palette()
     if not messages:
         return (
-            f'<p style="color:{TEXT_FAINT}; margin:0;">'
+            f'<p style="color:{colors.text_faint}; margin:0;">'
             f"{html.escape(empty_hint)}</p>"
         )
     blocks: list[str] = []
     for message in messages:
         if message.role == "user":
-            role, color = "你", TEXT_MUTED
+            role, color = "你", colors.text_muted
         else:
-            role, color = "助手", SAGE_BRIGHT
+            role, color = "助手", colors.sage_bright
         content = _render_message_content(message.content)
         blocks.append(
-            f'<p style="margin:0 0 10px 0; color:{TEXT};">'
+            f'<p style="margin:0 0 10px 0; color:{colors.text};">'
             f'<span style="color:{color}; font-weight:600;">{role}</span><br/>'
             f"{content}</p>"
         )
@@ -274,11 +279,11 @@ class MessageView(QFrame):
         layout.setSpacing(3)
 
         if role == "user":
-            role_text, color = "你", TEXT_MUTED
+            role_text, color = "你", current_palette().text_muted
         elif role == "result":
-            role_text, color = "处理结果", SAGE_BRIGHT
+            role_text, color = "处理结果", current_palette().sage_bright
         else:
-            role_text, color = "助手", SAGE_BRIGHT
+            role_text, color = "助手", current_palette().sage_bright
         self.role_label = QLabel(role_text, self)
         self.role_label.setObjectName("MessageRole")
         self.role_label.setStyleSheet(f"color: {color}; font-weight: 600;")
@@ -303,6 +308,11 @@ class MessageView(QFrame):
         self._layout.addWidget(panel)
         self.summary_panel = panel
 
+    def apply_palette(self, palette: Palette) -> None:
+        """主题切换时更新角色标签颜色。"""
+        color = palette.text_muted if self.role == "user" else palette.sage_bright
+        self.role_label.setStyleSheet(f"color: {color}; font-weight: 600;")
+
 
 class ConversationPanel(QTabWidget):
     """右侧对话与历史操作层。
@@ -320,6 +330,8 @@ class ConversationPanel(QTabWidget):
 
     INPUT_MIN_HEIGHT = 64
     INPUT_MAX_HEIGHT = 180
+    MENTION_ROW_HEIGHT = 28
+    MENTION_MAX_HEIGHT = 148
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -335,6 +347,8 @@ class ConversationPanel(QTabWidget):
         self.message_widgets: list[MessageView] = []
         self.run_summaries: list[RunSummaryPanel] = []
         self._empty_hint: QLabel | None = None
+        self._history_messages: list[ConversationMessage] = []
+        self._history_title = ""
 
         self.setObjectName("PanelTab")
         self.setTabToolTip(0, "在当前任务中向助手描述操作；输入 @ 选入任务文件")
@@ -395,7 +409,7 @@ class ConversationPanel(QTabWidget):
         # 只有输入 @ 时才出现的候选浮层，位于消息流和组合框之间。
         self.mention_list = QListWidget(page)
         self.mention_list.setObjectName("MentionList")
-        self.mention_list.setMaximumHeight(148)
+        self.mention_list.setFixedHeight(0)
         self.mention_list.setVisible(False)
         self.mention_list.itemClicked.connect(self._on_mention_clicked)
         self.mention_list.itemActivated.connect(self._on_mention_clicked)
@@ -493,10 +507,17 @@ class ConversationPanel(QTabWidget):
             return None
         return start, cursor_position, match.group(1)
 
+    def _mention_list_height(self, count: int) -> int:
+        """按候选条数收缩列表高度，避免一两条也占满对话区。"""
+        if count <= 0:
+            return 0
+        return min(self.MENTION_MAX_HEIGHT, count * self.MENTION_ROW_HEIGHT + 2)
+
     def _refresh_mentions(self) -> None:
         """按当前 ``@`` 查询过滤任务文件并显示/隐藏候选列表。"""
         # 先清掉旧候选项，避免切换任务后仍残留上一任务的文件。
         self.mention_list.clear()
+        self.mention_list.setFixedHeight(0)
         if not self._model_available:
             self.mention_list.setVisible(False)
             return
@@ -518,6 +539,9 @@ class ConversationPanel(QTabWidget):
             item.setData(Qt.UserRole, (display_name, path))
         if self.mention_list.count():
             self.mention_list.setCurrentRow(0)
+            self.mention_list.setFixedHeight(
+                self._mention_list_height(self.mention_list.count())
+            )
             self.mention_list.setVisible(True)
         else:
             self.mention_list.setVisible(False)
@@ -597,6 +621,7 @@ class ConversationPanel(QTabWidget):
         self._mentioned_paths = []
         self._available_files = []
         self.mention_list.clear()
+        self.mention_list.setFixedHeight(0)
         self.mention_list.setVisible(False)
         self._refresh_reference_chips()
         self._clear_messages()
@@ -604,6 +629,15 @@ class ConversationPanel(QTabWidget):
     def set_status(self, text: str) -> None:
         """在输入组合框上方显示简短状态或中文错误。"""
         self.model_status_label.setText(text)
+
+    def apply_palette(self, palette: Palette) -> None:
+        """主题切换时刷新消息、摘要与历史页里的内联颜色。"""
+        for view in self.message_widgets:
+            view.apply_palette(palette)
+        for summary in self.run_summaries:
+            summary.apply_palette(palette)
+        if self._history_messages or self._history_title:
+            self._render_history(self._history_messages, self._history_title, palette)
 
     # ------------------------------------------------------------------
     # 会话、消息与上下文
@@ -720,17 +754,20 @@ class ConversationPanel(QTabWidget):
         self.attached_labels = []
         self._reference_chips = {}
 
+    def _display_name_for_path(self, path: str) -> str:
+        """优先使用任务登记名，其次使用磁盘文件名。"""
+        for name, available_path, _role in self._available_files:
+            if available_path == path:
+                return name
+        return Path(path).name
+
     def _refresh_reference_chips(self) -> None:
         """只渲染本轮通过 ``@`` 选入的文件芯片，并带可关闭按钮。"""
         if not hasattr(self, "reference_layout"):
             return
         self._clear_reference_chip_widgets()
         for path in self._mentioned_paths:
-            display_name = Path(path).name
-            for name, available_path, _role in self._available_files:
-                if available_path == path:
-                    display_name = name
-                    break
+            display_name = self._display_name_for_path(path)
             chip = QFrame(self.reference_container)
             chip.setObjectName("FileChip")
             chip_layout = QHBoxLayout(chip)
@@ -759,9 +796,20 @@ class ConversationPanel(QTabWidget):
         self.reference_container.setVisible(bool(self._mentioned_paths))
 
     def _remove_mention(self, path: str) -> None:
-        """关闭引用芯片时同步从本轮 ``@`` 路径中移除。"""
+        """关闭引用芯片时同步移除路径和输入框里对应的 ``@文件名``。"""
+        display_name = self._display_name_for_path(path)
         if path in self._mentioned_paths:
             self._mentioned_paths.remove(path)
+        if display_name:
+            text = self.conversation_input.toPlainText()
+            updated, removed = re.subn(
+                rf"@{re.escape(display_name)}[ \t]?", "", text, count=1
+            )
+            if removed:
+                self.conversation_input.setPlainText(updated)
+                cursor = self.conversation_input.textCursor()
+                cursor.movePosition(QTextCursor.End)
+                self.conversation_input.setTextCursor(cursor)
         self._refresh_reference_chips()
 
     def reference_chip(self, path: str) -> QFrame | None:
@@ -867,13 +915,25 @@ class ConversationPanel(QTabWidget):
         title: str = "",
     ) -> None:
         """在历史页显示某一会话的消息。"""
+        self._history_messages = list(messages)
+        self._history_title = title
+        self._render_history(self._history_messages, self._history_title)
+
+    def _render_history(
+        self,
+        messages: Sequence[ConversationMessage],
+        title: str,
+        palette: Palette | None = None,
+    ) -> None:
+        colors = palette or current_palette()
         prefix = f"{title}\n\n" if title else ""
         body = _messages_html(
             messages,
             "这段会话还没有消息。",
+            colors,
         )
         prefix_html = (
-            f'<p style="color:{SAGE}; font-weight:600; margin:0 0 8px 0;">'
+            f'<p style="color:{colors.sage}; font-weight:600; margin:0 0 8px 0;">'
             f"{html.escape(prefix.strip())}</p>"
             if prefix.strip()
             else ""
@@ -927,6 +987,29 @@ class RunSummaryPanel(QFrame):
         self.body.setVisible(checked and bool(self._lines))
         self.toggle_button.setArrowType(Qt.DownArrow if checked else Qt.RightArrow)
 
+    def _summary_html(self, palette: Palette | None = None) -> str:
+        """按当前色板生成摘要 HTML，供首次展示与主题切换复用。"""
+        colors = palette or current_palette()
+        blocks = []
+        for line in self._lines:
+            text = html.escape(line)
+            if "：" in text:
+                key, value = text.split("：", 1)
+                blocks.append(
+                    f'<p style="margin:0 0 5px 0; color:{colors.text_muted};">'
+                    f'<span style="color:{colors.sage_bright};">{key}：</span>{value}</p>'
+                )
+            else:
+                blocks.append(
+                    f'<p style="margin:0 0 5px 0; color:{colors.text_muted};">{text}</p>'
+                )
+        return "".join(blocks)
+
+    def apply_palette(self, palette: Palette) -> None:
+        """主题切换时重绘摘要正文里的内联颜色。"""
+        if self._lines:
+            self.body.setHtml(self._summary_html(palette))
+
     def set_summary(self, lines: Sequence[str], *, expand: bool = True) -> None:
         """填入一次运行的说明；空列表时整块隐藏，不再绘制旧占位文案。"""
         self._lines = [str(line) for line in lines]
@@ -941,20 +1024,7 @@ class RunSummaryPanel(QFrame):
             self.toggle_button.setVisible(False)
             self.hide()
             return
-        blocks = []
-        for line in self._lines:
-            text = html.escape(line)
-            if "：" in text:
-                key, value = text.split("：", 1)
-                blocks.append(
-                    f'<p style="margin:0 0 5px 0; color:{TEXT_MUTED};">'
-                    f'<span style="color:{SAGE_BRIGHT};">{key}：</span>{value}</p>'
-                )
-            else:
-                blocks.append(
-                    f'<p style="margin:0 0 5px 0; color:{TEXT_MUTED};">{text}</p>'
-                )
-        self.body.setHtml("".join(blocks))
+        self.body.setHtml(self._summary_html())
         self.toggle_button.setToolTip("\n".join(self._lines))
         self.toggle_button.setVisible(True)
         self.show()

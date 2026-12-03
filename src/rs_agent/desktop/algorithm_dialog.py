@@ -62,7 +62,7 @@ from rs_agent.desktop.ndvi_workflow import (
 from rs_agent.desktop.raster_metadata import RasterMetadata, read_raster_metadata
 from rs_agent.desktop.sixs_availability import check_sixs_availability
 from rs_agent.desktop.tasks import Layer, Task
-from rs_agent.desktop.theme import TEXT_MUTED
+from rs_agent.desktop.theme import Palette, current_palette
 
 SUPPORTED_CATEGORIES = (
     CATEGORY_INDEX,
@@ -506,8 +506,15 @@ class AlgorithmWizard(QDialog):
         availability = check_sixs_availability(executable=chosen or None)
         self.sixs_label.setText(availability.message)
         self.sixs_label.setStyleSheet(
-            f"color: {TEXT_MUTED}; font-size: 12px;"
+            f"color: {current_palette().text_muted}; font-size: 12px;"
         )
+
+    def apply_palette(self, palette: Palette) -> None:
+        """主题切换时更新 6S 状态提示的内联颜色。"""
+        if self.sixs_label.text():
+            self.sixs_label.setStyleSheet(
+                f"color: {palette.text_muted}; font-size: 12px;"
+            )
 
     def _refresh_state(self, *args: object) -> None:
         if self._building:
