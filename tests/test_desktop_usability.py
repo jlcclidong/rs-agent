@@ -12,7 +12,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QLineEdit  # noqa: E402
+from PySide6.QtWidgets import QLabel, QLineEdit  # noqa: E402
 
 from rs_agent.desktop import (  # noqa: E402
     create_task,
@@ -33,6 +33,7 @@ from rs_agent.desktop.app import (  # noqa: E402
 from rs_agent.desktop.canvas import LayerCard  # noqa: E402
 from rs_agent.desktop.env import normalize_proxy_url, update_env_file  # noqa: E402
 from rs_agent.desktop.main_window import MainWindow  # noqa: E402
+from rs_agent.desktop.panels import _render_message_content  # noqa: E402
 from rs_agent.desktop.settings_dialog import (  # noqa: E402
     ModelSettingsDialog,
     load_model_settings,
@@ -290,6 +291,135 @@ def test_conversation_is_wider_and_supports_at_file_selection(
         context = window.build_current_context(panel.mentioned_paths())
         assert "本轮 @ 选入的文件" in context
         assert "@at-file.tif" in context
+    finally:
+        window.close()
+
+
+def test_conversation_renders_limited_markdown_subset() -> None:
+    """助手消息的粗体、斜体、行内代码与有序/无序列表按有限 Markdown 渲染。"""
+    content = (
+        "你好！请先确认两点：\n"
+        "1. **文件路径** 需要你指定\n"
+        "2. **斜体** 与 **代码** 是否渲染\n"
+        "这是 **粗体星号** 原文测试。\n"
+        "- 无序项目\n"
+        "* 另一个无序项目\n"
+        "行内 `代码` 与 *斜体*。"
+    )
+
+    rendered = _render_message_content(content)
+
+    assert "<strong>文件路径</strong>" in rendered
+    assert "<strong>粗体星号</strong>" in rendered
+    assert "**文件路径**" not in rendered
+    assert "<ol" in rendered
+    assert "<ul" in rendered
+    assert "<li>**文件路径** 需要你指定</li>" not in rendered
+    assert "<li><strong>文件路径</strong> 需要你指定</li>" in rendered
+    assert "<em>斜体</em>" in rendered
+    assert "<code>代码</code>" in rendered
+
+
+def test_conversation_markdown_escapes_raw_html_before_formatting() -> None:
+    """原始 HTML 必须先转义，不能被 QTextBrowser 当成标签执行。"""
+    rendered = _render_message_content(
+        "<script>alert(1)</script>\n<b>raw</b> **加粗**"
+    )
+
+    assert "<script>" not in rendered
+    assert "</script>" not in rendered
+    assert "<b>" not in rendered
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in rendered
+    assert "&lt;b&gt;raw&lt;/b&gt;" in rendered
+    assert "<strong>加粗</strong>" in rendered
+
+
+def test_switching_task_resets_mentions_and_attachment_chips(
+    tmp_path: Path, qapp: object
+) -> None:
+    """切换/新建任务后，@ 提及、候选和旧任务芯片都不能残留。"""
+    workspace_a = tmp_path / "任务A工作区"
+    workspace_a.mkdir()
+    a_one = workspace_a / "任务A旧图一.tif"
+    a_two = workspace_a / "任务A旧图二.tif"
+    _write_sample(a_one)
+    _write_sample(a_two)
+
+    workspace_b = tmp_path / "任务B工作区"
+    workspace_b.mkdir()
+    b_source = workspace_b / "任务B新图.tif"
+    _write_sample(b_source)
+
+    empty_workspace = tmp_path / "空工作区"
+
+    window = MainWindow(
+        workspace_root=tmp_path / "workspace", model_available_override=True
+    )
+    try:
+        window.show()
+        window.create_task_in(workspace_a, "任务 A", task_id="task-a")
+        qapp.processEvents()  # type: ignore[attr-defined]
+
+        panel = window.conversation_panel
+        panel.conversation_input.setPlainText("@")
+        qapp.processEvents()  # type: ignore[attr-defined]
+        assert panel.mention_list.isVisible()
+        assert panel.mention_list.count() == 2
+        panel.select_mention(0)
+        qapp.processEvents()  # type: ignore[attr-defined]
+        assert panel.mentioned_paths()
+
+        a_one_name = a_one.name
+        a_two_name = a_two.name
+        chip_texts = [label.text() for label in panel.attached_labels]
+        assert any(a_one_name in text for text in chip_texts)
+        assert any(a_two_name in text for text in chip_texts)
+
+        window.create_task_in(workspace_b, "任务 B", task_id="task-b")
+        qapp.processEvents()  # type: ignore[attr-defined]
+
+        assert panel.input_text() == ""
+        assert panel.mentioned_paths() == []
+        assert panel.mention_list.count() == 0
+        assert not panel.mention_list.isVisible()
+        chip_texts = [label.text() for label in panel.attached_labels]
+        assert not any(a_one_name in text for text in chip_texts)
+        assert not any(a_two_name in text for text in chip_texts)
+        container_texts = [
+            label.text()
+            for label in panel.attached_container.findChildren(QLabel)
+        ]
+        assert not any(a_one_name in text for text in container_texts)
+        assert not any(a_two_name in text for text in container_texts)
+        assert any(b_source.name in text for text in chip_texts)
+
+        # 新任务里重新输入 @，候选只能来自任务 B。
+        panel.conversation_input.setPlainText("@")
+        qapp.processEvents()  # type: ignore[attr-defined]
+        assert panel.mention_list.isVisible()
+        assert panel.mention_list.count() == 1
+        candidate_texts = [
+            panel.mention_list.item(index).text()
+            for index in range(panel.mention_list.count())
+        ]
+        assert any(b_source.name in text for text in candidate_texts)
+        assert not any(a_one_name in text for text in candidate_texts)
+        assert not any(a_two_name in text for text in candidate_texts)
+        panel.select_mention(0)
+        assert panel.mentioned_paths() == [str(b_source.resolve())]
+
+        # 切到空任务：芯片只剩提示，候选列表清空且隐藏。
+        window.create_task_in(empty_workspace, "空任务", task_id="empty-task")
+        qapp.processEvents()  # type: ignore[attr-defined]
+        assert panel.input_text() == ""
+        assert panel.mentioned_paths() == []
+        assert panel.mention_list.count() == 0
+        assert not panel.mention_list.isVisible()
+        empty_texts = [label.text() for label in panel.attached_labels]
+        assert any("未挂上文件" in text for text in empty_texts)
+        assert not any(a_one_name in text for text in empty_texts)
+        assert not any(a_two_name in text for text in empty_texts)
+        assert not any(b_source.name in text for text in empty_texts)
     finally:
         window.close()
 

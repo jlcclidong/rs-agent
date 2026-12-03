@@ -844,6 +844,8 @@ class MainWindow(QMainWindow):
         if not self._entries:
             self._show_empty_state()
         self._update_title()
+        # 切换或新建任务时清空上一任务的草稿、@ 提及和候选列表。
+        self.conversation_panel.reset_for_task_switch()
         self._refresh_conversation_panel()
 
     def _make_entry(self, layer: Layer) -> LayerEntry:
@@ -1052,6 +1054,7 @@ class MainWindow(QMainWindow):
         if self._task is None:
             self._conversations = []
             self._conversation_id = None
+            panel.reset_for_task_switch()
             panel.set_conversations([], None)
             panel.set_messages([])
             panel.set_attached_layers([])

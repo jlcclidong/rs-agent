@@ -179,6 +179,60 @@ def _short_title(title: str, limit: int = 10) -> str:
     return text if len(text) <= limit else f"{text[: limit - 1]}…"
 
 
+def _inline_markdown(text: str) -> str:
+    """在已转义文本上渲染行内代码、粗体与斜体，不生成链接或原始 HTML。"""
+    code_spans: list[str] = []
+
+    def _stash_code(match: re.Match[str]) -> str:
+        code_spans.append(match.group(1))
+        return f"\x00code{len(code_spans) - 1}\x00"
+
+    rendered = re.sub(r"`([^`\n]+)`", _stash_code, text)
+    rendered = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", rendered)
+    rendered = re.sub(
+        r"(?<!\*)\*([^*\n]+?)\*(?!\*)", r"<em>\1</em>", rendered
+    )
+    for index, code in enumerate(code_spans):
+        rendered = rendered.replace(f"\x00code{index}\x00", f"<code>{code}</code>")
+    return rendered
+
+
+def _render_message_content(content: str) -> str:
+    """把纯文本消息做有限、安全的 Markdown 渲染。
+
+    先整体 ``html.escape``，再只替换行内代码、粗体、斜体与列表；
+    链接、图片和原始 HTML 一律保持转义后的文本，避免模型输出被当成标签执行。
+    """
+    escaped = html.escape(content)
+    lines: list[str] = []
+    list_tag: str | None = None
+
+    def close_list() -> None:
+        nonlocal list_tag
+        if list_tag is not None:
+            lines.append(f"</{list_tag}>")
+            list_tag = None
+
+    for line in escaped.split("\n"):
+        unordered = re.match(r"^\s*[*-]\s+(.*)$", line)
+        ordered = re.match(r"^\s*\d+\.\s+(.*)$", line)
+        if unordered is not None or ordered is not None:
+            tag = "ul" if unordered is not None else "ol"
+            item = (unordered or ordered).group(1)
+            if list_tag != tag:
+                close_list()
+                lines.append(
+                    f'<{tag} style="margin:0 0 8px 0; padding-left:20px;">'
+                )
+                list_tag = tag
+            lines.append(f"<li>{_inline_markdown(item)}</li>")
+            continue
+        close_list()
+        lines.append(f"{_inline_markdown(line)}<br/>")
+    close_list()
+    return "".join(lines)
+
+
 def _messages_html(messages: Sequence[ConversationMessage], empty_hint: str) -> str:
     """把消息渲染成紧凑的工作台文本，不使用大面积聊天气泡。"""
     if not messages:
@@ -192,7 +246,7 @@ def _messages_html(messages: Sequence[ConversationMessage], empty_hint: str) -> 
             role, color = "你", TEXT_MUTED
         else:
             role, color = "助手", SAGE_BRIGHT
-        content = html.escape(message.content).replace("\n", "<br/>")
+        content = _render_message_content(message.content)
         blocks.append(
             f'<p style="margin:0 0 10px 0; color:{TEXT};">'
             f'<span style="color:{color}; font-weight:600;">{role}</span><br/>'
@@ -363,6 +417,8 @@ class ConversationPanel(QTabWidget):
 
     def _refresh_mentions(self) -> None:
         """按当前 ``@`` 查询过滤任务文件并显示/隐藏候选列表。"""
+        # 先清掉旧候选项，避免切换任务后仍残留上一任务的文件。
+        self.mention_list.clear()
         if not self._model_available:
             self.mention_list.setVisible(False)
             return
@@ -452,6 +508,13 @@ class ConversationPanel(QTabWidget):
         self._mentioned_paths = []
         self._refresh_mentions()
 
+    def reset_for_task_switch(self) -> None:
+        """切换或新建任务时清空草稿、@ 提及和候选，避免带到新任务。"""
+        self.conversation_input.clear()
+        self._mentioned_paths = []
+        self.mention_list.clear()
+        self.mention_list.setVisible(False)
+
     def set_status(self, text: str) -> None:
         """在输入框下方显示简短状态或中文错误，不占用能力说明区。"""
         self.status_label.setText(text)
@@ -525,6 +588,9 @@ class ConversationPanel(QTabWidget):
             item = self.attached_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                # takeAt 不会立刻摘掉控件；先隐藏并脱离父容器，避免旧芯片继续绘制。
+                widget.hide()
+                widget.setParent(None)
                 widget.deleteLater()
         self.attached_labels = []
         self._role_combos = {}
@@ -575,6 +641,9 @@ class ConversationPanel(QTabWidget):
                 self.attached_labels.append(label)
                 self._role_combos[path] = combo
         self.attached_layout.addStretch(1)
+        # 文件列表更新后立即按当前 @ 查询重建候选，避免显示切换前的旧文件。
+        if hasattr(self, "mention_list"):
+            self._refresh_mentions()
 
     def _on_role_combo_changed(self, path: str, combo: QComboBox) -> None:
         role = combo.currentData()
