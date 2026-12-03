@@ -294,17 +294,7 @@ class PreviewCanvas(QWidget):
         """载入快视图并复位到适应窗口。"""
         self._preview = preview
         self._unit = "m" if projected else ("°" if geographic else "")
-        array = np.ascontiguousarray(preview.array)
-        if preview.is_color:
-            height, width = array.shape[:2]
-            self._image = QImage(
-                array.data, width, height, width * 3, QImage.Format_RGB888
-            ).copy()
-        else:
-            height, width = array.shape[:2]
-            self._image = QImage(
-                array.data, width, height, width, QImage.Format_Grayscale8
-            ).copy()
+        self._image = _preview_qimage(preview)
         self.fit_to_window()
 
     def clear_preview(self) -> None:
@@ -756,8 +746,6 @@ class SwipeComparisonView(QWidget):
     def paintEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
         """绘制右侧底图，再按分割线裁切左侧结果，并画出分割手柄。"""
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing)
-        painter.setRenderHint(QPainter.SmoothPixmapTransform)
         painter.fillRect(self.rect(), QColor(CANVAS))
         if (
             self._left_image is None
@@ -768,20 +756,35 @@ class SwipeComparisonView(QWidget):
             painter.end()
             return
         rect = self._image_rect()
-        self._last_rect = rect
-        painter.drawImage(rect, self._right_image)
+        # 影像使用不透明合成与整数对齐绘制，避免深色 CANVAS 在平滑缩放或裁剪边缘
+        # 混进像素，导致整幅滑动对比比单幅预览、分屏明显偏暗。
+        image_rect = QRectF(rect.toAlignedRect())
+        self._last_rect = image_rect
+        painter.setRenderHint(QPainter.Antialiasing, False)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        painter.setCompositionMode(QPainter.CompositionMode_Source)
+        painter.drawImage(image_rect, self._right_image)
 
         split_x, handle = self.split_geometry()
         painter.save()
-        painter.setClipRect(QRectF(rect.x(), rect.y(), split_x - rect.x(), rect.height()))
-        painter.drawImage(rect, self._left_image)
+        painter.setClipRect(
+            QRectF(
+                image_rect.x(),
+                image_rect.y(),
+                split_x - image_rect.x(),
+                image_rect.height(),
+            )
+        )
+        painter.drawImage(image_rect, self._left_image)
         painter.restore()
 
-        # 加粗分割线贯穿整幅画面，并在手柄下加一条对比色底线，真实屏幕上也清晰可见。
+        # 手柄、分割线和标题条仍可覆盖在影像上，但不给整幅影像加半透明遮罩。
+        painter.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setPen(QPen(QColor(20, 22, 19, 190), self.LINE_WIDTH + 2))
-        painter.drawLine(QPointF(split_x, rect.y()), QPointF(split_x, rect.bottom()))
+        painter.drawLine(QPointF(split_x, image_rect.y()), QPointF(split_x, image_rect.bottom()))
         painter.setPen(QPen(QColor(SAGE_BRIGHT), self.LINE_WIDTH))
-        painter.drawLine(QPointF(split_x, rect.y()), QPointF(split_x, rect.bottom()))
+        painter.drawLine(QPointF(split_x, image_rect.y()), QPointF(split_x, image_rect.bottom()))
         painter.setBrush(QColor(20, 22, 19, 235))
         painter.setPen(QPen(QColor(SAGE_BRIGHT), 2))
         painter.drawRoundedRect(handle, 10, 10)
@@ -793,9 +796,10 @@ class SwipeComparisonView(QWidget):
         painter.drawText(handle, Qt.AlignCenter, "◂ ▸")
 
         painter.setPen(QPen(QColor(64, 70, 61), 1))
-        painter.drawRect(rect)
-        self._paint_caption(painter, rect, left=True)
-        self._paint_caption(painter, rect, left=False)
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(image_rect)
+        self._paint_caption(painter, image_rect, left=True)
+        self._paint_caption(painter, image_rect, left=False)
         painter.end()
 
     def _paint_caption(self, painter: QPainter, rect: QRectF, *, left: bool) -> None:
@@ -815,17 +819,25 @@ class SwipeComparisonView(QWidget):
 
 
 def _preview_qimage(preview: Preview) -> QImage:
-    """把内存中的快视图转成 QImage，不重新读取源栅格。"""
+    """把内存中的快视图转成完全不透明的 QImage，不重新读取源栅格。
+
+    统一转成 32 位不透明格式，避免深色画布在平滑缩放或裁切时混入影像像素。
+    单幅预览与滑动对比共用这一转换，保证两者亮度一致。
+    """
     array = np.ascontiguousarray(preview.array)
     if preview.is_color:
         height, width = array.shape[:2]
-        return QImage(
+        image = QImage(
             array.data, width, height, width * 3, QImage.Format_RGB888
         ).copy()
-    height, width = array.shape[:2]
-    return QImage(
-        array.data, width, height, width, QImage.Format_Grayscale8
-    ).copy()
+    else:
+        height, width = array.shape[:2]
+        image = QImage(
+            array.data, width, height, width, QImage.Format_Grayscale8
+        ).copy()
+    if image.format() != QImage.Format_ARGB32_Premultiplied:
+        image = image.convertToFormat(QImage.Format_ARGB32_Premultiplied)
+    return image
 
 
 class ComparisonView(QWidget):

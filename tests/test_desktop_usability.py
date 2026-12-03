@@ -17,6 +17,7 @@ from PySide6.QtWidgets import QLineEdit  # noqa: E402
 from rs_agent.desktop import (  # noqa: E402
     create_task,
     list_layers,
+    register_discovered_layers,
     register_layer,
     unregister_layer,
 )
@@ -25,7 +26,11 @@ from rs_agent.desktop.agent_worker import (  # noqa: E402
     proxy_environment,
     safe_error_message,
 )
-from rs_agent.desktop.app import ensure_input_method_module  # noqa: E402
+from rs_agent.desktop.app import (  # noqa: E402
+    ensure_input_method_module,
+    main as desktop_main,
+)
+from rs_agent.desktop.canvas import LayerCard  # noqa: E402
 from rs_agent.desktop.env import normalize_proxy_url, update_env_file  # noqa: E402
 from rs_agent.desktop.main_window import MainWindow  # noqa: E402
 from rs_agent.desktop.settings_dialog import (  # noqa: E402
@@ -126,7 +131,94 @@ def test_open_task_scans_input_and_results_and_dedupes(tmp_path: Path, qapp: obj
         window.close()
 
 
-def test_eye_button_can_toggle_back_and_forth(tmp_path: Path, qapp: object) -> None:
+def test_new_task_includes_existing_rasters_from_selected_folder(
+    tmp_path: Path, qapp: object
+) -> None:
+    """新建任务会登记选定文件夹根、input/、results/ 里的栅格，但不扫其它任务子目录。"""
+    workspace = tmp_path / "选定文件夹"
+    (workspace / "input").mkdir(parents=True)
+    (workspace / "results").mkdir()
+    (workspace / "另一个任务" / "input").mkdir(parents=True)
+    root_tif = workspace / "根目录.TIF"
+    input_tif = workspace / "input" / "输入.tiff"
+    result_tif = workspace / "results" / "结果.TIF"
+    other_task_tif = workspace / "另一个任务" / "input" / "旧图.tif"
+    for path in (root_tif, input_tif, result_tif, other_task_tif):
+        _write_sample(path)
+
+    window = MainWindow(workspace_root=workspace)
+    try:
+        window.show()
+        task = window.create_task_in(workspace, "新任务", task_id="new-task")
+        qapp.processEvents()  # type: ignore[attr-defined]
+
+        layers = list_layers(task)
+        by_path = {Path(layer.path): layer for layer in layers}
+        assert root_tif.resolve() in by_path
+        assert input_tif.resolve() in by_path
+        assert result_tif.resolve() in by_path
+        assert by_path[root_tif.resolve()].role == "input"
+        assert by_path[input_tif.resolve()].role == "input"
+        assert by_path[result_tif.resolve()].role == "result"
+        assert other_task_tif.resolve() not in by_path
+
+        assert window.layer_count.text() == str(len(layers))
+        card_ids = {
+            card.layer_id for card in window.layer_container.findChildren(LayerCard)
+        }
+        assert card_ids == {layer.layer_id for layer in layers}
+        for path in (root_tif, input_tif, result_tif, other_task_tif):
+            assert path.is_file()
+
+        # 再次扫描同一组根目录时，已登记路径不会重复出现在 layers.json。
+        assert register_discovered_layers(task, extra_roots=[workspace]) == []
+        assert len(list_layers(task)) == len(layers)
+    finally:
+        window.close()
+
+
+def test_switching_task_and_removing_layer_detach_old_cards(
+    tmp_path: Path, qapp: object
+) -> None:
+    """切换任务或移除图层后，旧卡片立刻脱离容器，不靠 deleteLater 稍后消失。"""
+    old_source = tmp_path / "旧图.tif"
+    _write_sample(old_source)
+    window = MainWindow(workspace_root=tmp_path / "workspace")
+    try:
+        window.show()
+        old_layer = window.open_raster(old_source)
+        qapp.processEvents()  # type: ignore[attr-defined]
+        assert window._cards[old_layer.layer_id] in window.layer_container.findChildren(
+            LayerCard
+        )
+
+        window.create_task_in(tmp_path / "空工作区", "空任务", task_id="empty-task")
+        qapp.processEvents()  # type: ignore[attr-defined]
+        assert window.layer_count.text() == "0"
+        assert window.layer_empty.isVisible()
+        remaining = window.layer_container.findChildren(LayerCard)
+        assert remaining == []
+        assert old_layer.layer_id not in window._cards
+
+        another_source = tmp_path / "另一个.tif"
+        _write_sample(another_source)
+        layer = window.open_raster(another_source)
+        qapp.processEvents()  # type: ignore[attr-defined]
+        assert window._cards[layer.layer_id] in window.layer_container.findChildren(
+            LayerCard
+        )
+
+        window.remove_layer(layer.layer_id)
+        qapp.processEvents()  # type: ignore[attr-defined]
+        assert window.layer_count.text() == "0"
+        assert window.layer_container.findChildren(LayerCard) == []
+        assert list_layers(window.current_task) == []
+        assert another_source.is_file()
+    finally:
+        window.close()
+
+
+
     """隐藏图层后眼睛按钮仍在，可再次点击恢复显示。"""
     source = tmp_path / "eye.tif"
     _write_sample(source)
@@ -288,16 +380,24 @@ def test_update_env_file_keeps_unrelated_lines(tmp_path: Path) -> None:
 def test_input_method_module_detection_preserves_existing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """未设置 QT_IM_MODULE 时按环境选择 fcitx/ibus，已设置时不覆盖。"""
+    """已有模块不乱覆盖；旧 fcitx 名在只有 fcitx5 插件时改为 fcitx5。"""
     assert ensure_input_method_module({"QT_IM_MODULE": "ibus"}) == "ibus"
 
     env: dict[str, str] = {"XMODIFIERS": "@im=fcitx"}
-    assert ensure_input_method_module(env) == "fcitx"
-    assert env["QT_IM_MODULE"] == "fcitx"
+    assert ensure_input_method_module(env) == "fcitx5"
+    assert env["QT_IM_MODULE"] == "fcitx5"
 
-    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
+    # 模拟 PATH 被限制且没有 XMODIFIERS：仍通过系统插件/绝对路径探测。
+    monkeypatch.setattr(shutil, "which", lambda *args, **kwargs: None)
     env = {}
-    assert ensure_input_method_module(env) == "fcitx"
+    assert ensure_input_method_module(env) == "fcitx5"
+    assert env["QT_IM_MODULE"] == "fcitx5"
+    assert "platforminputcontexts" not in env.get("QT_PLUGIN_PATH", "")
+
+    # 用户写成旧的 fcitx 但本机只有 fcitx5 插件时，必须修正为实际模块名。
+    env = {"QT_IM_MODULE": "fcitx"}
+    assert ensure_input_method_module(env) == "fcitx5"
+    assert env["QT_IM_MODULE"] == "fcitx5"
 
     from rs_agent.desktop import app as app_module
 
@@ -305,6 +405,23 @@ def test_input_method_module_detection_preserves_existing(
     assert source.index("    ensure_input_method_module()") < source.index(
         "QApplication([sys.argv[0]])"
     )
+
+
+def test_smoke_start_writes_qt_im_module_before_qapplication(
+    qapp: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """正常启动路径会在进程环境里写入可用的 QT_IM_MODULE 与插件搜索路径。"""
+    monkeypatch.delenv("QT_IM_MODULE", raising=False)
+    monkeypatch.delenv("XMODIFIERS", raising=False)
+    monkeypatch.setenv("QT_PLUGIN_PATH", os.environ.get("QT_PLUGIN_PATH", ""))
+    monkeypatch.setattr(shutil, "which", lambda *args, **kwargs: None)
+    monkeypatch.setattr("rs_agent.desktop.app.load_local_env", lambda: [])
+
+    assert desktop_main(["--smoke-test"]) == 0
+    assert os.environ.get("QT_IM_MODULE") == "fcitx5"
+    plugin_path = os.environ.get("QT_PLUGIN_PATH", "")
+    assert plugin_path.split(os.pathsep)[0]
+    assert (Path(plugin_path.split(os.pathsep)[0]) / "platforminputcontexts").is_dir()
 
 
 def test_proxy_url_is_normalized_and_system_proxy_defaults_off(

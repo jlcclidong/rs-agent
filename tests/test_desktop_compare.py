@@ -10,15 +10,77 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QPoint, Qt, QThread  # noqa: E402
+from PySide6.QtCore import QPoint, QRect, Qt, QThread  # noqa: E402
+from PySide6.QtGui import QImage  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from rs_agent.desktop import main_window as main_window_module  # noqa: E402
 from rs_agent.desktop.algorithm_worker import AlgorithmWorker  # noqa: E402
-from rs_agent.desktop.canvas import ComparisonView  # noqa: E402
+from rs_agent.desktop.canvas import (  # noqa: E402
+    ComparisonView,
+    PreviewCanvas,
+    SwipeComparisonView,
+)
 from rs_agent.desktop.main_window import MainWindow  # noqa: E402
 from rs_agent.desktop.preview import build_preview  # noqa: E402
 from tests.raster_factory import write_tif  # noqa: E402
+
+
+def _mean_brightness(image: QImage, rect: QRect) -> float:
+    """取影像中央一小块的平均亮度，避开标题条、比例尺和手柄。"""
+    region = image.copy(rect).convertToFormat(QImage.Format_RGB32)
+    total = 0
+    count = 0
+    for y in range(0, region.height(), 4):
+        for x in range(0, region.width(), 4):
+            color = region.pixelColor(x, y)
+            total += color.red() + color.green() + color.blue()
+            count += 3
+    assert count
+    return total / count
+
+
+def _sample_rect(rect: object) -> QRect:
+    """在影像矩形中部选一块不受叠加元素影响的区域。"""
+    x = rect.x() + rect.width() * 0.55  # type: ignore[attr-defined]
+    y = rect.y() + rect.height() * 0.35  # type: ignore[attr-defined]
+    width = rect.width() * 0.30  # type: ignore[attr-defined]
+    height = rect.height() * 0.30  # type: ignore[attr-defined]
+    return QRect(int(x), int(y), int(width), int(height))
+
+
+def test_swipe_brightness_matches_single_preview(tmp_path: Path, qapp: object) -> None:
+    """滑动对比的影像亮度应与单幅预览相当，不因深色画布合成而整幅偏暗。"""
+    source = tmp_path / "bright.tif"
+    write_tif(source, np.full((3, 60, 80), 128, dtype=np.uint8))
+    preview = build_preview(source, bands=(1, 2, 3))
+
+    canvas = PreviewCanvas()
+    swipe = SwipeComparisonView()
+    try:
+        canvas.resize(720, 480)
+        canvas.set_preview(preview, projected=False)
+        canvas.show()
+
+        swipe.resize(720, 480)
+        swipe.set_pair(preview, preview, left_caption="结果", right_caption="来源")
+        swipe.set_split_fraction(0.35)
+        swipe.show()
+        qapp.processEvents()  # type: ignore[attr-defined]
+        qapp.processEvents()  # type: ignore[attr-defined]
+
+        _, _, canvas_rect = canvas._draw_geometry()
+        canvas_image = canvas.grab().toImage()
+        swipe_image = swipe.grab().toImage()
+
+        canvas_mean = _mean_brightness(canvas_image, _sample_rect(canvas_rect))
+        swipe_mean = _mean_brightness(swipe_image, _sample_rect(swipe._image_rect()))
+        assert canvas_mean > 100
+        assert swipe_mean >= canvas_mean - 6
+        assert abs(canvas_mean - swipe_mean) <= 6
+    finally:
+        canvas.close()
+        swipe.close()
 
 
 def test_comparison_view_keeps_split_and_adds_swipe(tmp_path: Path, qapp: object) -> None:

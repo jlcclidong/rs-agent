@@ -786,12 +786,13 @@ class MainWindow(QMainWindow):
     ) -> Task:
         """在指定工作区创建任务并设为当前任务。
 
-        创建后会像打开旧任务一样扫描 ``input/`` 与 ``results/``，
-        因此工作区中预先放入的栅格也会自动出现在图层列表。
+        用户选定文件夹本身作为扫描根：根这一层以及其中的 ``input/``、
+        ``results/`` 里已有的栅格都会自动登记，新任务自己的目录也同样扫描。
+        这些文件只按原路径引用，不复制也不移动。
         """
         task = create_task(workspace_root, name, task_id=task_id)
         self._known_tasks[str(task.root)] = task
-        self._set_task(task)
+        self._set_task(task, scan_roots=[workspace_root])
         return task
 
     def open_task_from(self, task_dir: str | Path) -> Task:
@@ -801,10 +802,17 @@ class MainWindow(QMainWindow):
         self._set_task(task)
         return task
 
-    def _set_task(self, task: Task, *, load_existing: bool | None = None) -> None:
+    def _set_task(
+        self,
+        task: Task,
+        *,
+        load_existing: bool | None = None,
+        scan_roots: list[str | Path] | None = None,
+    ) -> None:
         """切换当前任务：先恢复 layers.json，再自动登记文件夹中的栅格。
 
-        ``load_existing`` 仅为兼容旧调用保留；新建和打开现在走同一条扫描路径。
+        ``scan_roots`` 用于新建任务时额外扫描用户选定的文件夹根、``input/``
+        与 ``results/``；``load_existing`` 仅为兼容旧调用保留。
         """
         self._detach_worker()
         self._task = task
@@ -819,8 +827,8 @@ class MainWindow(QMainWindow):
             self.run_summary.set_summary([], expand=False)
         layers = list_layers(task)
         try:
-            # 新建与打开任务都扫描 input/、results/；按绝对路径去重。
-            layers.extend(register_discovered_layers(task))
+            # 新建时把用户选定文件夹里已有的栅格一并登记；打开任务只扫任务自身目录。
+            layers.extend(register_discovered_layers(task, extra_roots=scan_roots))
         except (OSError, ValueError) as exc:
             if hasattr(self, "conversation_panel"):
                 self.conversation_panel.set_status(f"自动扫描任务栅格失败：{exc}")
@@ -1409,8 +1417,14 @@ class MainWindow(QMainWindow):
         )
 
     def _refresh_layers(self) -> None:
+        # 以真正还挂在容器上的卡片为准，避免已 detach 的旧卡片让计数对不上。
+        attached_cards = [
+            card
+            for card in self._cards.values()
+            if card.parent() is self.layer_container
+        ]
         self.layer_empty.setVisible(not self._entries)
-        self.layer_count.setText(f"{len(self._entries)}")
+        self.layer_count.setText(f"{len(attached_cards)}")
         self.metadata_panel.setEnabled(bool(self._entries))
         if hasattr(self, "compare_button"):
             available = len(self._entries) >= 2
@@ -1443,10 +1457,20 @@ class MainWindow(QMainWindow):
         insert_at = max(0, self.layer_layout.count() - 2)
         self.layer_layout.insertWidget(insert_at, card)
 
+    def _discard_layer_card(self, card: LayerCard) -> None:
+        """立刻把旧卡片从容器中摘下，再交给 Qt 延迟销毁。
+
+        ``removeWidget`` 不会隐藏控件，``deleteLater`` 也要等事件循环处理；
+        这里先隐藏并 ``setParent(None)``，保证不再画在旧位置或留在子控件树里。
+        """
+        card.hide()
+        self.layer_layout.removeWidget(card)
+        card.setParent(None)
+        card.deleteLater()
+
     def _rebuild_layer_cards(self) -> None:
-        for card in self._cards.values():
-            self.layer_layout.removeWidget(card)
-            card.deleteLater()
+        for card in list(self._cards.values()):
+            self._discard_layer_card(card)
         self._cards.clear()
         for entry in self._entries.values():
             self._add_layer_card(entry)
@@ -1468,9 +1492,8 @@ class MainWindow(QMainWindow):
             self.compare_mode_combo.blockSignals(False)
         self._compare_active = False
         self.metadata_panel.clear()
-        for card in self._cards.values():
-            self.layer_layout.removeWidget(card)
-            card.deleteLater()
+        for card in list(self._cards.values()):
+            self._discard_layer_card(card)
         self._cards.clear()
 
     def _update_layer_subtitle(self, entry: LayerEntry) -> None:
@@ -1516,8 +1539,7 @@ class MainWindow(QMainWindow):
         self._layer_roles.pop(layer_id, None)
         card = self._cards.pop(layer_id, None)
         if card is not None:
-            self.layer_layout.removeWidget(card)
-            card.deleteLater()
+            self._discard_layer_card(card)
         if self.compare_button.isChecked() and was_current:
             self.compare_button.setChecked(False)
 

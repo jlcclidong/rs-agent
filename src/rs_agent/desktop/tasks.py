@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -255,31 +256,72 @@ def list_layers(task: Task) -> list[Layer]:
     return _load_layers(task)
 
 
-def discover_raster_files(task: Task) -> list[tuple[Path, str]]:
-    """扫描任务 ``input/`` 与 ``results/`` 中的 GeoTIFF。
+def _iter_raster_files(directory: Path, *, recursive: bool) -> Iterable[Path]:
+    """按路径顺序列出目录中的 GeoTIFF，扩展名大小写不敏感。"""
+    if not directory.is_dir():
+        return
+    candidates = directory.rglob("*") if recursive else directory.iterdir()
+    for path in sorted(candidates):
+        if path.is_file() and path.suffix.lower() in RASTER_EXTENSIONS:
+            yield path
 
-    返回 ``(绝对路径, 角色)``；扩展名大小写不敏感，不读取影像内容，也不复制文件。
-    已登记路径的去重由 :func:`register_discovered_layers` 负责。
+
+def discover_raster_files(
+    task: Task,
+    *,
+    extra_roots: Iterable[str | Path] | None = None,
+) -> list[tuple[Path, str]]:
+    """扫描任务 ``input/``、``results/`` 以及用户选定的额外根目录中的 GeoTIFF。
+
+    额外根目录只检查根这一层的栅格（角色 ``input``）和它下面的 ``input/``、
+    ``results/``（后者递归，角色分别为 ``input``、``result``）；不会递归扫描
+    同一工作区里的其它任务子目录。返回 ``(绝对路径, 角色)``，扩展名大小写不敏感，
+    不读取影像内容，也不复制文件。已登记路径的去重由
+    :func:`register_discovered_layers` 负责。
     """
     discovered: list[tuple[Path, str]] = []
+    seen: set[Path] = set()
+
+    def add(path: Path, role: str) -> None:
+        resolved = path.resolve()
+        if resolved in seen:
+            return
+        seen.add(resolved)
+        discovered.append((resolved, role))
+
+    # 当前任务自己的 input/、results/ 始终递归扫描，和打开已有任务保持一致。
     for directory, role in ((task.input_dir, "input"), (task.results_dir, "result")):
-        if not directory.is_dir():
+        for path in _iter_raster_files(directory, recursive=True):
+            add(path, role)
+
+    for extra_root in extra_roots or ():
+        root = Path(extra_root).expanduser()
+        if not root.is_dir():
             continue
-        for path in sorted(directory.rglob("*")):
-            if path.is_file() and path.suffix.lower() in RASTER_EXTENSIONS:
-                discovered.append((path.resolve(), role))
+        # 用户选定文件夹根目录只取这一层，避免把其它任务子目录里的图挂进来。
+        for path in _iter_raster_files(root, recursive=False):
+            add(path, "input")
+        for directory, role in ((root / "input", "input"), (root / "results", "result")):
+            for path in _iter_raster_files(directory, recursive=True):
+                add(path, role)
     return discovered
 
 
-def register_discovered_layers(task: Task) -> list[Layer]:
+def register_discovered_layers(
+    task: Task,
+    *,
+    extra_roots: Iterable[str | Path] | None = None,
+) -> list[Layer]:
     """把任务文件夹中尚未登记的 GeoTIFF 自动加入图层注册表。
 
+    除任务自身的 ``input/``、``results/`` 外，可传入用户新建任务时选定的
+    ``extra_roots``，让文件夹根目录和其中的 ``input/``、``results/`` 也自动登记。
     按绝对路径去重：``layers.json`` 中已经存在的文件不会被重复登记。
     ``input/`` 中的文件使用 ``input`` 角色，``results/`` 中的文件使用 ``result`` 角色。
     """
     known = {Path(layer.path).expanduser().resolve() for layer in _load_layers(task)}
     registered: list[Layer] = []
-    for path, role in discover_raster_files(task):
+    for path, role in discover_raster_files(task, extra_roots=extra_roots):
         if path in known:
             continue
         layer = register_layer(task, path, display_name=path.name, role=role)

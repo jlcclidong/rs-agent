@@ -8,9 +8,12 @@
 
 from __future__ import annotations
 
+import atexit
+import glob
 import os
 import shutil
 import sys
+import tempfile
 from collections.abc import MutableMapping
 from pathlib import Path
 
@@ -38,37 +41,214 @@ USAGE = """rs-agent 桌面影像工作站（第四阶段）
   MODEL                            Pydantic AI 模型标识
   OPENAI_BASE_URL / OPENAI_API_KEY 使用 OpenAI 兼容接口时的地址与密钥
   RSAGENT_USE_SYSTEM_PROXY=0/1     是否让模型请求使用系统代理，默认 0
-  QT_IM_MODULE                     中文输入法模块；未设置时自动检测 fcitx/ibus
+  QT_IM_MODULE                     中文输入法模块；未设置时自动检测 fcitx5/fcitx/ibus
   QT_QPA_PLATFORM=offscreen        无显示器时使用离屏平台插件
 """
+
+_PLUGIN_SUBDIRECTORY = "platforminputcontexts"
+_INPUT_CONTEXT_PLUGINS = {
+    "fcitx5": "libfcitx5platforminputcontextplugin.so",
+    "fcitx": "libfcitxplatforminputcontextplugin.so",
+    "ibus": "libibusplatforminputcontextplugin.so",
+    "compose": "libcomposeplatforminputcontextplugin.so",
+}
+_INPUT_METHOD_COMMANDS = {
+    "fcitx5": "fcitx5",
+    "fcitx": "fcitx",
+    "ibus": "ibus-daemon",
+}
+_SYSTEM_PLUGIN_PATTERNS = (
+    "/usr/lib/*/qt6/plugins/platforminputcontexts",
+    "/usr/lib64/qt6/plugins/platforminputcontexts",
+    "/usr/lib/qt6/plugins/platforminputcontexts",
+    "/usr/local/lib/qt6/plugins/platforminputcontexts",
+    "/usr/lib/*/qt5/plugins/platforminputcontexts",
+    "/usr/lib64/qt5/plugins/platforminputcontexts",
+    "/usr/lib/qt5/plugins/platforminputcontexts",
+    "/usr/local/lib/qt5/plugins/platforminputcontexts",
+)
+_private_plugin_root: Path | None = None
+
+
+def _pyside_plugin_directory() -> Path | None:
+    """返回 PySide6 自带的 Qt 插件目录；未安装 PySide6 时返回 None。"""
+    try:
+        import PySide6
+    except ImportError:
+        return None
+    location = getattr(PySide6, "__file__", None)
+    if not location:
+        return None
+    return Path(location).resolve().parent / "Qt" / "plugins" / _PLUGIN_SUBDIRECTORY
+
+
+def _candidate_plugin_directories(
+    environment: MutableMapping[str, str],
+) -> list[Path]:
+    """列出 PySide6、系统 Qt 与已有 QT_PLUGIN_PATH 下的输入法插件目录。"""
+    candidates: list[Path] = []
+    pyside_directory = _pyside_plugin_directory()
+    if pyside_directory is not None:
+        candidates.append(pyside_directory)
+    for pattern in _SYSTEM_PLUGIN_PATTERNS:
+        candidates.extend(Path(match) for match in glob.glob(pattern))
+    for entry in environment.get("QT_PLUGIN_PATH", "").split(os.pathsep):
+        if not entry:
+            continue
+        base = Path(entry).expanduser()
+        candidates.append(
+            base if base.name == _PLUGIN_SUBDIRECTORY else base / _PLUGIN_SUBDIRECTORY
+        )
+
+    unique: list[Path] = []
+    seen: set[Path] = set()
+    for directory in candidates:
+        try:
+            resolved = directory.resolve()
+        except OSError:
+            continue
+        if resolved in seen or not resolved.is_dir():
+            continue
+        seen.add(resolved)
+        unique.append(resolved)
+    return unique
+
+
+def _find_input_context_plugin(
+    module: str, environment: MutableMapping[str, str]
+) -> Path | None:
+    """查找指定 Qt 平台输入法插件的实际文件。"""
+    filename = _INPUT_CONTEXT_PLUGINS.get(module)
+    if filename is None:
+        return None
+    for directory in _candidate_plugin_directories(environment):
+        candidate = directory / filename
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
+def _command_available(name: str, environment: MutableMapping[str, str]) -> bool:
+    """不依赖 PATH 是否完整，检查命令是否存在于常见系统目录。"""
+    path = environment.get("PATH")
+    try:
+        found = shutil.which(name, path=path) if path is not None else shutil.which(name)
+    except TypeError:  # 兼容测试里只接受一个参数的 which 替身
+        found = shutil.which(name)
+    if found:
+        return True
+    for directory in ("/usr/bin", "/usr/local/bin", "/bin", "/snap/bin"):
+        candidate = Path(directory) / name
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return True
+    return False
+
+
+def _module_available(module: str, environment: MutableMapping[str, str]) -> bool:
+    """模块名有对应插件，或至少存在对应输入法守护进程。"""
+    if _find_input_context_plugin(module, environment) is not None:
+        return True
+    command = _INPUT_METHOD_COMMANDS.get(module)
+    return bool(command and _command_available(command, environment))
+
+
+def _ensure_plugin_search_path(
+    environment: MutableMapping[str, str], module: str
+) -> None:
+    """让 Qt 在只增加 ``platforminputcontexts`` 的前提下找到系统输入法插件。
+
+    PySide6 自带插件目录没有 fcitx5，而系统 Qt6 目录里可能有。这里不覆盖
+    PySide6 的平台插件，只把目标插件软链到一个私有根目录的
+    ``platforminputcontexts/`` 下，再把该私有根追加到 ``QT_PLUGIN_PATH``。
+    """
+    plugin = _find_input_context_plugin(module, environment)
+    if plugin is None:
+        return
+    pyside_directory = _pyside_plugin_directory()
+    if pyside_directory is not None and plugin.parent == pyside_directory.resolve():
+        return
+    for entry in environment.get("QT_PLUGIN_PATH", "").split(os.pathsep):
+        if not entry:
+            continue
+        base = Path(entry).expanduser().resolve()
+        directory = base if base.name == _PLUGIN_SUBDIRECTORY else base / _PLUGIN_SUBDIRECTORY
+        if directory == plugin.parent:
+            return
+
+    global _private_plugin_root
+    if _private_plugin_root is None or not _private_plugin_root.is_dir():
+        _private_plugin_root = Path(tempfile.mkdtemp(prefix="rs-agent-qtplugins-"))
+        atexit.register(shutil.rmtree, _private_plugin_root, ignore_errors=True)
+    target_directory = _private_plugin_root / _PLUGIN_SUBDIRECTORY
+    target_directory.mkdir(parents=True, exist_ok=True)
+    link = target_directory / plugin.name
+    try:
+        if link.is_symlink() or link.exists():
+            if link.resolve() != plugin:
+                link.unlink()
+                link.symlink_to(plugin)
+        else:
+            link.symlink_to(plugin)
+    except OSError:
+        # 某些文件系统不允许软链，运行时复制一份插件即可；不会进入仓库。
+        shutil.copy2(plugin, link)
+
+    entries = [
+        entry
+        for entry in environment.get("QT_PLUGIN_PATH", "").split(os.pathsep)
+        if entry
+    ]
+    root_text = str(_private_plugin_root)
+    if root_text not in entries:
+        environment["QT_PLUGIN_PATH"] = os.pathsep.join([root_text, *entries])
 
 
 def ensure_input_method_module(
     environ: MutableMapping[str, str] | None = None,
 ) -> str | None:
-    """在创建 ``QApplication`` 前为 Linux 桌面选择可用的 Qt 输入法模块。
+    """在创建 ``QApplication`` 前为 Linux 桌面选择并写入可用的 Qt 输入法模块。
 
-    不覆盖用户已经导出的 ``QT_IM_MODULE``；只在未设置时按 ``XMODIFIERS``
-    和本机可执行文件推测 fcitx/ibus。无输入法时保持未设置并返回 ``None``。
+    优先使用用户已明确设置的 ``QT_IM_MODULE``，但若写成无效的旧名 ``fcitx``
+    而本机只有 fcitx5 插件，则改为 ``fcitx5``。未设置时同时参考
+    ``XMODIFIERS``、命令绝对路径以及已安装的 Qt 插件文件，避免 PATH 或
+    ``XMODIFIERS`` 缺失时什么都不写。选定后还会让 Qt 找到系统的 fcitx5 插件。
     """
     environment = os.environ if environ is None else environ
     configured = environment.get("QT_IM_MODULE", "").strip()
     if configured:
-        return configured
+        chosen = configured
+        if (
+            configured == "fcitx"
+            and not _module_available("fcitx", environment)
+            and _module_available("fcitx5", environment)
+        ):
+            chosen = "fcitx5"
+        environment["QT_IM_MODULE"] = chosen
+        _ensure_plugin_search_path(environment, chosen)
+        return chosen
 
     xmodifiers = environment.get("XMODIFIERS", "").lower()
-    candidates: list[tuple[str, str]] = []
-    if "fcitx5" in xmodifiers or shutil.which("fcitx5"):
-        candidates.append(("fcitx", "fcitx5"))
-    if "fcitx" in xmodifiers or shutil.which("fcitx"):
-        candidates.append(("fcitx", "fcitx"))
-    if "ibus" in xmodifiers or shutil.which("ibus-daemon"):
-        candidates.append(("ibus", "ibus"))
+    if "fcitx" in xmodifiers:
+        candidates = ["fcitx5", "fcitx"]
+    elif "ibus" in xmodifiers:
+        candidates = ["ibus"]
+    else:
+        candidates = ["fcitx5", "fcitx", "ibus"]
 
-    for module, _executable in candidates:
-        environment["QT_IM_MODULE"] = module
-        return module
-    return None
+    chosen: str | None = None
+    for module in candidates:
+        if _module_available(module, environment):
+            chosen = module
+            break
+    if chosen is None and sys.platform.startswith("linux"):
+        # 保证正常启动时进程环境里一定有可用模块；compose 由 PySide6 自带。
+        chosen = "compose" if _module_available("compose", environment) else "fcitx5"
+    if chosen is None:
+        return None
+
+    environment["QT_IM_MODULE"] = chosen
+    _ensure_plugin_search_path(environment, chosen)
+    return chosen
 
 
 def main(argv: list[str] | None = None) -> int:
