@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import platform
 from pathlib import Path
 
 import pytest
@@ -12,9 +14,11 @@ from rs_agent.desktop.sixs_availability import (
     SixsAvailability,
     SixsUnavailableError,
     check_sixs_availability,
+    default_bundled_path,
     ensure_sixs_available,
 )
 from rs_agent.desktop.tasks import create_task
+from rs_algorithms.sixs import _VENDOR
 
 
 def test_windows_or_non_x86_64_reports_unavailable_without_coefficients(tmp_path: Path) -> None:
@@ -45,6 +49,25 @@ def test_windows_or_non_x86_64_reports_unavailable_without_coefficients(tmp_path
     )
     assert missing_binary.available is False
     assert "当前平台不可用 / 需自备 6S" in missing_binary.status_text
+
+
+def test_default_bundled_path_matches_algorithm_layer() -> None:
+    """不注入任何路径时，默认捆绑路径应与 rs_algorithms.sixs 的定位一致。"""
+    if platform.system() != "Linux" or platform.machine() not in {"x86_64", "AMD64"}:
+        pytest.skip("默认捆绑 6S 只在 Linux x86_64 上可用")
+    expected = _VENDOR / "sixs"
+    if not expected.is_file():
+        pytest.skip("捆绑 6S 二进制不存在")
+
+    assert default_bundled_path() == expected
+
+    availability = check_sixs_availability()
+    assert availability.available is True
+    assert availability.executable is not None
+    executable = Path(availability.executable)
+    assert executable == expected
+    assert executable.is_file()
+    assert os.access(executable, os.X_OK)
 
 
 def test_monkeypatched_platform_is_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
