@@ -1,4 +1,4 @@
-"""任务内的多段对话与本地履历。
+"""任务内的多段对话与本地历史。
 
 对话按任务保存在 ``<任务目录>/conversations/``：``index.json`` 记录会话索引，
 每个会话一个 JSON 文件。写入沿用任务元数据的做法，先写临时文件再 ``os.replace``，
@@ -109,7 +109,7 @@ class ConversationMessage:
 
 @dataclass(frozen=True)
 class ConversationSummary:
-    """会话索引中的一项，供右侧短标签和履历列表使用。"""
+    """会话索引中的一项，供右侧短标签和历史列表使用。"""
 
     conversation_id: str
     title: str

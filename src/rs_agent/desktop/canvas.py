@@ -7,6 +7,7 @@ import math
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (
+    QAction,
     QColor,
     QFont,
     QImage,
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QSplitter,
@@ -144,6 +146,7 @@ class LayerCard(QFrame):
 
     selectRequested = Signal(str)
     visibilityToggled = Signal(str, bool)
+    removeRequested = Signal(str)
 
     def __init__(
         self,
@@ -214,7 +217,8 @@ class LayerCard(QFrame):
         self.eye_button.setChecked(visible)
         self.eye_button.setText("◉" if visible else "○")
         self.eye_button.setToolTip("隐藏图层" if visible else "显示图层")
-        self.eye_button.setProperty("visible", "true" if visible else "false")
+        # 不能使用 "visible"：QWidget 自带同名属性，会把按钮自身隐藏。
+        self.eye_button.setProperty("layerVisible", "true" if visible else "false")
         self.eye_button.style().unpolish(self.eye_button)
         self.eye_button.style().polish(self.eye_button)
         self.eye_button.blockSignals(False)
@@ -223,6 +227,23 @@ class LayerCard(QFrame):
         checked = self.eye_button.isChecked()
         self.set_visible(checked)
         self.visibilityToggled.emit(self.layer_id, checked)
+
+    def contextMenuEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """右键菜单提供显示/隐藏和从列表移除；默认不删除磁盘文件。"""
+        menu = QMenu(self)
+        toggle = QAction("隐藏图层" if self._visible else "显示图层", menu)
+        toggle.triggered.connect(lambda: self._toggle_from_menu(not self._visible))
+        menu.addAction(toggle)
+        menu.addSeparator()
+        remove = QAction("从列表移除（不删除文件）", menu)
+        remove.triggered.connect(lambda: self.removeRequested.emit(self.layer_id))
+        menu.addAction(remove)
+        position = event.globalPos()  # type: ignore[attr-defined]
+        menu.exec(position)
+
+    def _toggle_from_menu(self, visible: bool) -> None:
+        self.set_visible(visible)
+        self.visibilityToggled.emit(self.layer_id, visible)
 
     def mousePressEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
         """点击卡片任意空白处即选中图层。"""
@@ -570,8 +591,14 @@ class SwipeComparisonView(QWidget):
     读取整幅影像。分割线可左右拖动：左侧显示结果，右侧显示来源。
     """
 
+    HANDLE_WIDTH = 24.0
+    HANDLE_HEIGHT = 76.0
+    LINE_WIDTH = 3.0
+    HIT_TOLERANCE = 16.0
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setObjectName("SwipeComparisonView")
         self.setMinimumSize(360, 260)
         self.setMouseTracking(True)
         self._left_preview: Preview | None = None
@@ -582,16 +609,66 @@ class SwipeComparisonView(QWidget):
         self._right_caption = "来源"
         self._fraction = 0.5
         self._last_rect = QRectF()
+        self._dragging = False
 
     @property
     def split_fraction(self) -> float:
         """左侧结果占画面的比例，0–1。"""
         return self._fraction
 
+    @property
+    def is_dragging(self) -> bool:
+        """当前是否正在拖动分割线。"""
+        return self._dragging
+
     def set_split_fraction(self, fraction: float) -> None:
         """设置分割线位置，供拖动和测试使用。"""
         self._fraction = min(0.95, max(0.05, float(fraction)))
+        if self._dragging:
+            self.setCursor(Qt.SizeHorCursor)
+        else:
+            split_x, _ = self.split_geometry()
+            self._update_split_cursor(split_x)
         self.update()
+
+    def split_x(self) -> float:
+        """返回分割线在当前控件坐标中的 x 位置。"""
+        rect = self._last_rect if self._last_rect.width() > 0 else self._image_rect()
+        return rect.x() + rect.width() * self._fraction
+
+    def split_geometry(self) -> tuple[float, QRectF]:
+        """返回分割线 x 与可见手柄矩形，供测试与命中检测复用。"""
+        rect = self._last_rect if self._last_rect.width() > 0 else self._image_rect()
+        split_x = rect.x() + rect.width() * self._fraction
+        handle = QRectF(
+            split_x - self.HANDLE_WIDTH / 2,
+            rect.center().y() - self.HANDLE_HEIGHT / 2,
+            self.HANDLE_WIDTH,
+            self.HANDLE_HEIGHT,
+        )
+        return split_x, handle
+
+    def handle_rect(self) -> QRectF:
+        """返回当前可见分割手柄的矩形。"""
+        return self.split_geometry()[1]
+
+    def _hit_split(self, position: object) -> bool:
+        """光标是否落在分割线或手柄附近。"""
+        split_x, handle = self.split_geometry()
+        point = position.position() if hasattr(position, "position") else position
+        x = float(point.x())  # type: ignore[attr-defined]
+        y = float(point.y())  # type: ignore[attr-defined]
+        return (
+            handle.adjusted(
+                -self.HIT_TOLERANCE, -self.HIT_TOLERANCE, self.HIT_TOLERANCE, self.HIT_TOLERANCE
+            ).contains(QPointF(x, y))
+            or abs(x - split_x) <= self.HIT_TOLERANCE
+        )
+
+    def _update_split_cursor(self, x: float) -> None:
+        """在分割线附近显示水平拖动光标。"""
+        split_x, _ = self.split_geometry()
+        self.setCursor(Qt.SizeHorCursor if abs(x - split_x) <= self.HIT_TOLERANCE else Qt.ArrowCursor)
 
     def set_pair(
         self,
@@ -644,14 +721,31 @@ class SwipeComparisonView(QWidget):
         )
 
     def mousePressEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
-        """按下左键即移动分割线。"""
-        if event.button() == Qt.LeftButton:  # type: ignore[attr-defined]
+        """按在分割线或手柄上时开始拖动。"""
+        if event.button() == Qt.LeftButton and self._hit_split(event):  # type: ignore[attr-defined]
+            self._dragging = True
+            self.setCursor(Qt.SizeHorCursor)
             self._move_split(event.position().x())  # type: ignore[attr-defined]
 
     def mouseMoveEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
-        """拖动时持续更新分割线。"""
-        if event.buttons() & Qt.LeftButton:  # type: ignore[attr-defined]
-            self._move_split(event.position().x())  # type: ignore[attr-defined]
+        """拖动时持续更新分割线，未按下时只切换悬停光标。"""
+        x = event.position().x()  # type: ignore[attr-defined]
+        if self._dragging:
+            self._move_split(x)
+        else:
+            self._update_split_cursor(x)
+
+    def mouseReleaseEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """结束拖动并恢复悬停光标。"""
+        if event.button() == Qt.LeftButton:  # type: ignore[attr-defined]
+            self._dragging = False
+            self._update_split_cursor(event.position().x())  # type: ignore[attr-defined]
+
+    def leaveEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
+        """光标离开时恢复普通指针。"""
+        if not self._dragging:
+            self.setCursor(Qt.ArrowCursor)
+        super().leaveEvent(event)  # type: ignore[arg-type]
 
     def _move_split(self, x: float) -> None:
         rect = self._last_rect if self._last_rect.width() > 0 else self._image_rect()
@@ -677,20 +771,26 @@ class SwipeComparisonView(QWidget):
         self._last_rect = rect
         painter.drawImage(rect, self._right_image)
 
-        split_x = rect.x() + rect.width() * self._fraction
+        split_x, handle = self.split_geometry()
         painter.save()
         painter.setClipRect(QRectF(rect.x(), rect.y(), split_x - rect.x(), rect.height()))
         painter.drawImage(rect, self._left_image)
         painter.restore()
 
-        painter.setPen(QPen(QColor(SAGE_BRIGHT), 2))
+        # 加粗分割线贯穿整幅画面，并在手柄下加一条对比色底线，真实屏幕上也清晰可见。
+        painter.setPen(QPen(QColor(20, 22, 19, 190), self.LINE_WIDTH + 2))
         painter.drawLine(QPointF(split_x, rect.y()), QPointF(split_x, rect.bottom()))
-        handle = QRectF(split_x - 8, rect.center().y() - 26, 16, 52)
-        painter.setBrush(QColor(20, 22, 19, 225))
-        painter.setPen(QPen(QColor(SAGE_BRIGHT), 1.5))
-        painter.drawRoundedRect(handle, 8, 8)
+        painter.setPen(QPen(QColor(SAGE_BRIGHT), self.LINE_WIDTH))
+        painter.drawLine(QPointF(split_x, rect.y()), QPointF(split_x, rect.bottom()))
+        painter.setBrush(QColor(20, 22, 19, 235))
+        painter.setPen(QPen(QColor(SAGE_BRIGHT), 2))
+        painter.drawRoundedRect(handle, 10, 10)
         painter.setPen(QColor(SAGE_BRIGHT))
-        painter.drawText(handle, Qt.AlignCenter, "◂▸")
+        handle_font = QFont(self.font())
+        handle_font.setPixelSize(13)
+        handle_font.setBold(True)
+        painter.setFont(handle_font)
+        painter.drawText(handle, Qt.AlignCenter, "◂ ▸")
 
         painter.setPen(QPen(QColor(64, 70, 61), 1))
         painter.drawRect(rect)
@@ -752,8 +852,9 @@ class ComparisonView(QWidget):
         split_layout.setSpacing(0)
 
         self.splitter = QSplitter(Qt.Horizontal, self.split_page)
+        self.splitter.setObjectName("CompareSplitter")
         self.splitter.setChildrenCollapsible(False)
-        self.splitter.setHandleWidth(1)
+        self.splitter.setHandleWidth(8)
 
         left_panel = QWidget(self.splitter)
         left_layout = QVBoxLayout(left_panel)

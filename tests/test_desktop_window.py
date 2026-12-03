@@ -191,8 +191,9 @@ def test_no_model_disables_conversation_but_keeps_workspace_usable(
         assert panel.count() == 2
         assert [panel.tabText(index) for index in range(panel.count())] == [
             "对话",
-            "履历",
+            "历史",
         ]
+        assert not hasattr(panel, "capability_label")
         assert panel.conversation_input.isEnabled() is False
         assert panel.send_button.isEnabled() is False
         assert "未配置 MODEL" in panel.model_status_label.text()

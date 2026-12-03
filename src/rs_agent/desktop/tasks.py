@@ -19,6 +19,7 @@ TASK_METADATA_FILE = "task.json"
 LAYER_REGISTRY_FILE = "layers.json"
 TASK_SUBDIRECTORIES = ("input", "results", "reports", "conversations")
 DEFAULT_LAYER_ROLE = "input"
+RASTER_EXTENSIONS = (".tif", ".tiff")
 
 
 def _now_iso() -> str:
@@ -83,7 +84,7 @@ class Task:
 
     @property
     def conversations_dir(self) -> Path:
-        """任务内多段对话与履历目录。"""
+        """任务内多段对话与历史目录。"""
         return self.root / "conversations"
 
     @property
@@ -252,6 +253,66 @@ def register_layer(
 def list_layers(task: Task) -> list[Layer]:
     """列出任务中已登记的图层，保持登记顺序。"""
     return _load_layers(task)
+
+
+def discover_raster_files(task: Task) -> list[tuple[Path, str]]:
+    """扫描任务 ``input/`` 与 ``results/`` 中的 GeoTIFF。
+
+    返回 ``(绝对路径, 角色)``；扩展名大小写不敏感，不读取影像内容，也不复制文件。
+    已登记路径的去重由 :func:`register_discovered_layers` 负责。
+    """
+    discovered: list[tuple[Path, str]] = []
+    for directory, role in ((task.input_dir, "input"), (task.results_dir, "result")):
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.rglob("*")):
+            if path.is_file() and path.suffix.lower() in RASTER_EXTENSIONS:
+                discovered.append((path.resolve(), role))
+    return discovered
+
+
+def register_discovered_layers(task: Task) -> list[Layer]:
+    """把任务文件夹中尚未登记的 GeoTIFF 自动加入图层注册表。
+
+    按绝对路径去重：``layers.json`` 中已经存在的文件不会被重复登记。
+    ``input/`` 中的文件使用 ``input`` 角色，``results/`` 中的文件使用 ``result`` 角色。
+    """
+    known = {Path(layer.path).expanduser().resolve() for layer in _load_layers(task)}
+    registered: list[Layer] = []
+    for path, role in discover_raster_files(task):
+        if path in known:
+            continue
+        layer = register_layer(task, path, display_name=path.name, role=role)
+        known.add(path)
+        registered.append(layer)
+    return registered
+
+
+def unregister_layer(task: Task, layer_id: str) -> Layer:
+    """从图层注册表移除一项，默认不删除磁盘上的任何文件。
+
+    Args:
+        task: 当前任务。
+        layer_id: 要移除的图层标识。
+
+    Returns:
+        被移除的图层记录。
+
+    Raises:
+        ValueError: 图层不存在时抛出，避免调用方误以为已删除。
+    """
+    layers = _load_layers(task)
+    target: Layer | None = None
+    remaining: list[Layer] = []
+    for layer in layers:
+        if layer.layer_id == layer_id:
+            target = layer
+        else:
+            remaining.append(layer)
+    if target is None:
+        raise ValueError(f"找不到图层：{layer_id}")
+    _write_json(task.layer_registry_path, {"layers": [item.to_dict() for item in remaining]})
+    return target
 
 
 def update_layer_role(task: Task, layer_id: str, role: str) -> Layer:

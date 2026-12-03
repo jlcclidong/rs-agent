@@ -8,7 +8,10 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import sys
+from collections.abc import MutableMapping
 from pathlib import Path
 
 from rs_agent.desktop.env import load_local_env
@@ -34,8 +37,38 @@ USAGE = """rs-agent 桌面影像工作站（第四阶段）
 环境变量：
   MODEL                            Pydantic AI 模型标识
   OPENAI_BASE_URL / OPENAI_API_KEY 使用 OpenAI 兼容接口时的地址与密钥
+  RSAGENT_USE_SYSTEM_PROXY=0/1     是否让模型请求使用系统代理，默认 0
+  QT_IM_MODULE                     中文输入法模块；未设置时自动检测 fcitx/ibus
   QT_QPA_PLATFORM=offscreen        无显示器时使用离屏平台插件
 """
+
+
+def ensure_input_method_module(
+    environ: MutableMapping[str, str] | None = None,
+) -> str | None:
+    """在创建 ``QApplication`` 前为 Linux 桌面选择可用的 Qt 输入法模块。
+
+    不覆盖用户已经导出的 ``QT_IM_MODULE``；只在未设置时按 ``XMODIFIERS``
+    和本机可执行文件推测 fcitx/ibus。无输入法时保持未设置并返回 ``None``。
+    """
+    environment = os.environ if environ is None else environ
+    configured = environment.get("QT_IM_MODULE", "").strip()
+    if configured:
+        return configured
+
+    xmodifiers = environment.get("XMODIFIERS", "").lower()
+    candidates: list[tuple[str, str]] = []
+    if "fcitx5" in xmodifiers or shutil.which("fcitx5"):
+        candidates.append(("fcitx", "fcitx5"))
+    if "fcitx" in xmodifiers or shutil.which("fcitx"):
+        candidates.append(("fcitx", "fcitx"))
+    if "ibus" in xmodifiers or shutil.which("ibus-daemon"):
+        candidates.append(("ibus", "ibus"))
+
+    for module, _executable in candidates:
+        environment["QT_IM_MODULE"] = module
+        return module
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -60,6 +93,9 @@ def main(argv: list[str] | None = None) -> int:
             continue
         image_path = Path(argument).expanduser()
         break
+
+    # 必须在 QApplication 创建前决定输入法模块，否则 Qt 会错过平台输入法插件。
+    ensure_input_method_module()
 
     try:
         from PySide6.QtWidgets import QApplication

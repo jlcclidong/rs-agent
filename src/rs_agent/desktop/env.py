@@ -8,8 +8,19 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterable, MutableMapping
+import re
+from collections.abc import Iterable, Mapping, MutableMapping
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
+
+PROXY_ENVIRONMENT_NAMES = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+)
 
 
 def parse_env_text(text: str) -> dict[str, str]:
@@ -106,3 +117,107 @@ def load_local_env(
         if load_env_file(path, environment):
             loaded.append(Path(path))
     return loaded
+
+
+def project_env_path() -> Path:
+    """返回项目根目录下的 ``.env`` 路径。
+
+    设置对话框只修改这个项目本地文件；该文件已在 ``.gitignore`` 中忽略。
+    """
+    return Path(__file__).resolve().parents[3] / ".env"
+
+
+def _format_env_value(value: str) -> str:
+    """把值写成可与 :func:`parse_env_text` 往返的简单形式。"""
+    if not value:
+        return ""
+    if any(character.isspace() for character in value) or "#" in value:
+        escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+        return f'"{escaped}"'
+    return value
+
+
+def update_env_file(
+    path: str | Path,
+    updates: Mapping[str, str],
+    *,
+    allow_empty: Iterable[str] = (),
+) -> Path:
+    """只更新指定键，保留 ``.env`` 中其它行与注释。
+
+    默认跳过空值，方便设置对话框在用户留空密钥时保留原密钥；
+    ``allow_empty`` 中的键允许写成空值，用于明确清空模型标识。
+    """
+    target = Path(path).expanduser()
+    mutable_empty = set(allow_empty)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        original = target.read_text(encoding="utf-8") if target.exists() else ""
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(f"无法读取现有 .env：{target}（{exc}）") from exc
+
+    lines = original.splitlines()
+    for key, value in updates.items():
+        if not value and key not in mutable_empty:
+            continue
+        pattern = re.compile(
+            rf"^(?P<indent>\s*)(?P<export>export\s+)?{re.escape(key)}\s*="
+        )
+        replacement = f"{key}={_format_env_value(value)}"
+        replaced = False
+        for index, line in enumerate(lines):
+            match = pattern.match(line)
+            if match is None:
+                continue
+            if match.group("export"):
+                replacement = f"export {replacement}"
+            lines[index] = replacement
+            replaced = True
+            break
+        if not replaced:
+            lines.append(replacement)
+
+    text = "\n".join(lines)
+    if text and not text.endswith("\n"):
+        text += "\n"
+    temporary = target.with_name(f".{target.name}.tmp")
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        os.replace(temporary, target)
+    except OSError as exc:
+        raise ValueError(f"无法写入 .env：{target}（{exc}）") from exc
+    return target
+
+
+def use_system_proxy(environ: Mapping[str, str] | None = None) -> bool:
+    """是否允许模型请求使用系统代理；默认关闭。"""
+    environment = os.environ if environ is None else environ
+    value = environment.get("RSAGENT_USE_SYSTEM_PROXY", "").strip().lower()
+    return value in {"1", "true", "yes", "on"}
+
+
+def normalize_proxy_url(url: str) -> str:
+    """把 httpx 默认不支持的 socks 代理改成同主机同端口的 http 代理。
+
+    ``socks://127.0.0.1:7890/`` 会变成 ``http://127.0.0.1:7890/``；
+    其它 scheme 和无法解析的值原样返回，避免破坏合法配置。
+    """
+    text = url.strip()
+    if not text:
+        return text
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return text
+    scheme = parts.scheme.lower()
+    if not scheme.startswith("socks"):
+        return text
+    return urlunsplit(
+        (
+            "http",
+            parts.netloc,
+            parts.path,
+            parts.query,
+            parts.fragment,
+        )
+    )

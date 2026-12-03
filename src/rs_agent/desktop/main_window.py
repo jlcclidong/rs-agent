@@ -1,14 +1,15 @@
 """rs-agent 桌面影像工作站主窗口（第四阶段）。
 
 窗口负责影像、任务、图层、元数据与快视图浏览；「处理」菜单按统一算法
-登记表启动指数、正射、配准、大气校正和报告。右侧「对话 / 履历」在配置了
-``MODEL`` 时可用，并把任务内已挂文件注入后台智能体线程。没有模型时窗口仍可
-正常启动，处理流程与报告仍可用，只禁用对话输入。模型请求只在
+登记表启动指数、正射、配准、大气校正和报告。右侧「对话 / 历史」在配置了
+``MODEL`` 时可用，并把任务内文件和本轮 ``@`` 选入的文件注入后台智能体线程。
+没有模型时窗口仍可正常启动，处理流程与报告仍可用，只禁用对话输入。模型请求只在
 :mod:`rs_agent.desktop.agent_worker` 的线程里发起，主线程只负责发任务和接收信号。
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -57,7 +58,7 @@ from rs_agent.desktop.canvas import (
     LayerCard,
     PreviewCanvas,
 )
-from rs_agent.desktop.conversation_context import build_agent_context, capability_text
+from rs_agent.desktop.conversation_context import build_agent_context
 from rs_agent.desktop.conversations import (
     Conversation,
     ConversationSummary,
@@ -88,6 +89,7 @@ from rs_agent.desktop.preview import (
 from rs_agent.desktop.raster_metadata import RasterMetadata, read_raster_metadata
 from rs_agent.desktop.report_dialog import ReportViewerDialog
 from rs_agent.desktop.reporting import ReportResult, generate_task_report
+from rs_agent.desktop.settings_dialog import ModelSettingsDialog
 from rs_agent.desktop.tasks import (
     DEFAULT_LAYER_ROLE,
     Layer,
@@ -95,7 +97,9 @@ from rs_agent.desktop.tasks import (
     create_task,
     list_layers,
     open_task,
+    register_discovered_layers,
     register_layer,
+    unregister_layer,
     update_layer_role,
 )
 from rs_agent.desktop.theme import SAGE, TEXT_MUTED
@@ -275,10 +279,13 @@ class MainWindow(QMainWindow):
         self._conversation_id: str | None = None
         self._worker: AgentWorker | None = None
         self._pending_workers: list[AgentWorker] = []
+        self._settings_dialog: ModelSettingsDialog | None = None
         self._closing = False
 
         self.setWindowTitle("rs-agent — 未命名项目")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
+        # 无边框窗口仍需明确启用输入法事件，保证 fcitx/ibus 预编辑与候选框可用。
+        self.setAttribute(Qt.WA_InputMethodEnabled, True)
         self.resize(1440, 900)
         self.setMinimumSize(1024, 680)
         self._build_ui()
@@ -304,20 +311,23 @@ class MainWindow(QMainWindow):
         root.addWidget(self.menu_bar)
 
         self.splitter = QSplitter(Qt.Horizontal, central)
+        self.splitter.setObjectName("MainSplitter")
         self.splitter.setChildrenCollapsible(False)
-        self.splitter.setHandleWidth(1)
+        self.splitter.setHandleWidth(6)
         root.addWidget(self.splitter, 1)
 
         self.left_panel = self._build_left_panel()
         self.center_panel = self._build_center_panel()
+        self.center_panel.setMinimumWidth(360)
         self.right_panel = self._build_right_panel()
         self.splitter.addWidget(self.left_panel)
         self.splitter.addWidget(self.center_panel)
         self.splitter.addWidget(self.right_panel)
         self.splitter.setStretchFactor(0, 0)
         self.splitter.setStretchFactor(1, 1)
-        self.splitter.setStretchFactor(2, 0)
-        self.splitter.setSizes([292, 840, 320])
+        self.splitter.setStretchFactor(2, 1)
+        # 1440 宽窗口下给对话区约 468px，并允许继续拖动加宽。
+        self.splitter.setSizes([280, 692, 468])
 
     def _build_left_panel(self) -> QWidget:
         panel = QFrame(self)
@@ -353,6 +363,9 @@ class MainWindow(QMainWindow):
         show_all = QAction("显示全部图层", more_menu)
         show_all.triggered.connect(self._show_all_layers)
         more_menu.addAction(show_all)
+        remove_current = QAction("从列表移除当前图层（不删除文件）", more_menu)
+        remove_current.triggered.connect(self._remove_current_layer)
+        more_menu.addAction(remove_current)
         reload_action = QAction("重新读取当前图层", more_menu)
         reload_action.triggered.connect(self._reload_current)
         more_menu.addAction(reload_action)
@@ -371,10 +384,12 @@ class MainWindow(QMainWindow):
         self.layer_scroll = QScrollArea(panel)
         self.layer_scroll.setWidgetResizable(True)
         self.layer_container = QWidget(self.layer_scroll)
+        self.layer_container.setObjectName("LayerContainer")
         self.layer_layout = QVBoxLayout(self.layer_container)
         self.layer_layout.setContentsMargins(10, 10, 10, 10)
         self.layer_layout.setSpacing(6)
         self.layer_empty = QWidget(self.layer_container)
+        self.layer_empty.setObjectName("LayerEmpty")
         empty_layout = QVBoxLayout(self.layer_empty)
         empty_layout.setContentsMargins(4, 14, 4, 4)
         empty_layout.setSpacing(4)
@@ -487,6 +502,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(toolbar)
 
         self.preview_stack = QStackedWidget(center)
+        self.preview_stack.setObjectName("PreviewStack")
         self.empty_state = EmptyState(self.preview_stack)
         self.empty_state.openRequested.connect(self._open_image_dialog)
         self.canvas = PreviewCanvas(self.preview_stack)
@@ -531,8 +547,8 @@ class MainWindow(QMainWindow):
     def _build_right_panel(self) -> QWidget:
         panel = QFrame(self)
         panel.setObjectName("RightPanel")
-        panel.setMinimumWidth(280)
-        panel.setMaximumWidth(390)
+        panel.setMinimumWidth(340)
+        panel.setMaximumWidth(760)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -586,7 +602,12 @@ class MainWindow(QMainWindow):
         self._add_action(edit_menu, "撤销", None)
         self._add_action(edit_menu, "重做", None)
         edit_menu.addSeparator()
-        self._add_action(edit_menu, "首选项…", None)
+        self.model_settings_action = self._add_action(
+            edit_menu, "模型配置…", self.open_model_settings
+        )
+        self.model_settings_action.setToolTip(
+            "填写模型标识、接口地址与密钥；保存到项目本地 .env，密钥不会在界面明文显示。"
+        )
 
         view_menu = self.menu_bar.addMenu("视图")
         self._add_action(view_menu, "适应窗口", self.canvas.fit_to_window)
@@ -690,6 +711,27 @@ class MainWindow(QMainWindow):
                 action.setChecked(self._task is not None and task.root == self._task.root)
                 action.triggered.connect(lambda _=False, item=task: self._switch_task(item))
 
+    def open_model_settings(self) -> bool:
+        """打开模型配置对话框；保存成功后立即刷新本会话模型状态。"""
+        if self._settings_dialog is not None:
+            try:
+                self._settings_dialog.close()
+            except RuntimeError:
+                pass
+        dialog = ModelSettingsDialog(parent=self)
+        self._settings_dialog = dialog
+        accepted = bool(dialog.exec())
+        self._settings_dialog = None
+        if accepted:
+            self.refresh_model_status()
+        return accepted
+
+    def refresh_model_status(self) -> None:
+        """从当前进程环境重新判断模型可用性，不读取 .env 文件。"""
+        self._model_available = is_model_available()
+        self._model_name = current_model_name() if self._model_available else None
+        self._refresh_conversation_panel()
+
     def _toggle_left_panel(self, checked: bool) -> None:
         self.left_panel.setVisible(checked)
 
@@ -742,20 +784,28 @@ class MainWindow(QMainWindow):
     def create_task_in(
         self, workspace_root: str | Path, name: str, *, task_id: str | None = None
     ) -> Task:
-        """在指定工作区创建任务并设为当前任务。"""
+        """在指定工作区创建任务并设为当前任务。
+
+        创建后会像打开旧任务一样扫描 ``input/`` 与 ``results/``，
+        因此工作区中预先放入的栅格也会自动出现在图层列表。
+        """
         task = create_task(workspace_root, name, task_id=task_id)
         self._known_tasks[str(task.root)] = task
-        self._set_task(task, load_existing=False)
+        self._set_task(task)
         return task
 
     def open_task_from(self, task_dir: str | Path) -> Task:
-        """打开磁盘上的任务并恢复已登记图层。"""
+        """打开磁盘上的任务，恢复注册表并扫描未登记的 GeoTIFF。"""
         task = open_task(task_dir)
         self._known_tasks[str(task.root)] = task
-        self._set_task(task, load_existing=True)
+        self._set_task(task)
         return task
 
-    def _set_task(self, task: Task, *, load_existing: bool) -> None:
+    def _set_task(self, task: Task, *, load_existing: bool | None = None) -> None:
+        """切换当前任务：先恢复 layers.json，再自动登记文件夹中的栅格。
+
+        ``load_existing`` 仅为兼容旧调用保留；新建和打开现在走同一条扫描路径。
+        """
         self._detach_worker()
         self._task = task
         self._conversation_id = None
@@ -767,14 +817,20 @@ class MainWindow(QMainWindow):
         self._clear_entries()
         if hasattr(self, "run_summary"):
             self.run_summary.set_summary([], expand=False)
-        if load_existing:
-            for layer in list_layers(task):
-                self._layer_roles[layer.layer_id] = layer.role
-                entry = self._make_entry(layer)
-                self._entries[layer.layer_id] = entry
-                self._add_layer_card(entry)
-            if self._entries:
-                self.select_layer(next(iter(self._entries)))
+        layers = list_layers(task)
+        try:
+            # 新建与打开任务都扫描 input/、results/；按绝对路径去重。
+            layers.extend(register_discovered_layers(task))
+        except (OSError, ValueError) as exc:
+            if hasattr(self, "conversation_panel"):
+                self.conversation_panel.set_status(f"自动扫描任务栅格失败：{exc}")
+        for layer in layers:
+            self._layer_roles[layer.layer_id] = layer.role
+            entry = self._make_entry(layer)
+            self._entries[layer.layer_id] = entry
+            self._add_layer_card(entry)
+        if self._entries:
+            self.select_layer(next(iter(self._entries)))
         self._refresh_layers()
         self._refresh_task_menu()
         if not self._entries:
@@ -840,7 +896,7 @@ class MainWindow(QMainWindow):
         self._show_info("任务文件夹", str(self._task.root))
 
     # ------------------------------------------------------------------
-    # 对话与履历
+    # 对话与历史
     # ------------------------------------------------------------------
     @property
     def current_conversation_id(self) -> str | None:
@@ -858,8 +914,8 @@ class MainWindow(QMainWindow):
             entry.layer.path: entry.metadata for entry in self._entries.values()
         }
 
-    def build_current_context(self) -> str:
-        """生成当前任务已挂文件与已注册工具的上下文文本。"""
+    def build_current_context(self, selected_paths: Sequence[str] | None = None) -> str:
+        """生成当前任务文件、本轮 ``@`` 选入文件与已注册工具的上下文文本。"""
         if self._task is None:
             return ""
         try:
@@ -870,6 +926,7 @@ class MainWindow(QMainWindow):
             self._task,
             layers,
             metadata_by_path=self._metadata_by_path(),
+            selected_paths=selected_paths,
         )
 
     def _model_unavailable_reason(self) -> str:
@@ -879,7 +936,7 @@ class MainWindow(QMainWindow):
         )
 
     def _refresh_conversation_context(self) -> None:
-        """更新已挂文件芯片、角色下拉框和能力说明，不重建消息记录。"""
+        """更新任务文件芯片与角色下拉框，不重建消息记录或占位能力说明。"""
         if self._task is None:
             layers: list[Layer] = []
         else:
@@ -892,7 +949,6 @@ class MainWindow(QMainWindow):
             role = self._layer_roles.get(layer.layer_id, layer.role)
             chips.append((layer.display_name, layer.path, role))
         self.conversation_panel.set_attached_layers(chips)
-        self.conversation_panel.set_capabilities(capability_text(layers))
 
     def _persist_layer_role(
         self, layer_id: str, role: str, *, clear_conflicts: bool = True
@@ -963,7 +1019,7 @@ class MainWindow(QMainWindow):
         return updated
 
     def _refresh_conversation_index(self) -> None:
-        """从任务文件夹重新读取会话索引并刷新短标签与履历列表。"""
+        """从任务文件夹重新读取会话索引并刷新短标签与历史列表。"""
         if self._task is None:
             self._conversations = []
             self._conversation_id = None
@@ -991,7 +1047,6 @@ class MainWindow(QMainWindow):
             panel.set_conversations([], None)
             panel.set_messages([])
             panel.set_attached_layers([])
-            panel.set_capabilities("新建或打开任务后，可在这里让助手调用已注册工具。")
             panel.set_history([], None)
             panel.set_history_messages([], title="")
             return
@@ -999,7 +1054,7 @@ class MainWindow(QMainWindow):
         try:
             self._refresh_conversation_index()
         except (OSError, ValueError) as exc:
-            self.conversation_panel.set_capabilities(f"无法读取会话索引：{exc}")
+            self.conversation_panel.set_status(f"无法读取会话索引：{exc}")
         self._refresh_conversation_context()
 
         if self._conversation_id:
@@ -1073,13 +1128,13 @@ class MainWindow(QMainWindow):
         )
 
     def _show_history_conversation(self, conversation_id: str) -> None:
-        """在履历页回看指定会话，不切换当前正在使用的对话。"""
+        """在历史页回看指定会话，不切换当前正在使用的对话。"""
         if self._task is None:
             return
         try:
             conversation = load_conversation(self._task, conversation_id)
         except (OSError, ValueError) as exc:
-            self._show_error("无法读取履历", str(exc))
+            self._show_error("无法读取历史", str(exc))
             return
         self.conversation_panel.set_history_messages(
             conversation.messages, title=conversation.title
@@ -1094,6 +1149,7 @@ class MainWindow(QMainWindow):
         message = text.strip()
         if not message:
             return
+        selected_paths = self.conversation_panel.mentioned_paths()
         if self._task is None:
             self._show_info(
                 "尚未创建任务",
@@ -1119,7 +1175,7 @@ class MainWindow(QMainWindow):
         )
 
         history = conversation_history_to_messages(conversation.messages[:-1])
-        context = self.build_current_context()
+        context = self.build_current_context(selected_paths)
         prompt = f"{context}\n\n用户请求：\n{message}" if context else message
         worker = AgentWorker(prompt, history, model_name=self._model_name)
         worker.completed.connect(self._on_agent_completed)
@@ -1137,7 +1193,7 @@ class MainWindow(QMainWindow):
                 self._task, self._conversation_id, "assistant", content
             )
         except (OSError, ValueError) as exc:
-            self.conversation_panel.set_capabilities(f"无法写入对话历史：{exc}")
+            self.conversation_panel.set_status(f"无法写入对话历史：{exc}")
             return None
 
     def _on_agent_completed(self, text: str) -> None:
@@ -1381,6 +1437,7 @@ class MainWindow(QMainWindow):
         )
         card.selectRequested.connect(self.select_layer)
         card.visibilityToggled.connect(self._toggle_layer_visibility)
+        card.removeRequested.connect(self._remove_layer)
         card.set_selected(entry.layer.layer_id == self._current_layer_id)
         self._cards[entry.layer.layer_id] = card
         insert_at = max(0, self.layer_layout.count() - 2)
@@ -1429,6 +1486,51 @@ class MainWindow(QMainWindow):
         if layer_id == self._current_layer_id:
             self._apply_entry_preview(entry)
         self._refresh_layers()
+
+    def _remove_current_layer(self, *args: object) -> None:
+        """菜单动作：移除当前图层，仅改列表与注册表。"""
+        if self._current_layer_id:
+            self._remove_layer(self._current_layer_id)
+
+    def remove_layer(self, layer_id: str) -> None:
+        """公开的移除入口：默认只移出列表，不删除磁盘文件。"""
+        self._remove_layer(layer_id)
+
+    def _remove_layer(self, layer_id: str) -> None:
+        """从图层列表和 ``layers.json`` 移除一项，不删除磁盘文件。
+
+        如果移除的是当前图层，则自动选中剩余图层中的第一幅；全部移除时回到空状态。
+        已挂文件与对话上下文一并刷新。
+        """
+        entry = self._entries.get(layer_id)
+        if entry is None or self._task is None:
+            return
+        try:
+            unregister_layer(self._task, layer_id)
+        except (OSError, ValueError) as exc:
+            self._show_error("无法从列表移除图层", str(exc))
+            return
+
+        was_current = layer_id == self._current_layer_id
+        self._entries.pop(layer_id, None)
+        self._layer_roles.pop(layer_id, None)
+        card = self._cards.pop(layer_id, None)
+        if card is not None:
+            self.layer_layout.removeWidget(card)
+            card.deleteLater()
+        if self.compare_button.isChecked() and was_current:
+            self.compare_button.setChecked(False)
+
+        if was_current:
+            self._current_layer_id = None
+            next_layer_id = next(iter(self._entries), None)
+            if next_layer_id is not None:
+                self.select_layer(next_layer_id, force=True)
+            else:
+                self._show_empty_state()
+        self._refresh_layers()
+        self._refresh_conversation_context()
+        self._update_title()
 
     def _show_all_layers(self) -> None:
         for entry in self._entries.values():
@@ -2189,8 +2291,9 @@ class MainWindow(QMainWindow):
             "6. 工具栏「对比」可在结果与来源之间切换分屏或滑动模式；右侧「这次用了什么」列出角色、"
             "网格、定标与输出路径。\n"
             "7. 「处理 → 生成报告…」把报告写入任务 reports/，可在内嵌预览或本机默认应用中打开。\n"
-            f"8. {self._model_unavailable_reason() if not self._model_available else '已配置 MODEL，可在右侧对话中让助手调用已注册工具；回复在后台线程生成。'}\n"
-            "9. 每段对话保存在任务文件夹的 conversations/ 中，可在「履历」回看。",
+            f"8. {self._model_unavailable_reason() if not self._model_available else '已配置 MODEL，可在右侧对话中让助手调用已注册工具；输入 @ 可把任务文件选入本轮上下文。'}\n"
+            "9. 每段对话保存在任务文件夹的 conversations/ 中，可在「历史」回看；"
+            "「编辑 → 模型配置…」可写入项目本地 .env，密钥不会明文显示。",
         )
 
     def _show_about(self) -> None:

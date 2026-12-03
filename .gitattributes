@@ -1,3 +1,4 @@
 # 6SV 可执行文件和 libgfortran 是二进制，禁止按文本转换换行。
 src/rs_algorithms/vendor/sixs/linux-x86_64/sixs binary
 src/rs_algorithms/vendor/sixs/linux-x86_64/lib/libgfortran.so.5.0.0 binary
+src/rs_algorithms/hrcfr/weights/Cropland67.pth filter=lfs diff=lfs merge=lfs -text

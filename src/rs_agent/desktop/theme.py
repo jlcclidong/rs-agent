@@ -60,6 +60,10 @@ QWidget {{
 QMainWindow, QDialog {{
     background: {BACKGROUND};
 }}
+/* 标签默认透明，避免子控件在铬色/面板上留下深色矩形色块。 */
+QLabel {{
+    background: transparent;
+}}
 QToolTip {{
     background: {PANEL_RAISED};
     color: {TEXT};
@@ -71,6 +75,10 @@ QToolTip {{
 #TitleBar {{
     background: {CHROME};
     border-bottom: 1px solid {BORDER};
+}}
+/* 标题栏子控件继承铬色或透明，不能露出更深的 BACKGROUND 色块。 */
+#TitleBar QWidget, #TitleBar QLabel, #TitleBar QPushButton {{
+    background: transparent;
 }}
 #TitleText {{
     color: {TEXT};
@@ -117,6 +125,12 @@ QToolTip {{
     border-color: {SAGE_DARK};
     color: {TEXT};
 }}
+#TitleBar #TaskChip {{
+    background: {PANEL_RAISED};
+    border: 1px solid {BORDER};
+    border-radius: 11px;
+    color: {TEXT_MUTED};
+}}
 QMenuBar {{
     background: {CHROME};
     border-bottom: 1px solid {BORDER};
@@ -151,6 +165,17 @@ QMenu::item:disabled {{
 /* 面板 */
 #SidePanel, #RightPanel {{
     background: {PANEL};
+}}
+/* 面板直接子容器沿用面板色，避免嵌套 QWidget 默认背景形成色块。 */
+#SidePanel > QWidget, #RightPanel > QWidget {{
+    background: transparent;
+}}
+#SidePanel QLabel, #RightPanel QLabel,
+#PreviewToolbar QLabel, #StatusBar QLabel {{
+    background: transparent;
+}}
+#LayerContainer, #LayerEmpty, #AttachedContainer, #PanelPage {{
+    background: transparent;
 }}
 #SectionTitle {{
     color: {TEXT};
@@ -366,11 +391,14 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
 #EyeButton:hover {{
     color: {TEXT};
 }}
-#EyeButton[visible="true"] {{
+#EyeButton[layerVisible="true"] {{
     color: {SAGE_BRIGHT};
 }}
 
-/* 工具条与状态栏 */
+/* 工具条、状态栏与中间画布 */
+#PreviewStack, #EmptyState {{
+    background: {CANVAS};
+}}
 #PreviewToolbar {{
     background: {PANEL};
     border-bottom: 1px solid {BORDER};
@@ -378,6 +406,21 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
 #StatusBar {{
     background: {CHROME};
     border-top: 1px solid {BORDER};
+}}
+QSplitter#MainSplitter::handle {{
+    background: {BORDER};
+}}
+QSplitter#MainSplitter::handle:hover {{
+    background: {SAGE_DARK};
+}}
+QSplitter#MainSplitter::handle:pressed {{
+    background: {SAGE};
+}}
+QSplitter#CompareSplitter::handle {{
+    background: {SAGE_DARK};
+}}
+QSplitter#CompareSplitter::handle:hover, QSplitter#CompareSplitter::handle:pressed {{
+    background: {SAGE};
 }}
 #StatusText {{
     color: {TEXT_FAINT};
@@ -528,5 +571,27 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
     color: {TEXT_FAINT};
     font-size: 11px;
     padding: 5px 9px;
+}}
+#MentionList {{
+    background: {PANEL_RAISED};
+    border: 1px solid {SAGE_DARK};
+    border-radius: 5px;
+    color: {TEXT};
+    outline: none;
+}}
+#MentionList::item {{
+    padding: 5px 8px;
+}}
+#MentionList::item:selected {{
+    background: {SAGE_WASH};
+    color: {SAGE_BRIGHT};
+}}
+#SettingsHint {{
+    color: {TEXT_FAINT};
+    font-size: 11px;
+}}
+QCheckBox {{
+    color: {TEXT_MUTED};
+    spacing: 7px;
 }}
 """

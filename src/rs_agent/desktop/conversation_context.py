@@ -74,8 +74,13 @@ def build_agent_context(
     *,
     metadata_by_path: Mapping[str, RasterMetadata | None] | None = None,
     tool_names: Sequence[str] | None = None,
+    selected_paths: Sequence[str] | None = None,
 ) -> str:
-    """生成注入给智能体的任务、图层与工具目录文本。"""
+    """生成注入给智能体的任务、图层与工具目录文本。
+
+    ``selected_paths`` 是用户本轮通过 ``@`` 明确选入的文件；它们会在上下文里
+    单独列出，未选中的任务文件仍只作为可用文件目录出现。
+    """
     names = _tool_names(tool_names)
     lines = [
         "以下是 rs-agent 桌面工作站提供的当前上下文，请以它为可用文件清单。",
@@ -92,6 +97,25 @@ def build_agent_context(
             lines.append(f"- {layer.display_name}（角色：{layer.role}）")
             lines.append(f"  路径：{layer.path}")
             lines.append(f"  元数据：{_metadata_text(metadata)}")
+
+    if selected_paths:
+        chosen = {str(Path(path).expanduser()) for path in selected_paths if str(path).strip()}
+        selected_layers = [
+            layer
+            for layer in layers
+            if str(Path(layer.path).expanduser()) in chosen
+        ]
+        lines.extend(["", "本轮 @ 选入的文件（请优先处理）："])
+        if selected_layers:
+            for layer in selected_layers:
+                metadata = _metadata_for(layer, metadata_by_path)
+                lines.append(f"- @{layer.display_name}（角色：{layer.role}）")
+                lines.append(f"  路径：{layer.path}")
+                lines.append(f"  元数据：{_metadata_text(metadata)}")
+        else:
+            for path in sorted(chosen):
+                lines.append(f"- @{Path(path).name}")
+                lines.append(f"  路径：{path}")
     lines.extend(
         [
             "",

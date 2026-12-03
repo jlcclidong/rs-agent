@@ -1,11 +1,13 @@
-"""左侧元数据面板与右侧「对话 / 履历」操作层。"""
+"""左侧元数据面板与右侧「对话 / 历史」操作层。"""
 
 from __future__ import annotations
 
 import html
+import re
 from collections.abc import Sequence
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -200,10 +202,11 @@ def _messages_html(messages: Sequence[ConversationMessage], empty_hint: str) -> 
 
 
 class ConversationPanel(QTabWidget):
-    """右侧对话与履历操作层。
+    """右侧对话与历史操作层。
 
     面板本身不导入智能体、不创建线程；主窗口通过信号把输入交给后台 worker。
-    没有模型时输入与发送按钮禁用，但面板仍显示任务内的已挂文件和可用工具目录。
+    没有模型时输入与发送按钮禁用，但面板仍显示任务内的文件和角色绑定。
+    输入 ``@`` 会弹出任务文件列表，选中的文件随本轮消息进入上下文。
     """
 
     sendRequested = Signal(str)
@@ -221,12 +224,14 @@ class ConversationPanel(QTabWidget):
         self._conversation_ids: list[str] = []
         self.attached_labels: list[QLabel] = []
         self._role_combos: dict[str, QComboBox] = {}
+        self._available_files: list[tuple[str, str, str]] = []
+        self._mentioned_paths: list[str] = []
 
         self.setObjectName("PanelTab")
-        self.setTabToolTip(0, "在当前任务中向助手描述操作")
-        self.setTabToolTip(1, "回看任务内保存的多段对话")
+        self.setTabToolTip(0, "在当前任务中向助手描述操作；输入 @ 选入任务文件")
+        self.setTabToolTip(1, "回看任务内保存的多段对话历史")
         self.addTab(self._build_conversation_tab(), "对话")
-        self.addTab(self._build_history_tab(), "履历")
+        self.addTab(self._build_history_tab(), "历史")
         self._refresh_interaction()
 
     # ------------------------------------------------------------------
@@ -234,6 +239,7 @@ class ConversationPanel(QTabWidget):
     # ------------------------------------------------------------------
     def _build_conversation_tab(self) -> QWidget:
         page = QWidget(self)
+        page.setObjectName("PanelPage")
         layout = QVBoxLayout(page)
         layout.setContentsMargins(12, 10, 12, 12)
         layout.setSpacing(8)
@@ -272,13 +278,6 @@ class ConversationPanel(QTabWidget):
         self.transcript.setMinimumHeight(150)
         layout.addWidget(self.transcript, 1)
 
-        self.capability_label = QLabel(page)
-        self.capability_label.setObjectName("PlaceholderNote")
-        self.capability_label.setWordWrap(True)
-        self.capability_label.setMaximumHeight(112)
-        self.capability_label.setToolTip("NDVI 主路径与当前任务可用的已注册工具；不会发起模型请求")
-        layout.addWidget(self.capability_label)
-
         self.attached_scroll = QScrollArea(page)
         self.attached_scroll.setObjectName("AttachedScroll")
         self.attached_scroll.setWidgetResizable(True)
@@ -286,6 +285,7 @@ class ConversationPanel(QTabWidget):
         self.attached_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.attached_scroll.setMaximumHeight(34)
         self.attached_container = QWidget(self.attached_scroll)
+        self.attached_container.setObjectName("AttachedContainer")
         self.attached_layout = QHBoxLayout(self.attached_container)
         self.attached_layout.setContentsMargins(0, 0, 0, 0)
         self.attached_layout.setSpacing(5)
@@ -294,11 +294,22 @@ class ConversationPanel(QTabWidget):
         self.set_attached_layers([])
         layout.addWidget(self.attached_scroll)
 
+        self.mention_list = QListWidget(page)
+        self.mention_list.setObjectName("MentionList")
+        self.mention_list.setMaximumHeight(148)
+        self.mention_list.setVisible(False)
+        self.mention_list.itemClicked.connect(self._on_mention_clicked)
+        self.mention_list.itemActivated.connect(self._on_mention_clicked)
+        layout.addWidget(self.mention_list)
+
         self.conversation_input = QTextEdit(page)
         self.conversation_input.setObjectName("conversation_input")
         self.conversation_input.setFixedHeight(74)
-        self.conversation_input.setPlaceholderText("描述要对已挂文件执行的操作…")
-        self.conversation_input.textChanged.connect(self._update_send_enabled)
+        self.conversation_input.setAttribute(Qt.WA_InputMethodEnabled, True)
+        self.conversation_input.setPlaceholderText(
+            "描述要对文件执行的操作；输入 @ 选入任务文件…"
+        )
+        self.conversation_input.textChanged.connect(self._on_input_changed)
         layout.addWidget(self.conversation_input)
 
         footer = QHBoxLayout()
@@ -328,6 +339,83 @@ class ConversationPanel(QTabWidget):
         if not text or not self.send_button.isEnabled():
             return
         self.sendRequested.emit(text)
+
+    def _on_input_changed(self) -> None:
+        """输入变化时更新发送态，并在 ``@`` 后弹出任务文件列表。"""
+        self._update_send_enabled()
+        self._refresh_mentions()
+
+    def _active_mention_span(self) -> tuple[int, int, str] | None:
+        """返回光标前 ``@查询`` 的起止位置与查询文本。"""
+        text = self.conversation_input.toPlainText()
+        cursor_position = self.conversation_input.textCursor().position()
+        # setPlainText 在部分 Qt 版本会把光标留在 0；按“末尾 @”处理更符合输入场景。
+        if cursor_position == 0 and text:
+            cursor_position = len(text)
+        prefix = text[:cursor_position]
+        match = re.search(r"(?:^|\s)@([^\s@]*)$", prefix)
+        if match is None:
+            return None
+        start = prefix.rfind("@", 0, cursor_position)
+        if start < 0:
+            return None
+        return start, cursor_position, match.group(1)
+
+    def _refresh_mentions(self) -> None:
+        """按当前 ``@`` 查询过滤任务文件并显示/隐藏候选列表。"""
+        if not self._model_available:
+            self.mention_list.setVisible(False)
+            return
+        span = self._active_mention_span()
+        if span is None or not self._available_files:
+            self.mention_list.setVisible(False)
+            return
+        query = span[2].strip().lower()
+        matches = [
+            item
+            for item in self._available_files
+            if not query or query in item[0].lower() or query in item[1].lower()
+        ]
+        self.mention_list.clear()
+        for display_name, path, role in matches:
+            item = QListWidgetItem(f"@ {display_name}    · {role}", self.mention_list)
+            item.setToolTip(path)
+            item.setData(Qt.UserRole, (display_name, path))
+        if self.mention_list.count():
+            self.mention_list.setCurrentRow(0)
+            self.mention_list.setVisible(True)
+        else:
+            self.mention_list.setVisible(False)
+
+    def _on_mention_clicked(self, item: QListWidgetItem) -> None:
+        payload = item.data(Qt.UserRole)
+        if isinstance(payload, tuple) and len(payload) == 2:
+            self._insert_mention(str(payload[0]), str(payload[1]))
+
+    def _insert_mention(self, display_name: str, path: str) -> None:
+        """把 ``@文件名`` 插入输入框，并记录本轮要注入上下文的路径。"""
+        cursor = self.conversation_input.textCursor()
+        span = self._active_mention_span()
+        if span is not None:
+            cursor.setPosition(span[0])
+            cursor.setPosition(span[1], QTextCursor.KeepAnchor)
+            cursor.insertText(f"@{display_name} ")
+        else:
+            cursor.insertText(f"@{display_name} ")
+        self.conversation_input.setTextCursor(cursor)
+        if path not in self._mentioned_paths:
+            self._mentioned_paths.append(path)
+        self.mention_list.setVisible(False)
+
+    def select_mention(self, index: int = 0) -> None:
+        """供测试或键盘选择调用：选入候选列表中的一项。"""
+        item = self.mention_list.item(index)
+        if item is not None:
+            self._on_mention_clicked(item)
+
+    def mentioned_paths(self) -> list[str]:
+        """返回通过 ``@`` 选入本轮的绝对文件路径。"""
+        return list(self._mentioned_paths)
 
     def _update_send_enabled(self) -> None:
         self.send_button.setEnabled(
@@ -359,8 +447,14 @@ class ConversationPanel(QTabWidget):
         return self.conversation_input.toPlainText()
 
     def clear_input(self) -> None:
-        """清空输入框，发送成功后由主窗口调用。"""
+        """清空输入框与本轮 @ 选入状态，发送成功后由主窗口调用。"""
         self.conversation_input.clear()
+        self._mentioned_paths = []
+        self._refresh_mentions()
+
+    def set_status(self, text: str) -> None:
+        """在输入框下方显示简短状态或中文错误，不占用能力说明区。"""
+        self.status_label.setText(text)
 
     # ------------------------------------------------------------------
     # 会话、消息与上下文
@@ -434,8 +528,11 @@ class ConversationPanel(QTabWidget):
                 widget.deleteLater()
         self.attached_labels = []
         self._role_combos = {}
+        self._available_files = [
+            (entry[0], entry[1], entry[2]) for entry in layers
+        ]
         if not layers:
-            hint = QLabel("未挂上文件 · 打开 GeoTIFF 后会随任务注入上下文", self.attached_container)
+            hint = QLabel("未挂上文件 · 输入 @ 可把任务文件选入对话", self.attached_container)
             hint.setObjectName("PlaceholderNote")
             self.attached_layout.addWidget(hint)
             self.attached_labels.append(hint)
@@ -488,20 +585,16 @@ class ConversationPanel(QTabWidget):
         """返回指定文件路径的角色下拉框，供测试和窗口同步状态。"""
         return self._role_combos.get(path)
 
-    def set_capabilities(self, text: str) -> None:
-        """显示「对已挂文件能做什么」的简短目录。"""
-        self.capability_label.setText(text)
-        self.capability_label.setToolTip(text)
-
     # ------------------------------------------------------------------
-    # 履历页
+    # 历史页
     # ------------------------------------------------------------------
     def _build_history_tab(self) -> QWidget:
         page = QWidget(self)
+        page.setObjectName("PanelPage")
         layout = QVBoxLayout(page)
         layout.setContentsMargins(12, 10, 12, 12)
         layout.setSpacing(8)
-        heading = QLabel("处理履历", page)
+        heading = QLabel("处理历史", page)
         heading.setObjectName("SectionTitle")
         layout.addWidget(heading)
         note = QLabel(
@@ -534,7 +627,7 @@ class ConversationPanel(QTabWidget):
         summaries: Sequence[ConversationSummary],
         current_id: str | None,
     ) -> None:
-        """在履历页列出任务内所有会话。"""
+        """在历史页列出任务内所有会话。"""
         self.history_list.blockSignals(True)
         self.history_list.clear()
         selected_row = -1
@@ -555,7 +648,7 @@ class ConversationPanel(QTabWidget):
         *,
         title: str = "",
     ) -> None:
-        """在履历页显示某一会话的消息。"""
+        """在历史页显示某一会话的消息。"""
         prefix = f"{title}\n\n" if title else ""
         body = _messages_html(
             messages,

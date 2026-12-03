@@ -10,7 +10,8 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import QThread  # noqa: E402
+from PySide6.QtCore import QPoint, Qt, QThread  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
 
 from rs_agent.desktop import main_window as main_window_module  # noqa: E402
 from rs_agent.desktop.algorithm_worker import AlgorithmWorker  # noqa: E402
@@ -44,12 +45,42 @@ def test_comparison_view_keeps_split_and_adds_swipe(tmp_path: Path, qapp: object
         assert view.left_canvas.preview is left
         assert view.right_canvas.preview is right
         assert view.left_label.text() == "结果 · NDWI"
+        assert view.splitter.handleWidth() >= 6
+        assert view.splitter.objectName() == "CompareSplitter"
 
+        view.resize(720, 480)
+        view.show()
+        qapp.processEvents()  # type: ignore[attr-defined]
         view.swipe_view.set_split_fraction(0.3)
         assert view.swipe_view.split_fraction == pytest.approx(0.3)
         view.set_mode(ComparisonView.MODE_SWIPE)
+        qapp.processEvents()  # type: ignore[attr-defined]
         assert view.mode == ComparisonView.MODE_SWIPE
         assert view.stack.currentWidget() is view.swipe_view
+        view.swipe_view.repaint()
+
+        split_x, handle = view.swipe_view.split_geometry()
+        assert handle.width() >= 20
+        assert handle.height() >= 60
+        assert handle.center().x() == pytest.approx(split_x, abs=1.0)
+
+        center_y = int(handle.center().y())
+        QTest.mousePress(
+            view.swipe_view, Qt.LeftButton, pos=QPoint(int(split_x), center_y)
+        )
+        assert view.swipe_view.is_dragging is True
+        QTest.mouseMove(view.swipe_view, QPoint(int(split_x + 90), center_y))
+        assert view.swipe_view.split_fraction > 0.3
+        QTest.mouseRelease(
+            view.swipe_view, Qt.LeftButton, pos=QPoint(int(split_x + 90), center_y)
+        )
+        assert view.swipe_view.is_dragging is False
+
+        QTest.mouseMove(
+            view.swipe_view,
+            QPoint(int(view.swipe_view.split_x()), center_y),
+        )
+        assert view.swipe_view.cursor().shape() == Qt.SizeHorCursor
 
         view.set_mode(ComparisonView.MODE_SPLIT)
         assert view.stack.currentWidget() is view.split_page
