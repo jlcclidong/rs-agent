@@ -1,8 +1,9 @@
 """rs-agent 桌面工作站启动入口。
 
-没有 ``MODEL`` 或网络时也能启动，只禁用右侧对话；影像、任务、预览和导出仍可用。
-``--smoke-test`` 只创建窗口、处理一次事件并返回，适合在 ``QT_QPA_PLATFORM=offscreen``
-下做无人值守冒烟。本机 ``.env`` 只在这里加载，``MainWindow`` 测试不会偷偷读取仓库配置。
+没有 ``MODEL`` 或网络时也能启动，只禁用右侧对话；任务、图层、快视图、导出
+与 NDVI 主路径仍可用。``--smoke-test`` 只创建窗口、处理一次事件并返回，适合在
+``QT_QPA_PLATFORM=offscreen`` 下做无人值守冒烟。本机 ``.env`` 只在这里加载，
+``MainWindow`` 测试不会偷偷读取仓库配置。
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ from pathlib import Path
 
 from rs_agent.desktop.env import load_local_env
 
-USAGE = """rs-agent 桌面影像工作站（第二阶段）
+USAGE = """rs-agent 桌面影像工作站（第三阶段）
 
 用法：
   rs-agent-desktop                 启动窗口
@@ -21,8 +22,10 @@ USAGE = """rs-agent 桌面影像工作站（第二阶段）
   rs-agent-desktop --help          显示本帮助
 
 说明：
+  「处理 → 计算指数 / NDVI…」支持两个单波段文件或一个多波段文件。
+  先指定红光/近红外角色，系统会预检网格；不一致时询问重采样方向，
+  整数影像先引导辐射定标，再写出到任务 results/。没有 MODEL 也能使用。
   配置 MODEL 后可在右侧「对话」中让助手调用已注册工具；回复在后台线程生成。
-  没有 MODEL 时对话输入禁用，任务、图层、元数据、快视图和导出仍可使用。
   本机 .env 只在这里读取，且不会覆盖已有环境变量。
 
 环境变量：

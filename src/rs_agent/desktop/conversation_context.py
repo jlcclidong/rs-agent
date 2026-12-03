@@ -92,7 +92,10 @@ def build_agent_context(
         [
             "",
             "可以对这些文件做什么：",
-            "可以按文件路径调用下列已注册工具，读取或写出 GeoTIFF：",
+            "桌面 NDVI 主路径：为已挂图层指定红光/近红外角色，或在一个多波段文件里选择红光与近红外波段；",
+            "先按文件头预检网格，不一致时由用户确认重采样方向或先检查文件；",
+            "整数影像先引导辐射定标，再计算 NDVI 并另存到任务 results/ 下的新图层。",
+            "也可以按文件路径调用下列已注册工具，读取或写出 GeoTIFF：",
             "  " + "、".join(names),
             "涉及 NDVI、NDWI、EVI、SAVI 时，整数影像必须先确认辐射定标；",
             "缺少输入文件、波段号、输出路径或定标参数时，先向用户询问，不要猜测。",
@@ -107,13 +110,19 @@ def capability_text(
     *,
     tool_names: Sequence[str] | None = None,
 ) -> str:
-    """生成右侧面板的简短能力说明。"""
+    """生成右侧面板的简短能力说明，突出桌面 NDVI 主路径。"""
     names = _tool_names(tool_names)
     if layers:
-        prefix = f"当前任务已挂上 {len(layers)} 个文件；"
+        prefix = f"当前任务已挂上 {len(layers)} 个文件。"
     else:
-        prefix = "当前任务还没有挂上文件；"
+        prefix = "当前任务还没有挂上文件。"
+    preview_names = "、".join(names[:6])
+    if len(names) > 6:
+        preview_names += " 等"
     return (
-        f"{prefix}可在右侧对话中让助手调用 {len(names)} 个已注册工具："
-        f"{'、'.join(names)}。缺少参数时助手会先询问。"
+        f"{prefix}NDVI 主路径：为已挂图层指定红光与近红外角色，"
+        "或在一个多波段文件里选择红光/近红外波段；先做网格预检，"
+        "不一致时由你确认重采样方向或先检查文件；整数影像先辐射定标，"
+        "再计算 NDVI 并另存为任务 results/ 下的新图层。"
+        f"对话中另有 {len(names)} 个已注册工具可调用（{preview_names}）。"
     )

@@ -7,6 +7,7 @@ from collections.abc import Sequence
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QTextBrowser,
     QTextEdit,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -27,6 +29,7 @@ from rs_agent.desktop.conversations import (
     ConversationMessage,
     ConversationSummary,
 )
+from rs_agent.desktop.ndvi_workflow import ROLE_LABELS
 from rs_agent.desktop.raster_metadata import RasterMetadata
 from rs_agent.desktop.theme import SAGE, SAGE_BRIGHT, TEXT, TEXT_FAINT, TEXT_MUTED
 
@@ -207,6 +210,7 @@ class ConversationPanel(QTabWidget):
     newConversationRequested = Signal()
     conversationSelected = Signal(str)
     historyConversationSelected = Signal(str)
+    layerRoleChanged = Signal(str, str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -216,6 +220,7 @@ class ConversationPanel(QTabWidget):
         self._messages: list[ConversationMessage] = []
         self._conversation_ids: list[str] = []
         self.attached_labels: list[QLabel] = []
+        self._role_combos: dict[str, QComboBox] = {}
 
         self.setObjectName("PanelTab")
         self.setTabToolTip(0, "在当前任务中向助手描述操作")
@@ -270,8 +275,8 @@ class ConversationPanel(QTabWidget):
         self.capability_label = QLabel(page)
         self.capability_label.setObjectName("PlaceholderNote")
         self.capability_label.setWordWrap(True)
-        self.capability_label.setMaximumHeight(58)
-        self.capability_label.setToolTip("列出当前任务可用的已注册工具；不会发起模型请求")
+        self.capability_label.setMaximumHeight(112)
+        self.capability_label.setToolTip("NDVI 主路径与当前任务可用的已注册工具；不会发起模型请求")
         layout.addWidget(self.capability_label)
 
         self.attached_scroll = QScrollArea(page)
@@ -413,27 +418,75 @@ class ConversationPanel(QTabWidget):
         )
         self._scroll_to_bottom(self.transcript)
 
-    def set_attached_layers(self, layers: Sequence[tuple[str, str, str]]) -> None:
-        """显示当前任务已挂上的文件芯片，路径放进提示和对话上下文。"""
+    def set_attached_layers(
+        self,
+        layers: Sequence[tuple[str, str, str] | tuple[str, str, str, int]],
+    ) -> None:
+        """显示当前任务已挂上的文件芯片，并允许指定红光/近红外角色。
+
+        每个芯片包含文件名和角色下拉框；路径只放在提示与对话上下文里。
+        传入的三元组 ``(显示名, 路径, 角色)`` 仍然兼容，可选第四项是波段号。
+        """
         while self.attached_layout.count():
             item = self.attached_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
         self.attached_labels = []
+        self._role_combos = {}
         if not layers:
             hint = QLabel("未挂上文件 · 打开 GeoTIFF 后会随任务注入上下文", self.attached_container)
             hint.setObjectName("PlaceholderNote")
             self.attached_layout.addWidget(hint)
             self.attached_labels.append(hint)
         else:
-            for name, path, role in layers:
-                chip = QLabel(f"◈ {name}", self.attached_container)
+            for entry in layers:
+                name, path, role = entry[0], entry[1], entry[2]
+                band = int(entry[3]) if len(entry) >= 4 and entry[3] else None
+                chip = QFrame(self.attached_container)
                 chip.setObjectName("FileChip")
-                chip.setToolTip(f"{path}\n角色：{role}")
+                chip_layout = QHBoxLayout(chip)
+                chip_layout.setContentsMargins(6, 1, 3, 1)
+                chip_layout.setSpacing(3)
+                band_text = f" · B{band}" if band and role in {"red", "nir"} else ""
+                label = QLabel(f"◈ {name}{band_text}", chip)
+                label.setObjectName("FileChipLabel")
+                role_text = ROLE_LABELS.get(role, role)
+                label.setToolTip(f"{path}\n角色：{role_text}")
+                chip_layout.addWidget(label)
+                combo = QComboBox(chip)
+                combo.setObjectName("RoleCombo")
+                combo.setToolTip("指定该文件在 NDVI 中的角色")
+                current_index = 0
+                for index, item_role in enumerate(ROLE_LABELS):
+                    combo.addItem(ROLE_LABELS[item_role], item_role)
+                    if item_role == role:
+                        current_index = index
+                if role not in ROLE_LABELS:
+                    combo.addItem(role, role)
+                    current_index = combo.count() - 1
+                combo.blockSignals(True)
+                combo.setCurrentIndex(current_index)
+                combo.blockSignals(False)
+                combo.currentIndexChanged.connect(
+                    lambda _index, chosen_path=path, chosen_combo=combo: (
+                        self._on_role_combo_changed(chosen_path, chosen_combo)
+                    )
+                )
+                chip_layout.addWidget(combo)
                 self.attached_layout.addWidget(chip)
-                self.attached_labels.append(chip)
+                self.attached_labels.append(label)
+                self._role_combos[path] = combo
         self.attached_layout.addStretch(1)
+
+    def _on_role_combo_changed(self, path: str, combo: QComboBox) -> None:
+        role = combo.currentData()
+        if isinstance(role, str) and role:
+            self.layerRoleChanged.emit(path, role)
+
+    def role_combo(self, path: str) -> QComboBox | None:
+        """返回指定文件路径的角色下拉框，供测试和窗口同步状态。"""
+        return self._role_combos.get(path)
 
     def set_capabilities(self, text: str) -> None:
         """显示「对已挂文件能做什么」的简短目录。"""
@@ -521,3 +574,70 @@ class ConversationPanel(QTabWidget):
     def _scroll_to_bottom(browser: QTextBrowser) -> None:
         bar = browser.verticalScrollBar()
         bar.setValue(bar.maximum())
+
+
+class RunSummaryPanel(QFrame):
+    """可展开的「这次用了什么」记录。
+
+    显示角色（文件与波段）、网格是否一致或如何对齐、定标参数与输出路径。
+    面板只展示调用方传入的文本，不自行读取影像或发起模型请求。
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("RunSummary")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 6, 12, 8)
+        layout.setSpacing(4)
+
+        self.toggle_button = QToolButton(self)
+        self.toggle_button.setObjectName("RunSummaryToggle")
+        self.toggle_button.setText("这次用了什么")
+        self.toggle_button.setCheckable(True)
+        self.toggle_button.setChecked(False)
+        self.toggle_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.toggle_button.setArrowType(Qt.RightArrow)
+        self.toggle_button.setToolTip("展开查看角色、网格、定标参数与输出路径")
+        self.toggle_button.toggled.connect(self._on_toggled)
+        layout.addWidget(self.toggle_button)
+
+        self.body = QTextBrowser(self)
+        self.body.setObjectName("RunSummaryBody")
+        self.body.setOpenExternalLinks(False)
+        self.body.setMinimumHeight(92)
+        self.body.setMaximumHeight(220)
+        self.body.setVisible(False)
+        layout.addWidget(self.body)
+
+        self.set_summary([])
+
+    def _on_toggled(self, checked: bool) -> None:
+        self.body.setVisible(checked)
+        self.toggle_button.setArrowType(Qt.DownArrow if checked else Qt.RightArrow)
+
+    def set_summary(self, lines: Sequence[str], *, expand: bool = True) -> None:
+        """填入一次 NDVI 运行的说明；空列表时显示占位提示。"""
+        if not lines:
+            self.body.setHtml(
+                f'<p style="color:{TEXT_FAINT}; margin:0;">'
+                "完成一次 NDVI 后，这里列出角色、网格、定标参数与输出路径。</p>"
+            )
+            self.toggle_button.setToolTip("尚未运行 NDVI")
+            return
+        blocks = []
+        for line in lines:
+            text = html.escape(str(line))
+            if "：" in text:
+                key, value = text.split("：", 1)
+                blocks.append(
+                    f'<p style="margin:0 0 5px 0; color:{TEXT_MUTED};">'
+                    f'<span style="color:{SAGE_BRIGHT};">{key}：</span>{value}</p>'
+                )
+            else:
+                blocks.append(
+                    f'<p style="margin:0 0 5px 0; color:{TEXT_MUTED};">{text}</p>'
+                )
+        self.body.setHtml("".join(blocks))
+        self.toggle_button.setToolTip("\n".join(str(line) for line in lines))
+        if expand:
+            self.toggle_button.setChecked(True)

@@ -419,7 +419,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
     background: {PANEL};
 }}
 
-/* 第二阶段对话操作层 */
+/* 第三阶段 NDVI 主路径与角色芯片 */
 #ConversationTabBar {{
     background: transparent;
 }}
@@ -469,8 +469,64 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
     padding: 2px 7px;
     font-size: 11px;
 }}
+#FileChipLabel {{
+    background: transparent;
+    color: {TEXT_MUTED};
+    font-size: 11px;
+}}
+#RoleCombo {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    color: {SAGE_BRIGHT};
+    padding: 0 16px 0 4px;
+    min-height: 16px;
+    max-height: 20px;
+    font-size: 10px;
+}}
+#RoleCombo:hover {{
+    border-color: {SAGE_DARK};
+}}
+#RoleCombo QAbstractItemView {{
+    background: {PANEL_RAISED};
+    border: 1px solid {BORDER};
+    color: {TEXT_MUTED};
+    selection-background-color: {SAGE_WASH};
+    selection-color: {TEXT};
+}}
 #AttachedScroll {{
     background: transparent;
     border: none;
+}}
+#RunSummary {{
+    background: {PANEL};
+    border-top: 1px solid {BORDER};
+}}
+#RunSummaryToggle {{
+    background: transparent;
+    border: none;
+    color: {TEXT_MUTED};
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 0;
+    text-align: left;
+}}
+#RunSummaryToggle:hover {{
+    color: {TEXT};
+}}
+#RunSummaryBody {{
+    background: {PANEL_RAISED};
+    border: 1px solid {BORDER};
+    border-radius: 5px;
+    padding: 5px;
+    color: {TEXT_MUTED};
+    font-size: 11px;
+}}
+#CompareCaption {{
+    background: {CHROME};
+    border-bottom: 1px solid {BORDER};
+    color: {TEXT_FAINT};
+    font-size: 11px;
+    padding: 5px 9px;
 }}
 """

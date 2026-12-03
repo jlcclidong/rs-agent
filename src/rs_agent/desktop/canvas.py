@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSizePolicy,
+    QSplitter,
     QVBoxLayout,
     QWidget,
 )
@@ -559,3 +560,76 @@ class PreviewCanvas(QWidget):
         painter.setBrush(Qt.NoBrush)
         painter.setPen(QPen(QColor(SAGE_BRIGHT), 1.2))
         painter.drawRect(QRectF(nx, ny, nw, nh))
+
+
+class ComparisonView(QWidget):
+    """结果与来源的分屏对比视图。
+
+    左右两侧各自复用 :class:`PreviewCanvas`，只接收已经生成好的快视图，
+    不会为对比重新读取整幅影像。左侧放结果，右侧放计算所用来源。
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+
+        splitter = QSplitter(Qt.Horizontal, self)
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(1)
+
+        left_panel = QWidget(splitter)
+        left_layout = QVBoxLayout(left_panel)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(0)
+        self.left_label = QLabel("结果", left_panel)
+        self.left_label.setObjectName("CompareCaption")
+        left_layout.addWidget(self.left_label)
+        self.left_canvas = PreviewCanvas(left_panel)
+        left_layout.addWidget(self.left_canvas, 1)
+
+        right_panel = QWidget(splitter)
+        right_layout = QVBoxLayout(right_panel)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(0)
+        self.right_label = QLabel("来源", right_panel)
+        self.right_label.setObjectName("CompareCaption")
+        right_layout.addWidget(self.right_label)
+        self.right_canvas = PreviewCanvas(right_panel)
+        right_layout.addWidget(self.right_canvas, 1)
+
+        splitter.addWidget(left_panel)
+        splitter.addWidget(right_panel)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 1)
+        layout.addWidget(splitter)
+
+    def set_pair(
+        self,
+        left: Preview,
+        right: Preview,
+        *,
+        left_caption: str,
+        right_caption: str,
+        left_projected: bool,
+        right_projected: bool,
+        left_geographic: bool = False,
+        right_geographic: bool = False,
+    ) -> None:
+        """载入左右快视图并复位适应窗口。"""
+        self.left_label.setText(left_caption)
+        self.right_label.setText(right_caption)
+        self.left_canvas.set_preview(
+            left, projected=left_projected, geographic=left_geographic
+        )
+        self.right_canvas.set_preview(
+            right, projected=right_projected, geographic=right_geographic
+        )
+
+    def clear(self) -> None:
+        """清空对比画面。"""
+        self.left_canvas.clear_preview()
+        self.right_canvas.clear_preview()
+        self.left_label.setText("结果")
+        self.right_label.setText("来源")

@@ -31,7 +31,7 @@ source .venv/bin/activate
 uv pip install -e ".[dev]"
 ```
 
-## 桌面影像工作站（第二阶段）
+## 桌面影像工作站（第三阶段）
 
 桌面壳是同一个 `rs-agent` 包里的可选组件，安装时不会让纯命令行环境强依赖 Qt：
 
@@ -60,7 +60,7 @@ QT_QPA_PLATFORM=offscreen python -m rs_agent.desktop --smoke-test
 
 `--smoke-test` 会创建窗口、处理一次事件后正常退出，返回码为 0。`--help` 只打印用法，不要求图形环境。
 
-第二阶段提供：
+第三阶段提供：
 
 - 新建/打开任务，任务文件夹固定包含 `input/`、`results/`、`reports/`、`conversations/`；
 - 打开本地 GeoTIFF 并登记为输入图层；原文件只读，不会被覆盖；
@@ -68,19 +68,27 @@ QT_QPA_PLATFORM=offscreen python -m rs_agent.desktop --smoke-test
 - 按文件实际波段切换灰度、真彩色、假彩色或自定义波段；
 - 线性分位拉伸（默认 2–98%）；
 - 导出当前快视图为新的 GeoTIFF，并登记为结果图层；
+- 在「处理 → 计算指数 / NDVI…」中完成 NDVI 主路径：
+  - 两个单波段 tif 或一个多波段文件都可以，红光/近红外既可以来自不同图层，也可以来自同一文件的不同波段；
+  - 文件芯片支持为每个已挂文件指定红光、近红外等角色；文件名、图层角色和波段描述会用于预填，但用户选择优先；
+  - 只读文件头做网格预检；网格不一致时显示差异，并询问把红光还是近红外重采样到对方网格，或先检查文件并中止；
+  - 用户确认后由后台线程写出新的对齐文件到任务 `results/`，侧车 JSON 记录来源路径、波段、方向和重采样方法，源文件不覆盖；
+  - 整数 DN 会先引导辐射定标：调用已有 `radiometric_calibration` 写出 float32 新文件，再计算 NDVI；高级选项可直接确认 `scale/offset`，参数会写入「这次用了什么」与任务 `reports/`；
+  - NDVI 结果写入任务 `results/`，文件名唯一，并登记为 `result` 角色图层；
+  - 工具栏「对比」可用结果与来源分屏对照；右侧「这次用了什么」可展开查看角色、网格、定标参数与输出路径；
 - 在右侧「对话」中让助手调用已注册工具，请求在后台 `QThread` 中执行，长回复不冻结界面；
 - 同一任务可有多段对话，消息以 JSON 写入任务文件夹的 `conversations/`，可在「履历」回看；
 - 发送时把当前任务已挂文件的路径、显示名、角色和基础元数据注入对话上下文，并列出可用工具目录。
 
 模型配置是可选的：
 
-- 没有 `MODEL` 时窗口仍能启动，打开影像、任务、预览、元数据和导出都可用；右侧对话输入和发送按钮禁用，并显示简体中文原因。
+- 没有 `MODEL` 时窗口仍能启动，NDVI 主路径、打开影像、任务、预览、元数据和导出都可用；右侧对话输入和发送按钮禁用，并显示简体中文原因。
 - 配置 `MODEL` 后，右侧对话可用，回复在后台线程生成。界面和日志只显示「已配置 / 未配置」，不会展示密钥值。
 - 桌面入口会在真正创建窗口前读取当前工作目录或项目根目录的 `.env`，只补充尚未设置的环境变量；`MainWindow` 自身不会读取仓库根目录的 `.env`，因此测试可用 `monkeypatch` 稳定控制 `MODEL`。
 
 对话历史位于 `<任务目录>/conversations/index.json` 与 `<任务目录>/conversations/<会话标识>.json`。索引记录会话标题、时间和消息数，会话文件保存用户与助手的纯文本消息；写入采用先写临时文件再替换的方式。对话只使用任务中已登记图层的绝对路径，不会复制或覆盖 `input/` 里的原图。
 
-本阶段不要求 `MODEL` 也能浏览影像；没有模型时不会发起网络请求。右侧不是聊天应用，只保留紧凑的工作台消息记录和文件芯片。红光/近红外角色绑定、网格不一致预检与重采样询问、辐射定标引导向导仍留到后续阶段。仓库目前没有附带样例栅格，因此空状态里的「样例」按钮保持禁用，请打开本地 GeoTIFF。
+NDVI 的定标、对齐和整幅计算都在独立 `QThread` 中运行，GUI 主线程只做文件头预检和界面状态更新。现有工具没有像元级进度回调，因此进度只显示开始、进行中、完成或失败，不假装支持精确百分比或强制中断。仓库目前没有附带样例栅格，因此空状态里的「样例」按钮保持禁用，请打开本地 GeoTIFF。
 
 桌面字体优先使用 Noto Sans CJK SC，并回退到 Noto Sans、Segoe UI、微软雅黑等本机字体；字体缺失时使用 Qt 默认字体。窗口支持 Linux 与 Windows，在无显示器测试中使用 Qt 的 `offscreen` 平台插件。
 
@@ -265,12 +273,16 @@ Landsat-8 会找 `MTL.txt` 和 `_B1.TIF` 到 `_B7.TIF`。太阳天顶角是 90 �
 pytest
 ```
 
-测试不调用真实大模型，也不需要接口密钥。它们会运行抽出的 `rs_algorithms` 原有用例，并检查 GeoTIFF 读写、指数、辐射定标和工具注册。桌面测试会在 `QT_QPA_PLATFORM=offscreen` 下构造窗口，因此需要先安装 `.[dev,desktop]`；对话 worker 使用 `pydantic_ai.models.test.TestModel`，不会发起网络请求。当前环境如果是 Linux x86_64，还会实际运行捆绑的 6S。
+测试不调用真实大模型，也不需要接口密钥。它们会运行抽出的 `rs_algorithms` 原有用例，并检查 GeoTIFF 读写、指数、辐射定标和工具注册。桌面测试会在 `QT_QPA_PLATFORM=offscreen` 下构造窗口，因此需要先安装 `.[dev,desktop]`；NDVI 主路径测试用 `tests/raster_factory.py` 在临时目录生成同网格/异网格、多波段、整数和浮点夹具，检查角色绑定、网格预检、对齐侧车、定标引导、结果路径与 worker；对话 worker 使用 `pydantic_ai.models.test.TestModel`，不会发起网络请求。当前环境如果是 Linux x86_64，还会实际运行捆绑的 6S。
 
 ## 代码在哪里
 
 - `src/rs_algorithms/`：抽出的数组算法，不读文件、不启动 GeoDa
 - `src/rs_agent/io/`：rasterio 读写适配
 - `src/rs_agent/tools/`：给人和智能体调用的普通函数
-- `src/rs_agent/desktop/`：桌面任务、图层、元数据、快视图与 PySide6 窗口
+- `src/rs_agent/desktop/`：桌面任务、图层、元数据、快视图、NDVI 主路径与 PySide6 窗口
+  - `grid_preflight.py`：只读文件头的网格比较
+  - `alignment.py`：用户确认后的重采样与侧车记录
+  - `ndvi_workflow.py`：角色推断、定标校验、结果写入与运行记录
+  - `compute_worker.py`：在 QThread 中执行定标、对齐和 NDVI
 - `src/rs_agent/agent.py`：把这些函数注册为 Pydantic AI 工具

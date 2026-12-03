@@ -1,9 +1,10 @@
-"""rs-agent 桌面影像工作站主窗口（第二阶段）。
+"""rs-agent 桌面影像工作站主窗口（第三阶段）。
 
-窗口负责影像、任务、图层、元数据与快视图浏览；右侧「对话 / 履历」在配置了
-``MODEL`` 时可用，并把任务内已挂文件注入后台智能体线程。没有模型时窗口仍可
-正常启动，只禁用对话输入。模型请求只在 :mod:`rs_agent.desktop.agent_worker`
-的线程里发起，主线程只负责发任务和接收信号。
+窗口负责影像、任务、图层、元数据与快视图浏览；「处理 → 计算 NDVI…」提供
+角色绑定、网格预检与后台 NDVI 计算。右侧「对话 / 履历」在配置了 ``MODEL``
+时可用，并把任务内已挂文件注入后台智能体线程。没有模型时窗口仍可正常启动，
+NDVI 主路径仍可用，只禁用对话输入。模型请求只在
+:mod:`rs_agent.desktop.agent_worker` 的线程里发起，主线程只负责发任务和接收信号。
 """
 
 from __future__ import annotations
@@ -42,7 +43,12 @@ from rs_agent.desktop.agent_worker import (
     is_model_available,
     conversation_history_to_messages,
 )
-from rs_agent.desktop.canvas import EmptyState, LayerCard, PreviewCanvas
+from rs_agent.desktop.canvas import (
+    ComparisonView,
+    EmptyState,
+    LayerCard,
+    PreviewCanvas,
+)
 from rs_agent.desktop.conversation_context import build_agent_context, capability_text
 from rs_agent.desktop.conversations import (
     Conversation,
@@ -52,7 +58,16 @@ from rs_agent.desktop.conversations import (
     list_conversations,
     load_conversation,
 )
-from rs_agent.desktop.panels import ConversationPanel, MetadataPanel
+from rs_agent.desktop.ndvi_dialog import NdviWizard
+from rs_agent.desktop.ndvi_workflow import (
+    ROLE_INPUT,
+    ROLE_LABELS,
+    ROLE_NIR,
+    ROLE_RED,
+    NdviRunResult,
+    infer_role_for_layer,
+)
+from rs_agent.desktop.panels import ConversationPanel, MetadataPanel, RunSummaryPanel
 from rs_agent.desktop.preview import (
     DEFAULT_MAX_SIZE,
     Preview,
@@ -71,6 +86,7 @@ from rs_agent.desktop.tasks import (
     list_layers,
     open_task,
     register_layer,
+    update_layer_role,
 )
 from rs_agent.desktop.theme import SAGE, TEXT_MUTED
 
@@ -231,6 +247,9 @@ class MainWindow(QMainWindow):
         self._current_layer_id: str | None = None
         self._current_preview: Preview | None = None
         self._known_tasks: dict[str, Task] = {}
+        self._layer_roles: dict[str, str] = {}
+        self._last_ndvi_result: NdviRunResult | None = None
+        self._compare_active = False
 
         # 只读取当前进程环境；真正的 .env 由 app.main 在创建窗口前加载。
         self._model_available = (
@@ -433,8 +452,10 @@ class MainWindow(QMainWindow):
         bar.addStretch(1)
         self.compare_button = QPushButton("对比", toolbar)
         self.compare_button.setObjectName("ToolButton")
+        self.compare_button.setCheckable(True)
         self.compare_button.setEnabled(False)
-        self.compare_button.setToolTip("分栏对比将在后续阶段提供。")
+        self.compare_button.setToolTip("结果与来源分屏对比；至少需要两个可用图层。")
+        self.compare_button.toggled.connect(self._toggle_compare)
         bar.addWidget(self.compare_button)
 
         self.export_button = QPushButton("导出", toolbar)
@@ -448,8 +469,10 @@ class MainWindow(QMainWindow):
         self.empty_state = EmptyState(self.preview_stack)
         self.empty_state.openRequested.connect(self._open_image_dialog)
         self.canvas = PreviewCanvas(self.preview_stack)
+        self.compare_view = ComparisonView(self.preview_stack)
         self.preview_stack.addWidget(self.empty_state)
         self.preview_stack.addWidget(self.canvas)
+        self.preview_stack.addWidget(self.compare_view)
         layout.addWidget(self.preview_stack, 1)
 
         status = QFrame(center)
@@ -500,7 +523,7 @@ class MainWindow(QMainWindow):
         title.setObjectName("SectionTitle")
         header_layout.addWidget(title)
         header_layout.addStretch(1)
-        phase = QLabel("第二阶段 · 对话操作", header)
+        phase = QLabel("第三阶段 · NDVI 主路径", header)
         phase.setObjectName("SectionCount")
         header_layout.addWidget(phase)
         layout.addWidget(header)
@@ -515,7 +538,14 @@ class MainWindow(QMainWindow):
         self.conversation_panel.historyConversationSelected.connect(
             self._show_history_conversation
         )
+        self.conversation_panel.layerRoleChanged.connect(self._on_layer_role_changed)
         layout.addWidget(self.conversation_panel, 1)
+
+        summary_divider = QFrame(panel)
+        summary_divider.setObjectName("PanelDivider")
+        layout.addWidget(summary_divider)
+        self.run_summary = RunSummaryPanel(panel)
+        layout.addWidget(self.run_summary, 0)
         return panel
 
     # ------------------------------------------------------------------
@@ -552,11 +582,15 @@ class MainWindow(QMainWindow):
         self.right_panel_action.setChecked(True)
 
         process_menu = self.menu_bar.addMenu("处理")
-        for text in ("计算指数 / NDVI", "大气校正", "正射", "配准", "生成报告"):
+        self.ndvi_action = self._add_action(
+            process_menu, "计算指数 / NDVI…", self._open_ndvi_dialog
+        )
+        self.ndvi_action.setToolTip(
+            "为已挂图层指定红光/近红外角色，预检网格并引导辐射定标，再写出 NDVI 结果。"
+        )
+        for text in ("大气校正", "正射", "配准", "生成报告"):
             action = self._add_action(process_menu, text, None)
-            action.setToolTip(
-                "请在右侧对话中让助手调用已注册工具；专用向导留到后续阶段。"
-            )
+            action.setToolTip("NDVI 主路径已可用；其它算法向导留到后续阶段。")
 
         window_menu = self.menu_bar.addMenu("窗口")
         self._add_action(window_menu, "最小化", self.showMinimized)
@@ -666,9 +700,14 @@ class MainWindow(QMainWindow):
         self._task = task
         self._conversation_id = None
         self._conversations = []
+        self._layer_roles = {}
+        self._last_ndvi_result = None
         self._clear_entries()
+        if hasattr(self, "run_summary"):
+            self.run_summary.set_summary([], expand=False)
         if load_existing:
             for layer in list_layers(task):
+                self._layer_roles[layer.layer_id] = layer.role
                 entry = self._make_entry(layer)
                 self._entries[layer.layer_id] = entry
                 self._add_layer_card(entry)
@@ -772,10 +811,10 @@ class MainWindow(QMainWindow):
         )
 
     def _model_unavailable_reason(self) -> str:
-        return "未配置 MODEL，对话已禁用；影像、任务、预览与导出仍可使用。"
+        return "未配置 MODEL，对话已禁用；NDVI 主路径、影像、任务、预览与导出仍可使用。"
 
     def _refresh_conversation_context(self) -> None:
-        """更新已挂文件芯片和工具目录，不重建消息记录。"""
+        """更新已挂文件芯片、角色下拉框和能力说明，不重建消息记录。"""
         if self._task is None:
             layers: list[Layer] = []
         else:
@@ -783,10 +822,80 @@ class MainWindow(QMainWindow):
                 layers = list_layers(self._task)
             except (OSError, ValueError):
                 layers = []
-        self.conversation_panel.set_attached_layers(
-            [(layer.display_name, layer.path, layer.role) for layer in layers]
-        )
+        chips = []
+        for layer in layers:
+            role = self._layer_roles.get(layer.layer_id, layer.role)
+            chips.append((layer.display_name, layer.path, role))
+        self.conversation_panel.set_attached_layers(chips)
         self.conversation_panel.set_capabilities(capability_text(layers))
+
+    def _persist_layer_role(
+        self, layer_id: str, role: str, *, clear_conflicts: bool = True
+    ) -> None:
+        """把红光/近红外角色写回图层注册表，并同步内存状态。"""
+        if self._task is None:
+            return
+        try:
+            layers = list_layers(self._task)
+        except (OSError, ValueError) as exc:
+            self._show_error("无法更新图层角色", str(exc))
+            return
+        target = next((layer for layer in layers if layer.layer_id == layer_id), None)
+        if target is None:
+            return
+        if clear_conflicts and role in {ROLE_RED, ROLE_NIR}:
+            for layer in layers:
+                if layer.layer_id != layer_id and layer.role == role:
+                    try:
+                        updated = update_layer_role(
+                            self._task, layer.layer_id, ROLE_INPUT
+                        )
+                    except (OSError, ValueError):
+                        continue
+                    self._layer_roles[layer.layer_id] = ROLE_INPUT
+                    entry = self._entries.get(layer.layer_id)
+                    if entry is not None:
+                        entry.layer = updated
+        try:
+            updated_target = update_layer_role(self._task, layer_id, role)
+        except (OSError, ValueError) as exc:
+            self._show_error("无法更新图层角色", str(exc))
+            return
+        self._layer_roles[layer_id] = role
+        entry = self._entries.get(layer_id)
+        if entry is not None:
+            entry.layer = updated_target
+        self._refresh_conversation_context()
+
+    def _on_layer_role_changed(self, path: str, role: str) -> None:
+        """接收文件芯片的角色选择，并持久化到当前任务。"""
+        if self._task is None:
+            return
+        try:
+            layers = list_layers(self._task)
+        except (OSError, ValueError):
+            return
+        target = next((layer for layer in layers if layer.path == path), None)
+        if target is not None:
+            self._persist_layer_role(target.layer_id, role)
+
+    def _assign_inferred_role(self, layer: Layer, metadata: RasterMetadata | None) -> Layer:
+        """打开影像时按文件名/描述预填红光或近红外角色。"""
+        current = self._layer_roles.get(layer.layer_id, layer.role)
+        if current not in {ROLE_INPUT, DEFAULT_LAYER_ROLE}:
+            return layer
+        inferred = infer_role_for_layer(layer, metadata)
+        if inferred not in {ROLE_RED, ROLE_NIR}:
+            return layer
+        if self._task is None:
+            return layer
+        try:
+            updated = update_layer_role(self._task, layer.layer_id, inferred)
+        except (OSError, ValueError):
+            return layer
+        self._layer_roles[layer.layer_id] = inferred
+        self._refresh_conversation_context()
+        return updated
 
     def _refresh_conversation_index(self) -> None:
         """从任务文件夹重新读取会话索引并刷新短标签与履历列表。"""
@@ -1083,6 +1192,7 @@ class MainWindow(QMainWindow):
             display_name=source.name,
             role=DEFAULT_LAYER_ROLE,
         )
+        self._layer_roles[layer.layer_id] = layer.role
         entry = LayerEntry(
             layer=layer,
             metadata=metadata,
@@ -1090,6 +1200,8 @@ class MainWindow(QMainWindow):
             bands=selected,
         )
         self._entries[layer.layer_id] = entry
+        layer = self._assign_inferred_role(layer, metadata)
+        entry.layer = layer
         self._add_layer_card(entry)
         self._refresh_layers()
         self.select_layer(layer.layer_id, force=True)
@@ -1103,6 +1215,8 @@ class MainWindow(QMainWindow):
             return
         if self._current_layer_id == layer_id and not force:
             return
+        if self.compare_button.isChecked():
+            self.compare_button.setChecked(False)
         self._current_layer_id = layer_id
         for card_id, card in self._cards.items():
             card.set_selected(card_id == layer_id)
@@ -1177,6 +1291,16 @@ class MainWindow(QMainWindow):
         self.layer_empty.setVisible(not self._entries)
         self.layer_count.setText(f"{len(self._entries)}")
         self.metadata_panel.setEnabled(bool(self._entries))
+        if hasattr(self, "compare_button"):
+            available = len(self._entries) >= 2
+            self.compare_button.setEnabled(available)
+            if not available and self.compare_button.isChecked():
+                self.compare_button.setChecked(False)
+            self.compare_button.setToolTip(
+                "结果与来源分屏对比"
+                if available
+                else "至少需要两个可用图层才能分屏对比。"
+            )
 
     def _add_layer_card(self, entry: LayerEntry) -> None:
         if entry.layer.layer_id in self._cards:
@@ -1208,6 +1332,13 @@ class MainWindow(QMainWindow):
         self._current_preview = None
         self._entries.clear()
         self.canvas.clear_preview()
+        if hasattr(self, "compare_view"):
+            self.compare_view.clear()
+        if hasattr(self, "compare_button"):
+            self.compare_button.blockSignals(True)
+            self.compare_button.setChecked(False)
+            self.compare_button.blockSignals(False)
+        self._compare_active = False
         self.metadata_panel.clear()
         for card in self._cards.values():
             self.layer_layout.removeWidget(card)
@@ -1452,11 +1583,203 @@ class MainWindow(QMainWindow):
         self.status_scale.setText(f"缩放 {self.canvas.zoom_percent}%")
 
     # ------------------------------------------------------------------
-    # 空状态与标题
+    # NDVI 主路径与结果对比
     # ------------------------------------------------------------------
+    def _find_entry_by_path(self, path: str) -> LayerEntry | None:
+        """按绝对路径查找窗口内的图层。"""
+        target = Path(path).expanduser()
+        for entry in self._entries.values():
+            try:
+                if Path(entry.layer.path).expanduser() == target:
+                    return entry
+            except OSError:
+                continue
+        return None
+
+    def _ensure_entry_preview(self, entry: LayerEntry) -> bool:
+        """确保图层有快视图；只按目标尺寸降采样，不整幅读取。"""
+        if entry.preview is not None:
+            return True
+        try:
+            if entry.metadata is None:
+                entry.metadata = read_raster_metadata(entry.layer.path)
+            bands = entry.bands or _default_bands(entry.metadata.band_count)
+            entry.preview = build_preview(
+                entry.layer.path,
+                max_size=DEFAULT_MAX_SIZE,
+                bands=bands,
+                percentiles=self._current_percentiles(),
+            )
+            entry.bands = bands
+            entry.load_error = ""
+            return True
+        except (OSError, ValueError) as exc:
+            entry.load_error = str(exc)
+            return False
+
+    def _comparison_pair(
+        self,
+    ) -> tuple[LayerEntry, LayerEntry, str, str] | None:
+        """选择结果与来源，或当前图层与另一图层的对比组合。"""
+        if self._last_ndvi_result is not None:
+            result_entry = self._find_entry_by_path(self._last_ndvi_result.output_path)
+            source_entry = self._find_entry_by_path(
+                self._last_ndvi_result.red_original.path
+            )
+            if source_entry is None:
+                source_entry = self._find_entry_by_path(
+                    self._last_ndvi_result.nir_original.path
+                )
+            if (
+                result_entry is not None
+                and source_entry is not None
+                and self._ensure_entry_preview(result_entry)
+                and self._ensure_entry_preview(source_entry)
+            ):
+                role = self._layer_roles.get(
+                    source_entry.layer.layer_id, source_entry.layer.role
+                )
+                role_text = ROLE_LABELS.get(role, "")
+                source_caption = f"来源 · {role_text or source_entry.layer.display_name}"
+                return (
+                    result_entry,
+                    source_entry,
+                    f"结果 · NDVI · {result_entry.layer.display_name}",
+                    source_caption,
+                )
+        current = self._entries.get(self._current_layer_id or "")
+        others = [
+            entry
+            for layer_id, entry in self._entries.items()
+            if layer_id != self._current_layer_id
+        ]
+        if current is not None and others:
+            if self._ensure_entry_preview(current) and self._ensure_entry_preview(
+                others[0]
+            ):
+                return (
+                    current,
+                    others[0],
+                    f"当前 · {current.layer.display_name}",
+                    f"对照 · {others[0].layer.display_name}",
+                )
+        return None
+
+    def _toggle_compare(self, checked: bool) -> None:
+        """在单幅与结果/来源分屏之间切换。"""
+        if not checked:
+            self._compare_active = False
+            self.preview_stack.setCurrentWidget(self.canvas)
+            entry = self._entries.get(self._current_layer_id or "")
+            if entry is not None:
+                self._apply_entry_preview(entry)
+            return
+        pair = self._comparison_pair()
+        if pair is None:
+            self._compare_active = False
+            self.compare_button.blockSignals(True)
+            self.compare_button.setChecked(False)
+            self.compare_button.blockSignals(False)
+            self.status_label.setText(
+                "对比需要两个可显示图层；请先完成一次 NDVI 或再打开一幅影像。"
+            )
+            return
+        left, right, left_caption, right_caption = pair
+        left_meta = left.metadata
+        right_meta = right.metadata
+        left_projected = bool(left_meta is not None and left_meta.crs is not None and left_meta.crs.is_projected)
+        right_projected = bool(right_meta is not None and right_meta.crs is not None and right_meta.crs.is_projected)
+        left_geographic = bool(left_meta is not None and left_meta.crs is not None and left_meta.crs.is_geographic)
+        right_geographic = bool(right_meta is not None and right_meta.crs is not None and right_meta.crs.is_geographic)
+        assert left.preview is not None and right.preview is not None
+        self.compare_view.set_pair(
+            left.preview,
+            right.preview,
+            left_caption=left_caption,
+            right_caption=right_caption,
+            left_projected=left_projected,
+            right_projected=right_projected,
+            left_geographic=left_geographic,
+            right_geographic=right_geographic,
+        )
+        self.preview_stack.setCurrentWidget(self.compare_view)
+        self._compare_active = True
+        self.status_label.setText(
+            f"对比 · 左：{left_caption} · 右：{right_caption}"
+        )
+        self.status_scale.setText("")
+
+    def _open_ndvi_dialog(self) -> None:
+        """打开 NDVI 向导；没有 MODEL 也能走完整计算流程。"""
+        if self._task is None:
+            self._show_info(
+                "尚未创建任务",
+                "请先新建或打开任务，再计算 NDVI；结果会写入任务 results/。",
+            )
+            return
+        try:
+            layers = list_layers(self._task)
+        except (OSError, ValueError) as exc:
+            self._show_error("无法读取图层", str(exc))
+            return
+        if not layers:
+            self._show_info(
+                "尚未挂上影像",
+                "请先打开红光与近红外 GeoTIFF，或打开一个多波段文件。",
+            )
+            return
+        wizard = NdviWizard(
+            self._task,
+            layers,
+            metadata_by_path=self._metadata_by_path(),
+            parent=self,
+        )
+        wizard.runCompleted.connect(self._on_ndvi_completed)
+        wizard.exec()
+
+    def _on_ndvi_completed(self, result: object) -> None:
+        """把 worker 写出的 NDVI 登记为结果图层并刷新「这次用了什么」。"""
+        if self._closing or not isinstance(result, NdviRunResult):
+            return
+        if self._task is None:
+            return
+        try:
+            layer = register_layer(
+                self._task,
+                result.output_path,
+                display_name=f"{Path(result.output_path).stem} · NDVI",
+                role="result",
+            )
+            self._layer_roles[layer.layer_id] = "result"
+            preview = build_preview(
+                result.output_path,
+                max_size=DEFAULT_MAX_SIZE,
+                bands=(1,),
+                percentiles=self._current_percentiles(),
+            )
+        except (OSError, ValueError) as exc:
+            self._show_error("无法登记 NDVI 结果", str(exc))
+            return
+        entry = self._make_result_entry(layer, preview)
+        entry.visible = True
+        self._entries[layer.layer_id] = entry
+        self._add_layer_card(entry)
+        self._last_ndvi_result = result
+        self.run_summary.set_summary(list(result.summary_lines), expand=True)
+        self._refresh_layers()
+        self.select_layer(layer.layer_id, force=True)
+        self._refresh_conversation_context()
+
     def _show_empty_state(self) -> None:
         self._current_preview = None
         self.canvas.clear_preview()
+        if hasattr(self, "compare_view"):
+            self.compare_view.clear()
+        if hasattr(self, "compare_button"):
+            self.compare_button.blockSignals(True)
+            self.compare_button.setChecked(False)
+            self.compare_button.blockSignals(False)
+        self._compare_active = False
         self.preview_stack.setCurrentWidget(self.empty_state)
         self.bands_combo.blockSignals(True)
         self.bands_combo.clear()
@@ -1569,18 +1892,23 @@ class MainWindow(QMainWindow):
             "使用说明",
             "1. 新建或打开任务，任务文件夹包含 input、results、reports、conversations。\n"
             "2. 打开 GeoTIFF 后，原图会登记为输入图层，快视图只做降采样读取。\n"
-            "3. 可用工具栏切换拉伸与波段合成；导出会另存为新图层。\n"
-            f"4. {self._model_unavailable_reason() if not self._model_available else '已配置 MODEL，可在右侧对话中让助手调用已注册工具；回复在后台线程生成。'}\n"
-            "5. 每段对话保存在任务文件夹的 conversations/ 中，可在「履历」回看。",
+            "3. 在「处理 → 计算指数 / NDVI…」中为图层指定红光/近红外角色，或在多波段文件里选波段；"
+            "系统先按文件头预检网格，不一致时询问重采样方向，整数影像先引导辐射定标。\n"
+            "4. NDVI、定标与对齐结果都写入任务 results/，不覆盖原图；结果会登记为新图层。\n"
+            "5. 工具栏「对比」可用结果与来源分屏对照；右侧「这次用了什么」列出角色、网格、定标与输出路径。\n"
+            f"6. {self._model_unavailable_reason() if not self._model_available else '已配置 MODEL，可在右侧对话中让助手调用已注册工具；回复在后台线程生成。'}\n"
+            "7. 每段对话保存在任务文件夹的 conversations/ 中，可在「履历」回看。",
         )
 
     def _show_about(self) -> None:
         self._show_info(
             "关于 rs-agent",
-            "rs-agent 桌面影像工作站 · 第二阶段\n"
-            "任务、图层、元数据、快视图与对话操作层。\n"
+            "rs-agent 桌面影像工作站 · 第三阶段\n"
+            "任务、图层、元数据、快视图、对话操作层与 NDVI 主路径。\n"
+            "NDVI 支持角色绑定、网格预检与显式对齐、整数影像辐射定标引导；"
+            "计算在后台线程执行。\n"
             "对话只在配置 MODEL 后启用，并只从环境读取密钥；"
-            "没有模型时其它功能仍可使用。",
+            "没有模型时 NDVI 主路径与其它浏览功能仍可使用。",
         )
 
     def _wait_cursor(self) -> "_WaitCursor":

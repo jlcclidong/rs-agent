@@ -252,3 +252,32 @@ def register_layer(
 def list_layers(task: Task) -> list[Layer]:
     """列出任务中已登记的图层，保持登记顺序。"""
     return _load_layers(task)
+
+
+def update_layer_role(task: Task, layer_id: str, role: str) -> Layer:
+    """更新一个已登记图层的角色，用于桌面端的红光/近红外绑定。
+
+    只改 ``layers.json`` 中的角色字段，不复制、不移动也不改写影像文件。
+    """
+    chosen_role = role.strip()
+    if not chosen_role:
+        raise ValueError("图层角色不能为空")
+    layers = _load_layers(task)
+    updated: list[Layer] = []
+    found: Layer | None = None
+    for layer in layers:
+        if layer.layer_id == layer_id:
+            found = Layer(
+                layer_id=layer.layer_id,
+                path=layer.path,
+                display_name=layer.display_name,
+                role=chosen_role,
+                added_at=layer.added_at,
+            )
+            updated.append(found)
+        else:
+            updated.append(layer)
+    if found is None:
+        raise ValueError(f"找不到图层：{layer_id}")
+    _write_json(task.layer_registry_path, {"layers": [item.to_dict() for item in updated]})
+    return found
