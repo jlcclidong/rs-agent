@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import functools
+import inspect
 import os
+from collections.abc import Callable
+from typing import Any, TypeVar
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, ToolFailed
 
 from rs_agent.tools import TOOLS
 
@@ -28,17 +32,69 @@ def resolve_model(model: str | None = None) -> str | None:
     return chosen or None
 
 
+def model_available(model: str | None = None) -> bool:
+    """判断是否配置了可用于对话的模型标识。
+
+    没有 MODEL 环境变量且调用方未传入模型标识时返回 False，
+    桌面层仍可打开影像和创建任务，只禁用对话入口。
+    """
+    return resolve_model(model) is not None
+
+
+ToolFunction = TypeVar("ToolFunction", bound=Callable[..., Any])
+
+
+def wrap_tool(tool: ToolFunction) -> ToolFunction:
+    """包装工具函数，把执行期异常转成模型可见的工具失败结果。
+
+    包装保留原函数名、文档字符串和签名，因此 pydantic_ai 仍按原名注册工具。
+    原始工具函数不在此修改，直接调用时仍会抛出 ValueError 等异常。
+    """
+    signature = inspect.signature(tool)
+
+    if inspect.iscoroutinefunction(tool):
+
+        @functools.wraps(tool)
+        async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await tool(*args, **kwargs)
+            except ToolFailed:
+                raise
+            except Exception as exc:
+                raise ToolFailed(str(exc)) from exc
+
+        async_wrapper.__signature__ = signature  # type: ignore[attr-defined]
+        return async_wrapper  # type: ignore[return-value]
+
+    @functools.wraps(tool)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return tool(*args, **kwargs)
+        except ToolFailed:
+            raise
+        except Exception as exc:
+            raise ToolFailed(str(exc)) from exc
+
+    wrapper.__signature__ = signature  # type: ignore[attr-defined]
+    return wrapper  # type: ignore[return-value]
+
+
+# 注册给智能体的是包装后的函数；TOOLS 中原函数保持不变，仍供测试和脚本直接调用。
+WRAPPED_TOOLS = tuple(wrap_tool(tool) for tool in TOOLS)
+
+
 def create_agent(model: str | None = None) -> Agent:
-    """构造智能体，并通过 `tools=[...]` 注册遥感工具。
+    """构造智能体，并注册包装后的遥感工具。
 
     模型检查推迟到真正运行时，这样在没有接口密钥时仍可构造智能体、
-    查看已注册工具。
+    查看已注册工具。没有模型时本函数不会退出或崩溃，
+    后续可通过 run_sync(..., model=...) 或 override 注入测试模型。
     """
     return Agent(
         resolve_model(model),
         name="rs-agent",
         instructions=INSTRUCTIONS,
-        tools=TOOLS,
+        tools=WRAPPED_TOOLS,
         defer_model_check=True,
     )
 

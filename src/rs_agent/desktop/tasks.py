@@ -1,0 +1,249 @@
+"""桌面任务的文件布局、元数据与图层注册表。
+
+每个任务占一个独立文件夹，固定包含 input/、results/、reports/ 三个子目录。
+任务元数据写入 task.json，图层注册表写入 layers.json。
+本模块只登记调用方给出的文件路径，不复制、不移动，也不覆盖原始影像。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+TASK_METADATA_FILE = "task.json"
+LAYER_REGISTRY_FILE = "layers.json"
+TASK_SUBDIRECTORIES = ("input", "results", "reports")
+DEFAULT_LAYER_ROLE = "input"
+
+
+def _now_iso() -> str:
+    """返回带时区的 UTC 时间字符串。"""
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _validate_task_id(task_id: str) -> str:
+    """拒绝会逃出工作区根目录的任务标识。"""
+    chosen = task_id.strip()
+    if not chosen or chosen in {".", ".."}:
+        raise ValueError("任务标识不能为空，也不能是 . 或 ..")
+    if "/" in chosen or "\\" in chosen or Path(chosen).is_absolute():
+        raise ValueError("任务标识不能包含路径分隔符，也不能是绝对路径")
+    if Path(chosen).name != chosen:
+        raise ValueError("任务标识必须是单级文件夹名")
+    return chosen
+
+
+def _write_json(path: Path, payload: Any) -> None:
+    """先写临时文件再替换，避免留下写了一半的 JSON。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    text = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    temporary.write_text(text, encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def _read_json(path: Path, description: str) -> Any:
+    """读取 JSON，并把格式或权限问题转成明确的 ValueError。"""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError as exc:
+        raise ValueError(f"找不到{description}：{path}") from exc
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError(f"无法读取{description}：{path}（{exc}）") from exc
+
+
+@dataclass(frozen=True)
+class Task:
+    """一个桌面任务及其在磁盘上的根目录。"""
+
+    task_id: str
+    name: str
+    root: Path
+    created_at: str
+
+    @property
+    def input_dir(self) -> Path:
+        """输入影像目录。"""
+        return self.root / "input"
+
+    @property
+    def results_dir(self) -> Path:
+        """工具输出目录。"""
+        return self.root / "results"
+
+    @property
+    def reports_dir(self) -> Path:
+        """报告目录。"""
+        return self.root / "reports"
+
+    @property
+    def metadata_path(self) -> Path:
+        """任务元数据文件路径。"""
+        return self.root / TASK_METADATA_FILE
+
+    @property
+    def layer_registry_path(self) -> Path:
+        """图层注册表文件路径。"""
+        return self.root / LAYER_REGISTRY_FILE
+
+    def to_dict(self) -> dict[str, Any]:
+        """转换成可写入 task.json 的普通字典。"""
+        return {
+            "task_id": self.task_id,
+            "name": self.name,
+            "root": str(self.root),
+            "created_at": self.created_at,
+        }
+
+
+@dataclass(frozen=True)
+class Layer:
+    """登记在任务中的一幅图层。"""
+
+    layer_id: str
+    path: str
+    display_name: str
+    role: str
+    added_at: str
+
+    def to_dict(self) -> dict[str, Any]:
+        """转换成可写入 layers.json 的普通字典。"""
+        return {
+            "layer_id": self.layer_id,
+            "path": self.path,
+            "display_name": self.display_name,
+            "role": self.role,
+            "added_at": self.added_at,
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> "Layer":
+        """从 layers.json 的一项恢复图层。"""
+        try:
+            return cls(
+                layer_id=str(payload["layer_id"]),
+                path=str(payload["path"]),
+                display_name=str(payload.get("display_name") or Path(str(payload["path"])).name),
+                role=str(payload.get("role") or DEFAULT_LAYER_ROLE),
+                added_at=str(payload["added_at"]),
+            )
+        except KeyError as exc:
+            raise ValueError(f"图层记录缺少字段：{exc}") from exc
+
+
+def create_task(
+    workspace_root: str | Path,
+    name: str,
+    *,
+    task_id: str | None = None,
+) -> Task:
+    """在工作区根目录下创建任务文件夹和元数据。
+
+    Args:
+        workspace_root: 存放所有任务的父目录。
+        name: 显示给用户的任务名称。
+        task_id: 可选任务标识；省略时自动生成。
+
+    Returns:
+        已创建的任务。
+    """
+    chosen_name = name.strip()
+    if not chosen_name:
+        raise ValueError("任务名称不能为空")
+    chosen_id = _validate_task_id(task_id or uuid.uuid4().hex)
+    root = Path(workspace_root).expanduser().resolve() / chosen_id
+    if root.exists():
+        raise FileExistsError(f"任务目录已存在：{root}")
+
+    root.mkdir(parents=True)
+    for directory in TASK_SUBDIRECTORIES:
+        (root / directory).mkdir()
+    task = Task(
+        task_id=chosen_id,
+        name=chosen_name,
+        root=root,
+        created_at=_now_iso(),
+    )
+    _write_json(task.metadata_path, task.to_dict())
+    _write_json(task.layer_registry_path, {"layers": []})
+    return task
+
+
+def open_task(task_dir: str | Path) -> Task:
+    """从任务文件夹（或其中的 task.json）重新读出任务元数据。"""
+    candidate = Path(task_dir).expanduser()
+    folder = candidate.parent if candidate.name == TASK_METADATA_FILE else candidate
+    metadata_path = folder / TASK_METADATA_FILE
+    payload = _read_json(metadata_path, "任务元数据")
+    if not isinstance(payload, dict):
+        raise ValueError(f"任务元数据格式不正确：{metadata_path}")
+    try:
+        task_id = str(payload["task_id"])
+        name = str(payload["name"])
+        created_at = str(payload["created_at"])
+    except KeyError as exc:
+        raise ValueError(f"任务元数据缺少字段：{exc}") from exc
+    return Task(
+        task_id=task_id,
+        name=name,
+        root=folder.resolve(),
+        created_at=created_at,
+    )
+
+
+def _load_layers(task: Task) -> list[Layer]:
+    """读取图层注册表；文件缺失时视为空注册表。"""
+    if not task.layer_registry_path.exists():
+        return []
+    payload = _read_json(task.layer_registry_path, "图层注册表")
+    if isinstance(payload, list):
+        entries = payload
+    elif isinstance(payload, dict):
+        entries = payload.get("layers", [])
+    else:
+        raise ValueError(f"图层注册表格式不正确：{task.layer_registry_path}")
+    if not isinstance(entries, list):
+        raise ValueError(f"图层注册表格式不正确：{task.layer_registry_path}")
+    layers: list[Layer] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError(f"图层记录格式不正确：{task.layer_registry_path}")
+        layers.append(Layer.from_dict(entry))
+    return layers
+
+
+def register_layer(
+    task: Task,
+    path: str | Path,
+    *,
+    display_name: str | None = None,
+    role: str = DEFAULT_LAYER_ROLE,
+) -> Layer:
+    """把已有文件登记为任务图层，不复制或改写源文件。"""
+    source = Path(path).expanduser()
+    if not source.is_file():
+        raise ValueError(f"要登记的图层不是可读文件：{source}")
+    chosen_role = role.strip()
+    if not chosen_role:
+        raise ValueError("图层角色不能为空")
+    layer = Layer(
+        layer_id=uuid.uuid4().hex,
+        path=str(source.resolve()),
+        display_name=(display_name or source.name).strip() or source.name,
+        role=chosen_role,
+        added_at=_now_iso(),
+    )
+    layers = _load_layers(task)
+    layers.append(layer)
+    _write_json(task.layer_registry_path, {"layers": [item.to_dict() for item in layers]})
+    return layer
+
+
+def list_layers(task: Task) -> list[Layer]:
+    """列出任务中已登记的图层，保持登记顺序。"""
+    return _load_layers(task)
