@@ -5,11 +5,11 @@ from __future__ import annotations
 import html
 import re
 from collections.abc import Sequence
+from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
-    QComboBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QTabBar,
     QTabWidget,
     QTextBrowser,
@@ -31,7 +32,7 @@ from rs_agent.desktop.conversations import (
     ConversationMessage,
     ConversationSummary,
 )
-from rs_agent.desktop.ndvi_workflow import BAND_ROLES, ROLE_LABELS
+from rs_agent.desktop.ndvi_workflow import ROLE_LABELS
 from rs_agent.desktop.raster_metadata import RasterMetadata
 from rs_agent.desktop.theme import SAGE, SAGE_BRIGHT, TEXT, TEXT_FAINT, TEXT_MUTED
 
@@ -255,19 +256,70 @@ def _messages_html(messages: Sequence[ConversationMessage], empty_hint: str) -> 
     return "".join(blocks)
 
 
+class MessageView(QFrame):
+    """消息流中的一条消息；助手/用户内容共用同一套安全 Markdown 渲染。"""
+
+    def __init__(
+        self,
+        role: str,
+        content: str,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.setObjectName("MessageView")
+        self.role = role
+        self.summary_panel: RunSummaryPanel | None = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(3)
+
+        if role == "user":
+            role_text, color = "你", TEXT_MUTED
+        elif role == "result":
+            role_text, color = "处理结果", SAGE_BRIGHT
+        else:
+            role_text, color = "助手", SAGE_BRIGHT
+        self.role_label = QLabel(role_text, self)
+        self.role_label.setObjectName("MessageRole")
+        self.role_label.setStyleSheet(f"color: {color}; font-weight: 600;")
+        layout.addWidget(self.role_label)
+
+        self.content_label = QLabel(self)
+        self.content_label.setObjectName("MessageBody")
+        self.content_label.setTextFormat(Qt.RichText)
+        self.content_label.setWordWrap(True)
+        self.content_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.content_label.setText(_render_message_content(content))
+        self.content_label.setSizePolicy(
+            QSizePolicy.Expanding, QSizePolicy.Minimum
+        )
+        layout.addWidget(self.content_label)
+        self._layout = layout
+
+    def attach_summary(self, lines: Sequence[str], *, expand: bool = False) -> None:
+        """在该条消息下方附加可展开的「这次用了什么」。"""
+        panel = RunSummaryPanel(self)
+        panel.set_summary(lines, expand=expand)
+        self._layout.addWidget(panel)
+        self.summary_panel = panel
+
+
 class ConversationPanel(QTabWidget):
     """右侧对话与历史操作层。
 
     面板本身不导入智能体、不创建线程；主窗口通过信号把输入交给后台 worker。
-    没有模型时输入与发送按钮禁用，但面板仍显示任务内的文件和角色绑定。
-    输入 ``@`` 会弹出任务文件列表，选中的文件随本轮消息进入上下文。
+    没有模型时输入与发送按钮禁用，但任务文件仍可通过 ``@`` 查看和引用。
+    输入 ``@`` 会弹出任务文件列表，选中的文件以可关闭芯片进入本轮引用，
+    并随消息进入上下文；角色绑定只在左侧图层卡片上完成。
     """
 
     sendRequested = Signal(str)
     newConversationRequested = Signal()
     conversationSelected = Signal(str)
     historyConversationSelected = Signal(str)
-    layerRoleChanged = Signal(str, str)
+
+    INPUT_MIN_HEIGHT = 64
+    INPUT_MAX_HEIGHT = 180
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -277,9 +329,12 @@ class ConversationPanel(QTabWidget):
         self._messages: list[ConversationMessage] = []
         self._conversation_ids: list[str] = []
         self.attached_labels: list[QLabel] = []
-        self._role_combos: dict[str, QComboBox] = {}
         self._available_files: list[tuple[str, str, str]] = []
         self._mentioned_paths: list[str] = []
+        self._reference_chips: dict[str, QFrame] = {}
+        self.message_widgets: list[MessageView] = []
+        self.run_summaries: list[RunSummaryPanel] = []
+        self._empty_hint: QLabel | None = None
 
         self.setObjectName("PanelTab")
         self.setTabToolTip(0, "在当前任务中向助手描述操作；输入 @ 选入任务文件")
@@ -312,11 +367,6 @@ class ConversationPanel(QTabWidget):
         heading_row.addWidget(self.new_conversation_button)
         layout.addLayout(heading_row)
 
-        self.model_status_label = QLabel(page)
-        self.model_status_label.setObjectName("PlaceholderNote")
-        self.model_status_label.setWordWrap(True)
-        layout.addWidget(self.model_status_label)
-
         self.conversation_tabs = QTabBar(page)
         self.conversation_tabs.setObjectName("ConversationTabBar")
         self.conversation_tabs.setExpanding(False)
@@ -324,30 +374,25 @@ class ConversationPanel(QTabWidget):
         self.conversation_tabs.setUsesScrollButtons(True)
         self.conversation_tabs.setElideMode(Qt.ElideRight)
         self.conversation_tabs.tabBarClicked.connect(self._on_conversation_tab)
+        self.conversation_tabs.setVisible(False)
         layout.addWidget(self.conversation_tabs)
 
-        self.transcript = QTextBrowser(page)
-        self.transcript.setObjectName("ConversationTranscript")
-        self.transcript.setOpenExternalLinks(False)
-        self.transcript.setMinimumHeight(150)
-        layout.addWidget(self.transcript, 1)
+        # 消息流占主要高度：逐条消息控件与对应结果摘要都放在这里。
+        self.transcript_scroll = QScrollArea(page)
+        self.transcript_scroll.setObjectName("MessageScroll")
+        self.transcript_scroll.setWidgetResizable(True)
+        self.transcript_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.transcript_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.transcript_container = QWidget(self.transcript_scroll)
+        self.transcript_container.setObjectName("MessageContainer")
+        self.transcript_layout = QVBoxLayout(self.transcript_container)
+        self.transcript_layout.setContentsMargins(8, 7, 8, 7)
+        self.transcript_layout.setSpacing(12)
+        self.transcript_layout.addStretch(1)
+        self.transcript_scroll.setWidget(self.transcript_container)
+        layout.addWidget(self.transcript_scroll, 1)
 
-        self.attached_scroll = QScrollArea(page)
-        self.attached_scroll.setObjectName("AttachedScroll")
-        self.attached_scroll.setWidgetResizable(True)
-        self.attached_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self.attached_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.attached_scroll.setMaximumHeight(34)
-        self.attached_container = QWidget(self.attached_scroll)
-        self.attached_container.setObjectName("AttachedContainer")
-        self.attached_layout = QHBoxLayout(self.attached_container)
-        self.attached_layout.setContentsMargins(0, 0, 0, 0)
-        self.attached_layout.setSpacing(5)
-        self.attached_layout.addStretch(1)
-        self.attached_scroll.setWidget(self.attached_container)
-        self.set_attached_layers([])
-        layout.addWidget(self.attached_scroll)
-
+        # 只有输入 @ 时才出现的候选浮层，位于消息流和组合框之间。
         self.mention_list = QListWidget(page)
         self.mention_list.setObjectName("MentionList")
         self.mention_list.setMaximumHeight(148)
@@ -356,27 +401,49 @@ class ConversationPanel(QTabWidget):
         self.mention_list.itemActivated.connect(self._on_mention_clicked)
         layout.addWidget(self.mention_list)
 
-        self.conversation_input = QTextEdit(page)
+        # 模型状态只保留输入组合框上方这一条淡提示。
+        self.model_status_label = QLabel(page)
+        self.model_status_label.setObjectName("ComposerStatus")
+        self.model_status_label.setWordWrap(True)
+        layout.addWidget(self.model_status_label)
+
+        self.composer = QFrame(page)
+        self.composer.setObjectName("Composer")
+        composer_layout = QVBoxLayout(self.composer)
+        composer_layout.setContentsMargins(8, 7, 8, 7)
+        composer_layout.setSpacing(5)
+
+        # 已通过 @ 引用的文件芯片贴在文本区上方；没有引用时不占位置。
+        self.reference_container = QWidget(self.composer)
+        self.reference_container.setObjectName("ReferenceContainer")
+        self.reference_layout = QHBoxLayout(self.reference_container)
+        self.reference_layout.setContentsMargins(0, 0, 0, 0)
+        self.reference_layout.setSpacing(4)
+        self.reference_container.setVisible(False)
+        composer_layout.addWidget(self.reference_container)
+
+        self.conversation_input = QTextEdit(self.composer)
         self.conversation_input.setObjectName("conversation_input")
-        self.conversation_input.setFixedHeight(74)
         self.conversation_input.setAttribute(Qt.WA_InputMethodEnabled, True)
-        self.conversation_input.setPlaceholderText(
-            "描述要对文件执行的操作；输入 @ 选入任务文件…"
+        self.conversation_input.setSizePolicy(
+            QSizePolicy.Expanding, QSizePolicy.Fixed
         )
         self.conversation_input.textChanged.connect(self._on_input_changed)
-        layout.addWidget(self.conversation_input)
+        composer_layout.addWidget(self.conversation_input)
 
-        footer = QHBoxLayout()
-        self.status_label = QLabel(page)
-        self.status_label.setObjectName("PlaceholderNote")
-        self.status_label.setWordWrap(True)
-        footer.addWidget(self.status_label, 1)
-        self.send_button = QPushButton("发送", page)
+        composer_footer = QHBoxLayout()
+        composer_footer.setContentsMargins(0, 0, 0, 0)
+        composer_footer.addStretch(1)
+        self.send_button = QPushButton("发送", self.composer)
         self.send_button.setObjectName("PrimaryButton")
         self.send_button.setMinimumWidth(68)
         self.send_button.clicked.connect(self._on_send_clicked)
-        footer.addWidget(self.send_button)
-        layout.addLayout(footer)
+        composer_footer.addWidget(self.send_button)
+        composer_layout.addLayout(composer_footer)
+        layout.addWidget(self.composer)
+
+        self._refresh_reference_chips()
+        self._adjust_input_height()
         return page
 
     def _on_conversation_tab(self, index: int) -> None:
@@ -395,9 +462,20 @@ class ConversationPanel(QTabWidget):
         self.sendRequested.emit(text)
 
     def _on_input_changed(self) -> None:
-        """输入变化时更新发送态，并在 ``@`` 后弹出任务文件列表。"""
+        """输入变化时更新发送态、输入高度，并在 ``@`` 后弹出任务文件列表。"""
         self._update_send_enabled()
+        self._adjust_input_height()
         self._refresh_mentions()
+
+    def _adjust_input_height(self) -> None:
+        """按内容行数增高文本区，超过上限后在文本区内部滚动。"""
+        text = self.conversation_input.toPlainText()
+        line_count = max(1, text.count("\n") + 1)
+        target = self.INPUT_MIN_HEIGHT + (line_count - 1) * 18
+        document_height = int(self.conversation_input.document().size().height())
+        target = max(target, document_height + 14)
+        target = min(self.INPUT_MAX_HEIGHT, max(self.INPUT_MIN_HEIGHT, target))
+        self.conversation_input.setFixedHeight(target)
 
     def _active_mention_span(self) -> tuple[int, int, str] | None:
         """返回光标前 ``@查询`` 的起止位置与查询文本。"""
@@ -434,7 +512,8 @@ class ConversationPanel(QTabWidget):
         ]
         self.mention_list.clear()
         for display_name, path, role in matches:
-            item = QListWidgetItem(f"@ {display_name}    · {role}", self.mention_list)
+            role_text = ROLE_LABELS.get(role, role)
+            item = QListWidgetItem(f"@ {display_name}    · {role_text}", self.mention_list)
             item.setToolTip(path)
             item.setData(Qt.UserRole, (display_name, path))
         if self.mention_list.count():
@@ -461,6 +540,7 @@ class ConversationPanel(QTabWidget):
         self.conversation_input.setTextCursor(cursor)
         if path not in self._mentioned_paths:
             self._mentioned_paths.append(path)
+        self._refresh_reference_chips()
         self.mention_list.setVisible(False)
 
     def select_mention(self, index: int = 0) -> None:
@@ -484,7 +564,9 @@ class ConversationPanel(QTabWidget):
         editable = self._model_available and not self._running
         self.conversation_input.setEnabled(editable)
         if self._model_available:
-            self.conversation_input.setPlaceholderText("描述要对已挂文件执行的操作…")
+            self.conversation_input.setPlaceholderText(
+                "询问关于当前影像的问题，或输入 @ 引用文件"
+            )
         else:
             self.conversation_input.setPlaceholderText("未配置 MODEL，对话已禁用")
         self.new_conversation_button.setEnabled(not self._running)
@@ -495,7 +577,7 @@ class ConversationPanel(QTabWidget):
             status = "助手正在后台处理，界面可继续浏览图层。"
         else:
             status = "模型已配置 · 密钥只从环境读取，不会显示在界面。"
-        self.status_label.setText(status)
+        # 只保留组合框上方这一处模型状态，避免同一句话上下重复。
         self.model_status_label.setText(status)
 
     def input_text(self) -> str:
@@ -506,18 +588,22 @@ class ConversationPanel(QTabWidget):
         """清空输入框与本轮 @ 选入状态，发送成功后由主窗口调用。"""
         self.conversation_input.clear()
         self._mentioned_paths = []
+        self._refresh_reference_chips()
         self._refresh_mentions()
 
     def reset_for_task_switch(self) -> None:
-        """切换或新建任务时清空草稿、@ 提及和候选，避免带到新任务。"""
+        """切换或新建任务时清空草稿、@ 提及、候选与旧引用芯片。"""
         self.conversation_input.clear()
         self._mentioned_paths = []
+        self._available_files = []
         self.mention_list.clear()
         self.mention_list.setVisible(False)
+        self._refresh_reference_chips()
+        self._clear_messages()
 
     def set_status(self, text: str) -> None:
-        """在输入框下方显示简短状态或中文错误，不占用能力说明区。"""
-        self.status_label.setText(text)
+        """在输入组合框上方显示简短状态或中文错误。"""
+        self.model_status_label.setText(text)
 
     # ------------------------------------------------------------------
     # 会话、消息与上下文
@@ -539,7 +625,7 @@ class ConversationPanel(QTabWidget):
         summaries: Sequence[ConversationSummary],
         current_id: str | None,
     ) -> None:
-        """用短标签展示任务内的多段对话。"""
+        """用短标签展示任务内的多段对话；空态不显示单独的「＋」标签。"""
         self._conversation_ids = [item.conversation_id for item in summaries]
         self.conversation_tabs.blockSignals(True)
         while self.conversation_tabs.count():
@@ -554,105 +640,168 @@ class ConversationPanel(QTabWidget):
             )
             if summary.conversation_id == current_id:
                 current_index = index
-        plus_index = self.conversation_tabs.addTab("＋")
-        self.conversation_tabs.setTabData(plus_index, None)
-        self.conversation_tabs.setTabToolTip(plus_index, "在当前任务中新开一段对话")
         if current_index < 0 and summaries:
             current_index = 0
-        self.conversation_tabs.setCurrentIndex(
-            current_index if current_index >= 0 else plus_index
-        )
+        self.conversation_tabs.setCurrentIndex(current_index)
+        self.conversation_tabs.setVisible(bool(summaries))
         self.conversation_tabs.blockSignals(False)
 
     def set_messages(self, messages: Sequence[ConversationMessage]) -> None:
-        """显示当前会话的消息。"""
+        """显示当前会话的消息；每条消息都走同一套安全 Markdown 渲染。"""
         self._messages = list(messages)
-        self.transcript.setHtml(
-            _messages_html(
-                self._messages,
-                "还没有消息。挂上图层后，在下方描述要对文件执行的操作。",
+        self._clear_messages()
+        for message in self._messages:
+            view = MessageView(message.role, message.content, self.transcript_container)
+            self.message_widgets.append(view)
+            self._append_transcript_widget(view)
+        if not self._messages:
+            self._show_empty_hint(
+                "还没有消息。在下方输入问题，或输入 @ 引用任务文件。"
             )
-        )
-        self._scroll_to_bottom(self.transcript)
+        self._scroll_to_bottom(self.transcript_scroll)
+
+    def add_result_summary(
+        self,
+        lines: Sequence[str],
+        *,
+        title: str = "处理已完成",
+    ) -> MessageView | None:
+        """在消息流末尾附加一条结果说明和可展开的「这次用了什么」。"""
+        if not lines:
+            return None
+        self._remove_empty_hint()
+        view = MessageView("result", title, self.transcript_container)
+        view.attach_summary(list(lines), expand=False)
+        self.message_widgets.append(view)
+        if view.summary_panel is not None:
+            self.run_summaries.append(view.summary_panel)
+        self._append_transcript_widget(view)
+        self._scroll_to_bottom(self.transcript_scroll)
+        return view
+
+    def set_available_files(
+        self,
+        layers: Sequence[tuple[str, str, str] | tuple[str, str, str, int]],
+    ) -> None:
+        """更新当前任务可供 ``@`` 引用的文件，不生成常驻附件条或角色下拉。"""
+        self._available_files = [
+            (entry[0], entry[1], entry[2]) for entry in layers
+        ]
+        # 任务内文件变化时，已不存在的引用不再保留。
+        available_paths = {entry[1] for entry in self._available_files}
+        self._mentioned_paths = [
+            path for path in self._mentioned_paths if path in available_paths
+        ]
+        self._refresh_reference_chips()
+        # 文件列表更新后立即按当前 @ 查询重建候选，避免显示切换前的旧文件。
+        if hasattr(self, "mention_list"):
+            self._refresh_mentions()
 
     def set_attached_layers(
         self,
         layers: Sequence[tuple[str, str, str] | tuple[str, str, str, int]],
     ) -> None:
-        """显示当前任务已挂上的文件芯片，并允许指定红光/近红外角色。
+        """兼容旧调用：只更新可引用文件，不再自动铺满附件芯片。"""
+        self.set_available_files(layers)
 
-        每个芯片包含文件名和角色下拉框；路径只放在提示与对话上下文里。
-        传入的三元组 ``(显示名, 路径, 角色)`` 仍然兼容，可选第四项是波段号。
-        """
-        while self.attached_layout.count():
-            item = self.attached_layout.takeAt(0)
+    def available_files(self) -> list[tuple[str, str, str]]:
+        """返回当前任务可被 ``@`` 引用的文件。"""
+        return list(self._available_files)
+
+    def _clear_reference_chip_widgets(self) -> None:
+        while self.reference_layout.count():
+            item = self.reference_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
-                # takeAt 不会立刻摘掉控件；先隐藏并脱离父容器，避免旧芯片继续绘制。
+                # 先隐藏并脱离父容器，避免旧任务芯片继续绘制或留在子控件树里。
                 widget.hide()
                 widget.setParent(None)
                 widget.deleteLater()
         self.attached_labels = []
-        self._role_combos = {}
-        self._available_files = [
-            (entry[0], entry[1], entry[2]) for entry in layers
-        ]
-        if not layers:
-            hint = QLabel("未挂上文件 · 输入 @ 可把任务文件选入对话", self.attached_container)
-            hint.setObjectName("PlaceholderNote")
-            self.attached_layout.addWidget(hint)
-            self.attached_labels.append(hint)
-        else:
-            for entry in layers:
-                name, path, role = entry[0], entry[1], entry[2]
-                band = int(entry[3]) if len(entry) >= 4 and entry[3] else None
-                chip = QFrame(self.attached_container)
-                chip.setObjectName("FileChip")
-                chip_layout = QHBoxLayout(chip)
-                chip_layout.setContentsMargins(6, 1, 3, 1)
-                chip_layout.setSpacing(3)
-                band_text = f" · B{band}" if band and role in BAND_ROLES else ""
-                label = QLabel(f"◈ {name}{band_text}", chip)
-                label.setObjectName("FileChipLabel")
-                role_text = ROLE_LABELS.get(role, role)
-                label.setToolTip(f"{path}\n角色：{role_text}")
-                chip_layout.addWidget(label)
-                combo = QComboBox(chip)
-                combo.setObjectName("RoleCombo")
-                combo.setToolTip("指定该文件在 NDVI 中的角色")
-                current_index = 0
-                for index, item_role in enumerate(ROLE_LABELS):
-                    combo.addItem(ROLE_LABELS[item_role], item_role)
-                    if item_role == role:
-                        current_index = index
-                if role not in ROLE_LABELS:
-                    combo.addItem(role, role)
-                    current_index = combo.count() - 1
-                combo.blockSignals(True)
-                combo.setCurrentIndex(current_index)
-                combo.blockSignals(False)
-                combo.currentIndexChanged.connect(
-                    lambda _index, chosen_path=path, chosen_combo=combo: (
-                        self._on_role_combo_changed(chosen_path, chosen_combo)
-                    )
+        self._reference_chips = {}
+
+    def _refresh_reference_chips(self) -> None:
+        """只渲染本轮通过 ``@`` 选入的文件芯片，并带可关闭按钮。"""
+        if not hasattr(self, "reference_layout"):
+            return
+        self._clear_reference_chip_widgets()
+        for path in self._mentioned_paths:
+            display_name = Path(path).name
+            for name, available_path, _role in self._available_files:
+                if available_path == path:
+                    display_name = name
+                    break
+            chip = QFrame(self.reference_container)
+            chip.setObjectName("FileChip")
+            chip_layout = QHBoxLayout(chip)
+            chip_layout.setContentsMargins(6, 1, 2, 1)
+            chip_layout.setSpacing(3)
+            label = QLabel(f"◈ {display_name}", chip)
+            label.setObjectName("FileChipLabel")
+            label.setToolTip(path)
+            chip_layout.addWidget(label)
+            close = QToolButton(chip)
+            close.setObjectName("ChipClose")
+            close.setText("×")
+            close.setAutoRaise(True)
+            close.setToolTip("从本轮引用中移除")
+            close.clicked.connect(
+                lambda _checked=False, chosen_path=path: self._remove_mention(
+                    chosen_path
                 )
-                chip_layout.addWidget(combo)
-                self.attached_layout.addWidget(chip)
-                self.attached_labels.append(label)
-                self._role_combos[path] = combo
-        self.attached_layout.addStretch(1)
-        # 文件列表更新后立即按当前 @ 查询重建候选，避免显示切换前的旧文件。
-        if hasattr(self, "mention_list"):
-            self._refresh_mentions()
+            )
+            chip_layout.addWidget(close)
+            chip.close_button = close  # type: ignore[attr-defined]
+            self.reference_layout.addWidget(chip)
+            self.attached_labels.append(label)
+            self._reference_chips[path] = chip
+        self.reference_layout.addStretch(1)
+        self.reference_container.setVisible(bool(self._mentioned_paths))
 
-    def _on_role_combo_changed(self, path: str, combo: QComboBox) -> None:
-        role = combo.currentData()
-        if isinstance(role, str) and role:
-            self.layerRoleChanged.emit(path, role)
+    def _remove_mention(self, path: str) -> None:
+        """关闭引用芯片时同步从本轮 ``@`` 路径中移除。"""
+        if path in self._mentioned_paths:
+            self._mentioned_paths.remove(path)
+        self._refresh_reference_chips()
 
-    def role_combo(self, path: str) -> QComboBox | None:
-        """返回指定文件路径的角色下拉框，供测试和窗口同步状态。"""
-        return self._role_combos.get(path)
+    def reference_chip(self, path: str) -> QFrame | None:
+        """返回指定路径的引用芯片，供测试检查关闭按钮。"""
+        return self._reference_chips.get(path)
+
+    def _clear_messages(self) -> None:
+        """清空消息控件、结果摘要和空态提示。"""
+        self._empty_hint = None
+        while self.transcript_layout.count():
+            item = self.transcript_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+        self.message_widgets = []
+        self.run_summaries = []
+        self.transcript_layout.addStretch(1)
+
+    def _append_transcript_widget(self, widget: QWidget) -> None:
+        self.transcript_layout.insertWidget(
+            max(0, self.transcript_layout.count() - 1), widget
+        )
+
+    def _show_empty_hint(self, text: str) -> None:
+        self._remove_empty_hint()
+        hint = QLabel(text, self.transcript_container)
+        hint.setObjectName("EmptyHint")
+        hint.setWordWrap(True)
+        self._empty_hint = hint
+        self._append_transcript_widget(hint)
+
+    def _remove_empty_hint(self) -> None:
+        hint = self._empty_hint
+        self._empty_hint = None
+        if hint is not None:
+            hint.hide()
+            hint.setParent(None)
+            hint.deleteLater()
 
     # ------------------------------------------------------------------
     # 历史页
@@ -733,7 +882,7 @@ class ConversationPanel(QTabWidget):
         self._scroll_to_bottom(self.history_transcript)
 
     @staticmethod
-    def _scroll_to_bottom(browser: QTextBrowser) -> None:
+    def _scroll_to_bottom(browser: QScrollArea | QTextBrowser) -> None:
         bar = browser.verticalScrollBar()
         bar.setValue(bar.maximum())
 
@@ -771,24 +920,30 @@ class RunSummaryPanel(QFrame):
         self.body.setVisible(False)
         layout.addWidget(self.body)
 
+        self._lines: list[str] = []
         self.set_summary([])
 
     def _on_toggled(self, checked: bool) -> None:
-        self.body.setVisible(checked)
+        self.body.setVisible(checked and bool(self._lines))
         self.toggle_button.setArrowType(Qt.DownArrow if checked else Qt.RightArrow)
 
     def set_summary(self, lines: Sequence[str], *, expand: bool = True) -> None:
-        """填入一次 NDVI 运行的说明；空列表时显示占位提示。"""
-        if not lines:
-            self.body.setHtml(
-                f'<p style="color:{TEXT_FAINT}; margin:0;">'
-                "完成一次 NDVI 后，这里列出角色、网格、定标参数与输出路径。</p>"
-            )
-            self.toggle_button.setToolTip("尚未运行 NDVI")
+        """填入一次运行的说明；空列表时整块隐藏，不再绘制旧占位文案。"""
+        self._lines = [str(line) for line in lines]
+        if not self._lines:
+            self.body.clear()
+            self.body.setVisible(False)
+            self.toggle_button.blockSignals(True)
+            self.toggle_button.setChecked(False)
+            self.toggle_button.blockSignals(False)
+            self.toggle_button.setArrowType(Qt.RightArrow)
+            self.toggle_button.setToolTip("")
+            self.toggle_button.setVisible(False)
+            self.hide()
             return
         blocks = []
-        for line in lines:
-            text = html.escape(str(line))
+        for line in self._lines:
+            text = html.escape(line)
             if "：" in text:
                 key, value = text.split("：", 1)
                 blocks.append(
@@ -800,6 +955,15 @@ class RunSummaryPanel(QFrame):
                     f'<p style="margin:0 0 5px 0; color:{TEXT_MUTED};">{text}</p>'
                 )
         self.body.setHtml("".join(blocks))
-        self.toggle_button.setToolTip("\n".join(str(line) for line in lines))
-        if expand:
-            self.toggle_button.setChecked(True)
+        self.toggle_button.setToolTip("\n".join(self._lines))
+        self.toggle_button.setVisible(True)
+        self.show()
+        self.toggle_button.blockSignals(True)
+        self.toggle_button.setChecked(bool(expand))
+        self.toggle_button.blockSignals(False)
+        self.toggle_button.setArrowType(Qt.DownArrow if expand else Qt.RightArrow)
+        self.body.setVisible(bool(expand))
+
+    def summary_lines(self) -> list[str]:
+        """返回当前摘要文本，便于窗口与测试检查。"""
+        return list(self._lines)

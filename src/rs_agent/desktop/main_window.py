@@ -76,7 +76,7 @@ from rs_agent.desktop.ndvi_workflow import (
     NdviRunResult,
     infer_role_for_layer,
 )
-from rs_agent.desktop.panels import ConversationPanel, MetadataPanel, RunSummaryPanel
+from rs_agent.desktop.panels import ConversationPanel, MetadataPanel
 from rs_agent.desktop.preview import (
     DEFAULT_MAX_SIZE,
     Preview,
@@ -575,14 +575,7 @@ class MainWindow(QMainWindow):
         self.conversation_panel.historyConversationSelected.connect(
             self._show_history_conversation
         )
-        self.conversation_panel.layerRoleChanged.connect(self._on_layer_role_changed)
         layout.addWidget(self.conversation_panel, 1)
-
-        summary_divider = QFrame(panel)
-        summary_divider.setObjectName("PanelDivider")
-        layout.addWidget(summary_divider)
-        self.run_summary = RunSummaryPanel(panel)
-        layout.addWidget(self.run_summary, 0)
         return panel
 
     # ------------------------------------------------------------------
@@ -823,8 +816,6 @@ class MainWindow(QMainWindow):
         self._last_algorithm_result = None
         self._last_report = None
         self._clear_entries()
-        if hasattr(self, "run_summary"):
-            self.run_summary.set_summary([], expand=False)
         layers = list_layers(task)
         try:
             # 新建时把用户选定文件夹里已有的栅格一并登记；打开任务只扫任务自身目录。
@@ -946,7 +937,7 @@ class MainWindow(QMainWindow):
         )
 
     def _refresh_conversation_context(self) -> None:
-        """更新任务文件芯片与角色下拉框，不重建消息记录或占位能力说明。"""
+        """只更新任务内可被 ``@`` 引用的文件，不在对话区生成角色下拉。"""
         if self._task is None:
             layers: list[Layer] = []
         else:
@@ -954,11 +945,11 @@ class MainWindow(QMainWindow):
                 layers = list_layers(self._task)
             except (OSError, ValueError):
                 layers = []
-        chips = []
+        available = []
         for layer in layers:
             role = self._layer_roles.get(layer.layer_id, layer.role)
-            chips.append((layer.display_name, layer.path, role))
-        self.conversation_panel.set_attached_layers(chips)
+            available.append((layer.display_name, layer.path, role))
+        self.conversation_panel.set_available_files(available)
 
     def _persist_layer_role(
         self, layer_id: str, role: str, *, clear_conflicts: bool = True
@@ -996,10 +987,21 @@ class MainWindow(QMainWindow):
         entry = self._entries.get(layer_id)
         if entry is not None:
             entry.layer = updated_target
+        self._sync_layer_card_roles()
         self._refresh_conversation_context()
 
+    def _on_layer_card_role_changed(self, layer_id: str, role: str) -> None:
+        """接收左侧图层卡片的角色选择，并持久化到当前任务。"""
+        self._persist_layer_role(layer_id, role)
+
+    def _sync_layer_card_roles(self) -> None:
+        """把任务内的角色状态同步回左侧卡片，包含冲突清理后的旧角色。"""
+        for layer_id, card in self._cards.items():
+            role = self._layer_roles.get(layer_id, card.role)
+            card.set_role(role)
+
     def _on_layer_role_changed(self, path: str, role: str) -> None:
-        """接收文件芯片的角色选择，并持久化到当前任务。"""
+        """按文件路径更新角色，保留给旧的窗口调用。"""
         if self._task is None:
             return
         try:
@@ -1057,7 +1059,7 @@ class MainWindow(QMainWindow):
             panel.reset_for_task_switch()
             panel.set_conversations([], None)
             panel.set_messages([])
-            panel.set_attached_layers([])
+            panel.set_available_files([])
             panel.set_history([], None)
             panel.set_history_messages([], title="")
             return
@@ -1450,11 +1452,13 @@ class MainWindow(QMainWindow):
             entry.layer.display_name,
             entry.composition,
             visible=entry.visible,
+            role=self._layer_roles.get(entry.layer.layer_id, entry.layer.role),
             parent=self.layer_container,
         )
         card.selectRequested.connect(self.select_layer)
         card.visibilityToggled.connect(self._toggle_layer_visibility)
         card.removeRequested.connect(self._remove_layer)
+        card.roleChanged.connect(self._on_layer_card_role_changed)
         card.set_selected(entry.layer.layer_id == self._current_layer_id)
         self._cards[entry.layer.layer_id] = card
         insert_at = max(0, self.layer_layout.count() - 2)
@@ -2067,7 +2071,9 @@ class MainWindow(QMainWindow):
             registered.append(layer)
             if first_preview is None:
                 first_preview = (layer, preview)
-        self.run_summary.set_summary(list(result.summary_lines), expand=True)
+        self.conversation_panel.add_result_summary(
+            list(result.summary_lines), title=f"{result.name} 已完成"
+        )
         self._refresh_layers()
         if registered and first_preview is not None:
             self.select_layer(first_preview[0].layer_id, force=True)
@@ -2105,7 +2111,9 @@ class MainWindow(QMainWindow):
         self._entries[layer.layer_id] = entry
         self._add_layer_card(entry)
         self._last_ndvi_result = result
-        self.run_summary.set_summary(list(result.summary_lines), expand=True)
+        self.conversation_panel.add_result_summary(
+            list(result.summary_lines), title="NDVI 已完成"
+        )
         self._refresh_layers()
         self.select_layer(layer.layer_id, force=True)
         self._refresh_conversation_context()
@@ -2313,8 +2321,8 @@ class MainWindow(QMainWindow):
             "4. 「处理 → 大气校正 / 正射 / 配准」使用统一算法登记表，并在后台线程调用已有工具；"
             "6S 在当前平台不可用时会明确提示「当前平台不可用 / 需自备 6S」。\n"
             "5. 指数、定标、对齐与整景结果都写入任务 results/，不覆盖原图；结果会登记为新图层。\n"
-            "6. 工具栏「对比」可在结果与来源之间切换分屏或滑动模式；右侧「这次用了什么」列出角色、"
-            "网格、定标与输出路径。\n"
+            "6. 工具栏「对比」可在结果与来源之间切换分屏或滑动模式；处理完成后，"
+            "对应结果消息下方可展开「这次用了什么」查看角色、网格、定标与输出路径。\n"
             "7. 「处理 → 生成报告…」把报告写入任务 reports/，可在内嵌预览或本机默认应用中打开。\n"
             f"8. {self._model_unavailable_reason() if not self._model_available else '已配置 MODEL，可在右侧对话中让助手调用已注册工具；输入 @ 可把任务文件选入本轮上下文。'}\n"
             "9. 每段对话保存在任务文件夹的 conversations/ 中，可在「历史」回看；"

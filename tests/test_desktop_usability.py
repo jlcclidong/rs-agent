@@ -12,7 +12,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QLabel, QLineEdit  # noqa: E402
+from PySide6.QtWidgets import QComboBox, QLabel, QLineEdit  # noqa: E402
 
 from rs_agent.desktop import (  # noqa: E402
     create_task,
@@ -31,9 +31,13 @@ from rs_agent.desktop.app import (  # noqa: E402
     main as desktop_main,
 )
 from rs_agent.desktop.canvas import LayerCard  # noqa: E402
+from rs_agent.desktop.conversations import ConversationMessage  # noqa: E402
 from rs_agent.desktop.env import normalize_proxy_url, update_env_file  # noqa: E402
 from rs_agent.desktop.main_window import MainWindow  # noqa: E402
-from rs_agent.desktop.panels import _render_message_content  # noqa: E402
+from rs_agent.desktop.panels import (  # noqa: E402
+    RunSummaryPanel,
+    _render_message_content,
+)
 from rs_agent.desktop.settings_dialog import (  # noqa: E402
     ModelSettingsDialog,
     load_model_settings,
@@ -288,6 +292,13 @@ def test_conversation_is_wider_and_supports_at_file_selection(
         qapp.processEvents()  # type: ignore[attr-defined]
         assert "@at-file.tif" in input_box.toPlainText()
         assert panel.mentioned_paths() == [str(source.resolve())]
+        # 引用文件只以可关闭芯片贴在输入组合框内，不再自动铺满全部任务图层。
+        assert panel.reference_container.isVisible()
+        chip_texts = [label.text() for label in panel.attached_labels]
+        assert len(chip_texts) == 1
+        assert "at-file.tif" in chip_texts[0]
+        assert not hasattr(panel, "role_combo")
+        assert not hasattr(panel, "attached_scroll")
         context = window.build_current_context(panel.mentioned_paths())
         assert "本轮 @ 选入的文件" in context
         assert "@at-file.tif" in context
@@ -361,19 +372,23 @@ def test_switching_task_resets_mentions_and_attachment_chips(
         qapp.processEvents()  # type: ignore[attr-defined]
 
         panel = window.conversation_panel
+        a_one_name = a_one.name
+        a_two_name = a_two.name
         panel.conversation_input.setPlainText("@")
         qapp.processEvents()  # type: ignore[attr-defined]
         assert panel.mention_list.isVisible()
         assert panel.mention_list.count() == 2
         panel.select_mention(0)
         qapp.processEvents()  # type: ignore[attr-defined]
-        assert panel.mentioned_paths()
+        selected_path = panel.mentioned_paths()[0]
+        selected_name = Path(selected_path).name
 
-        a_one_name = a_one.name
-        a_two_name = a_two.name
+        # 只有本轮 @ 选入的文件才成为引用芯片，任务里其它文件只留在候选中。
         chip_texts = [label.text() for label in panel.attached_labels]
-        assert any(a_one_name in text for text in chip_texts)
-        assert any(a_two_name in text for text in chip_texts)
+        assert len(chip_texts) == 1
+        assert selected_name in chip_texts[0]
+        available_names = {name for name, _path, _role in panel.available_files()}
+        assert {a_one_name, a_two_name} <= available_names
 
         window.create_task_in(workspace_b, "任务 B", task_id="task-b")
         qapp.processEvents()  # type: ignore[attr-defined]
@@ -382,16 +397,18 @@ def test_switching_task_resets_mentions_and_attachment_chips(
         assert panel.mentioned_paths() == []
         assert panel.mention_list.count() == 0
         assert not panel.mention_list.isVisible()
-        chip_texts = [label.text() for label in panel.attached_labels]
-        assert not any(a_one_name in text for text in chip_texts)
-        assert not any(a_two_name in text for text in chip_texts)
+        assert panel.attached_labels == []
+        assert not panel.reference_container.isVisible()
+        available_names = {name for name, _path, _role in panel.available_files()}
+        assert b_source.name in available_names
+        assert a_one_name not in available_names
+        assert a_two_name not in available_names
         container_texts = [
             label.text()
-            for label in panel.attached_container.findChildren(QLabel)
+            for label in panel.reference_container.findChildren(QLabel)
         ]
         assert not any(a_one_name in text for text in container_texts)
         assert not any(a_two_name in text for text in container_texts)
-        assert any(b_source.name in text for text in chip_texts)
 
         # 新任务里重新输入 @，候选只能来自任务 B。
         panel.conversation_input.setPlainText("@")
@@ -408,18 +425,224 @@ def test_switching_task_resets_mentions_and_attachment_chips(
         panel.select_mention(0)
         assert panel.mentioned_paths() == [str(b_source.resolve())]
 
-        # 切到空任务：芯片只剩提示，候选列表清空且隐藏。
+        # 切到空任务：组合框内没有旧文件芯片，候选隐藏且为空，也不显示旧占位提示。
         window.create_task_in(empty_workspace, "空任务", task_id="empty-task")
         qapp.processEvents()  # type: ignore[attr-defined]
         assert panel.input_text() == ""
         assert panel.mentioned_paths() == []
         assert panel.mention_list.count() == 0
         assert not panel.mention_list.isVisible()
-        empty_texts = [label.text() for label in panel.attached_labels]
-        assert any("未挂上文件" in text for text in empty_texts)
-        assert not any(a_one_name in text for text in empty_texts)
-        assert not any(a_two_name in text for text in empty_texts)
-        assert not any(b_source.name in text for text in empty_texts)
+        assert panel.attached_labels == []
+        assert not panel.reference_container.isVisible()
+        assert panel.available_files() == []
+        assert "未挂上文件" not in panel.model_status_label.text()
+        container_texts = [
+            label.text()
+            for label in panel.reference_container.findChildren(QLabel)
+        ]
+        assert not any(a_one_name in text for text in container_texts)
+        assert not any(a_two_name in text for text in container_texts)
+        assert not any(b_source.name in text for text in container_texts)
+    finally:
+        window.close()
+
+
+def test_conversation_keeps_messages_above_composer_without_attachment_bar(
+    tmp_path: Path, qapp: object
+) -> None:
+    """消息流在上、输入组合框在下，中间不再夹附件条或角色下拉。"""
+    source = tmp_path / "layout.tif"
+    _write_sample(source)
+    window = MainWindow(
+        workspace_root=tmp_path / "workspace", model_available_override=True
+    )
+    try:
+        window.resize(1440, 900)
+        window.show()
+        window.open_raster(source)
+        qapp.processEvents()  # type: ignore[attr-defined]
+        panel = window.conversation_panel
+
+        assert panel.transcript_scroll.geometry().bottom() <= panel.composer.geometry().top()
+        assert panel.model_status_label.geometry().bottom() <= panel.composer.geometry().top()
+        assert panel.composer.parent() is panel.widget(0)
+        assert panel.transcript_scroll.parent() is panel.widget(0)
+        assert not hasattr(panel, "attached_scroll")
+        assert not panel.findChildren(QComboBox)
+        assert not any(
+            "未挂上文件" in label.text()
+            for label in panel.composer.findChildren(QLabel)
+        )
+    finally:
+        window.close()
+
+
+def test_composer_uses_plain_placeholder_and_internal_send_button(
+    tmp_path: Path, qapp: object
+) -> None:
+    """组合框使用白话占位符，发送按钮位于输入区右下角而不是中间工具条。"""
+    source = tmp_path / "composer.tif"
+    _write_sample(source)
+    window = MainWindow(
+        workspace_root=tmp_path / "workspace", model_available_override=True
+    )
+    try:
+        window.show()
+        window.open_raster(source)
+        qapp.processEvents()  # type: ignore[attr-defined]
+        panel = window.conversation_panel
+        placeholder = panel.conversation_input.placeholderText()
+        assert "询问关于当前影像的问题" in placeholder
+        assert "输入 @ 引用文件" in placeholder
+        assert panel.send_button.parent() is panel.composer
+        assert panel.conversation_input.parent() is panel.composer
+        assert panel.reference_container.parent() is panel.composer
+        assert panel.send_button.geometry().bottom() <= panel.composer.height()
+    finally:
+        window.close()
+
+
+def test_composer_input_grows_with_content_and_stops_at_max(
+    tmp_path: Path, qapp: object
+) -> None:
+    """文本区随内容增高，长文本到上限后不再超过最大高度。"""
+    window = MainWindow(
+        workspace_root=tmp_path / "workspace", model_available_override=True
+    )
+    try:
+        window.show()
+        qapp.processEvents()  # type: ignore[attr-defined]
+        panel = window.conversation_panel
+        input_box = panel.conversation_input
+        initial_height = input_box.height()
+        assert initial_height >= panel.INPUT_MIN_HEIGHT
+        input_box.setPlainText("\n".join(f"第 {row} 行" for row in range(12)))
+        qapp.processEvents()  # type: ignore[attr-defined]
+        assert input_box.height() > initial_height
+        assert input_box.height() <= panel.INPUT_MAX_HEIGHT
+    finally:
+        window.close()
+
+
+def test_reference_chip_can_be_closed_and_removes_mention(
+    tmp_path: Path, qapp: object
+) -> None:
+    """引用芯片可关闭，关闭后 mentioned_paths 不再包含该文件。"""
+    source = tmp_path / "引用.tif"
+    _write_sample(source)
+    window = MainWindow(
+        workspace_root=tmp_path / "workspace", model_available_override=True
+    )
+    try:
+        window.show()
+        window.open_raster(source)
+        qapp.processEvents()  # type: ignore[attr-defined]
+        panel = window.conversation_panel
+        panel.conversation_input.setPlainText("@")
+        qapp.processEvents()  # type: ignore[attr-defined]
+        panel.select_mention(0)
+        qapp.processEvents()  # type: ignore[attr-defined]
+        path = str(source.resolve())
+        assert panel.mentioned_paths() == [path]
+        chip = panel.reference_chip(path)
+        assert chip is not None
+        chip.close_button.click()  # type: ignore[attr-defined]
+        qapp.processEvents()  # type: ignore[attr-defined]
+        assert panel.mentioned_paths() == []
+        assert panel.attached_labels == []
+        assert not panel.reference_container.isVisible()
+    finally:
+        window.close()
+
+
+def test_empty_conversation_tabs_have_no_extra_plus(
+    tmp_path: Path, qapp: object
+) -> None:
+    """空任务没有单独的「＋」标签，新对话仍由标题栏按钮触发。"""
+    window = MainWindow(workspace_root=tmp_path / "workspace")
+    try:
+        panel = window.conversation_panel
+        panel.set_conversations([], None)
+        assert panel.conversation_tabs.count() == 0
+        assert not panel.conversation_tabs.isVisible()
+
+        window.create_task_in(tmp_path / "任务", "新任务", task_id="tabs")
+        first = window.new_conversation()
+        assert first is not None
+        texts = [
+            panel.conversation_tabs.tabText(index)
+            for index in range(panel.conversation_tabs.count())
+        ]
+        assert texts and "＋" not in texts
+        panel.new_conversation_button.click()
+        qapp.processEvents()  # type: ignore[attr-defined]
+        assert window.current_conversation_id != first.conversation_id
+        assert panel.conversation_tabs.count() == 2
+    finally:
+        window.close()
+
+
+def test_model_status_text_appears_only_once_in_right_panel(
+    qapp: object,
+) -> None:
+    """右侧面板只在输入组合框上方显示一条模型状态。"""
+    window = MainWindow(model_available_override=True)
+    try:
+        labels = [label.text() for label in window.right_panel.findChildren(QLabel)]
+        assert sum("模型已配置" in text for text in labels) == 1
+        assert sum("密钥只从环境读取" in text for text in labels) == 1
+    finally:
+        window.close()
+
+
+def test_run_summary_attaches_to_result_message_and_task_switch_clears(
+    tmp_path: Path, qapp: object
+) -> None:
+    """「这次用了什么」附在结果消息下，不是输入框底栏；切任务后旧摘要消失。"""
+    window = MainWindow(
+        workspace_root=tmp_path / "workspace", model_available_override=True
+    )
+    try:
+        window.show()
+        window.create_task_in(tmp_path / "任务A", "任务 A", task_id="summary-a")
+        panel = window.conversation_panel
+        panel.set_messages(
+            [
+                ConversationMessage(
+                    "assistant",
+                    "已经完成 **NDVI** 计算。",
+                    "2026-01-01T00:00:00+00:00",
+                )
+            ]
+        )
+        qapp.processEvents()  # type: ignore[attr-defined]
+        assert panel.message_widgets
+        assert "<strong>NDVI</strong>" in panel.message_widgets[-1].content_label.text()
+        assert "**NDVI**" not in panel.message_widgets[-1].content_label.text()
+
+        view = panel.add_result_summary(
+            ["角色：红光 B1 / 近红外 B2", "输出：results/ndvi.tif"],
+            title="NDVI 已完成",
+        )
+        qapp.processEvents()  # type: ignore[attr-defined]
+        assert view is not None and view.summary_panel is not None
+        assert panel.run_summaries == [view.summary_panel]
+        assert not panel.composer.findChildren(RunSummaryPanel)
+        summary = view.summary_panel
+        assert "这次用了什么" in summary.toggle_button.text()
+        summary.toggle_button.click()
+        qapp.processEvents()  # type: ignore[attr-defined]
+        assert summary.body.isVisible()
+        assert "输出" in summary.body.toPlainText()
+
+        window.create_task_in(tmp_path / "任务B", "任务 B", task_id="summary-b")
+        qapp.processEvents()  # type: ignore[attr-defined]
+        assert panel.run_summaries == []
+        assert not panel.transcript_container.findChildren(RunSummaryPanel)
+        right_text = " ".join(
+            label.text() for label in window.right_panel.findChildren(QLabel)
+        )
+        assert "完成一次 NDVI 后" not in right_text
     finally:
         window.close()
 

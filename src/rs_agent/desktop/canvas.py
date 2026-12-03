@@ -16,6 +16,7 @@ from PySide6.QtGui import (
     QPen,
 )
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -28,6 +29,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from rs_agent.desktop.ndvi_workflow import ROLE_LABELS
 from rs_agent.desktop.preview import Preview
 from rs_agent.desktop.theme import (
     CANVAS,
@@ -147,6 +149,7 @@ class LayerCard(QFrame):
     selectRequested = Signal(str)
     visibilityToggled = Signal(str, bool)
     removeRequested = Signal(str)
+    roleChanged = Signal(str, str)
 
     def __init__(
         self,
@@ -155,12 +158,14 @@ class LayerCard(QFrame):
         subtitle: str,
         *,
         visible: bool = True,
+        role: str = "input",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self.layer_id = layer_id
         self._selected = False
         self._visible = visible
+        self._role = role
         self.setObjectName("LayerCard")
         self.setCursor(Qt.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -191,6 +196,18 @@ class LayerCard(QFrame):
         text_box.addWidget(self.subtitle_label)
         layout.addLayout(text_box, 1)
 
+        # 角色只在左侧图层卡片上选择；下拉框自己处理点击，不会触发卡片的选中/拖动。
+        self.role_combo = QComboBox(self)
+        self.role_combo.setObjectName("CardRoleCombo")
+        self.role_combo.setCursor(Qt.ArrowCursor)
+        self.role_combo.setFocusPolicy(Qt.StrongFocus)
+        self.role_combo.setToolTip("指定该文件在指数计算中的角色")
+        self.role_combo.setMinimumWidth(62)
+        self.role_combo.setMaximumWidth(88)
+        self.role_combo.currentIndexChanged.connect(self._on_role_changed)
+        layout.addWidget(self.role_combo, 0, Qt.AlignVCenter)
+        self.set_role(role)
+
         self.set_visible(visible)
         self.set_selected(False)
 
@@ -198,6 +215,35 @@ class LayerCard(QFrame):
     def visible(self) -> bool:
         """图层当前是否可见。"""
         return self._visible
+
+    @property
+    def role(self) -> str:
+        """图层当前的角色标识。"""
+        return self._role
+
+    def set_role(self, role: str) -> None:
+        """同步卡片角色下拉框，不触发角色变更信号。"""
+        self._role = role
+        self.role_combo.blockSignals(True)
+        self.role_combo.clear()
+        current_index = -1
+        for index, (item_role, label) in enumerate(ROLE_LABELS.items()):
+            self.role_combo.addItem(label, item_role)
+            if item_role == role:
+                current_index = index
+        if role not in ROLE_LABELS:
+            self.role_combo.addItem(role, role)
+            current_index = self.role_combo.count() - 1
+        if current_index < 0:
+            current_index = 0
+        self.role_combo.setCurrentIndex(current_index)
+        self.role_combo.blockSignals(False)
+
+    def _on_role_changed(self, _index: int) -> None:
+        role = self.role_combo.currentData()
+        if isinstance(role, str) and role:
+            self._role = role
+            self.roleChanged.emit(self.layer_id, role)
 
     def set_subtitle(self, text: str) -> None:
         """更新合成方式字幕。"""

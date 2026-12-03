@@ -218,8 +218,10 @@ def test_no_model_disables_conversation_but_keeps_workspace_usable(
         assert "compute_ndvi" in context
         assert "已挂上的文件" in context
 
-        attached_text = " ".join(label.text() for label in panel.attached_labels)
-        assert "no-model.tif" in attached_text
+        available_text = " ".join(
+            name for name, _path, _role in panel.available_files()
+        )
+        assert "no-model.tif" in available_text
     finally:
         window.close()
 
@@ -297,10 +299,10 @@ def test_new_conversation_keeps_task_layers_and_context(
         context = window.build_current_context()
         assert "shared.tif" in context
         assert str(source.resolve()) in context
-        attached_text = " ".join(
-            label.text() for label in window.conversation_panel.attached_labels
+        available_text = " ".join(
+            name for name, _path, _role in window.conversation_panel.available_files()
         )
-        assert "shared.tif" in attached_text
+        assert "shared.tif" in available_text
     finally:
         window.close()
 

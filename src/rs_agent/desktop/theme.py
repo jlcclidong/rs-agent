@@ -330,6 +330,55 @@ QTextEdit {{
     border-radius: 5px;
     color: {TEXT};
 }}
+/* 右侧输入组合框：引用芯片、文本区和右下角发送按钮同属一个外观。 */
+#Composer {{
+    background: {PANEL_RAISED};
+    border: 1px solid {BORDER};
+    border-radius: 8px;
+}}
+#Composer QTextEdit#conversation_input {{
+    background: transparent;
+    border: none;
+    padding: 2px 4px;
+}}
+#ReferenceContainer {{
+    background: transparent;
+}}
+#ChipClose {{
+    background: transparent;
+    border: none;
+    color: {TEXT_FAINT};
+    font-size: 13px;
+    min-width: 16px;
+    max-width: 16px;
+    min-height: 16px;
+    max-height: 16px;
+    padding: 0;
+}}
+#ChipClose:hover {{
+    color: {TEXT};
+}}
+#ComposerStatus {{
+    color: {TEXT_FAINT};
+    font-size: 11px;
+}}
+#MessageScroll {{
+    background: {PANEL_RAISED};
+    border: 1px solid {BORDER};
+    border-radius: 5px;
+}}
+#MessageContainer, #MessageView {{
+    background: transparent;
+}}
+#MessageRole {{
+    background: transparent;
+    font-size: 11px;
+}}
+#MessageBody {{
+    background: transparent;
+    color: {TEXT};
+    font-size: 12px;
+}}
 
 /* 滚动区 */
 QScrollArea {{
@@ -526,6 +575,26 @@ QSplitter#CompareSplitter::handle:hover, QSplitter#CompareSplitter::handle:press
     min-height: 16px;
     max-height: 20px;
     font-size: 10px;
+}}
+#CardRoleCombo {{
+    background: {PANEL};
+    border: 1px solid {BORDER};
+    border-radius: 5px;
+    color: {SAGE_BRIGHT};
+    padding: 0 14px 0 4px;
+    min-height: 18px;
+    max-height: 22px;
+    font-size: 10px;
+}}
+#CardRoleCombo:hover {{
+    border-color: {SAGE_DARK};
+}}
+#CardRoleCombo QAbstractItemView {{
+    background: {PANEL_RAISED};
+    border: 1px solid {BORDER};
+    color: {TEXT_MUTED};
+    selection-background-color: {SAGE_WASH};
+    selection-color: {TEXT};
 }}
 #RoleCombo:hover {{
     border-color: {SAGE_DARK};

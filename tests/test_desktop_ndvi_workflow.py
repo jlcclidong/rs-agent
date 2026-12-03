@@ -19,6 +19,7 @@ from PySide6.QtCore import QThread  # noqa: E402
 
 from rs_agent.desktop import main_window as main_window_module  # noqa: E402
 from rs_agent.desktop import compute_worker as compute_worker_module  # noqa: E402
+from rs_agent.desktop.canvas import LayerCard  # noqa: E402
 from rs_agent.desktop.compute_worker import NdviComputeWorker  # noqa: E402
 from rs_agent.desktop.conversation_context import capability_text  # noqa: E402
 from rs_agent.desktop.grid_preflight import compare_grids  # noqa: E402
@@ -33,7 +34,6 @@ from rs_agent.desktop.ndvi_workflow import (  # noqa: E402
     execute_ndvi_job,
     infer_ndvi_selection,
 )
-from rs_agent.desktop.panels import ConversationPanel  # noqa: E402
 from rs_agent.desktop.raster_metadata import read_raster_metadata  # noqa: E402
 from rs_agent.desktop.tasks import (  # noqa: E402
     create_task,
@@ -359,26 +359,22 @@ def test_ndvi_worker_runs_in_qthread_and_gui_does_not_compute(
 
 
 def test_chip_role_selection_emits_red_and_nir(qapp: object) -> None:
-    """文件芯片可以显示多个文件并为每个文件选择角色。"""
-    panel = ConversationPanel()
-    panel.set_attached_layers(
-        [
-            ("红光.tif", "/tmp/red.tif", "input"),
-            ("近红外.tif", "/tmp/nir.tif", "input"),
-        ]
-    )
+    """左侧图层卡片的角色下拉可以分别选出红光与近红外。"""
+    red_card = LayerCard("red", "红光.tif", "单波段", role="input")
+    nir_card = LayerCard("nir", "近红外.tif", "单波段", role="input")
     changes: list[tuple[str, str]] = []
-    panel.layerRoleChanged.connect(lambda path, role: changes.append((path, role)))
+    red_card.roleChanged.connect(lambda layer_id, role: changes.append((layer_id, role)))
+    nir_card.roleChanged.connect(lambda layer_id, role: changes.append((layer_id, role)))
 
-    red_combo = panel.role_combo("/tmp/red.tif")
-    nir_combo = panel.role_combo("/tmp/nir.tif")
-    assert red_combo is not None and nir_combo is not None
-    red_combo.setCurrentIndex(red_combo.findData("red"))
-    nir_combo.setCurrentIndex(nir_combo.findData("nir"))
+    red_card.role_combo.setCurrentIndex(red_card.role_combo.findData("red"))
+    nir_card.role_combo.setCurrentIndex(nir_card.role_combo.findData("nir"))
 
-    assert ("/tmp/red.tif", "red") in changes
-    assert ("/tmp/nir.tif", "nir") in changes
-    panel.close()
+    assert ("red", "red") in changes
+    assert ("nir", "nir") in changes
+    assert red_card.role == "red"
+    assert nir_card.role == "nir"
+    red_card.close()
+    nir_card.close()
 
 
 def test_wizard_preflight_and_calibration_choices(tmp_path: Path, qapp: object) -> None:
@@ -466,7 +462,11 @@ def test_window_registers_ndvi_result_and_enables_comparison(
         assert window.current_layer.role == "result"
         assert Path(window.current_layer.path).parent == task.results_dir
         assert (_digest(red), _digest(nir)) == before
-        assert "输出" in window.run_summary.body.toPlainText()
+        panel = window.conversation_panel
+        assert panel.run_summaries
+        assert "输出" in panel.run_summaries[-1].body.toPlainText()
+        assert not panel.composer.findChildren(type(panel.run_summaries[-1]))
+        assert "完成一次 NDVI 后" not in panel.run_summaries[-1].body.toPlainText()
         assert window.compare_button.isEnabled()
         window.compare_button.setChecked(True)
         qapp.processEvents()  # type: ignore[attr-defined]
@@ -520,7 +520,7 @@ def test_tool_signatures_and_assert_same_grid_remain_strict(tmp_path: Path) -> N
 def test_window_chip_roles_persist_and_prefill_wizard(
     tmp_path: Path, qapp: object
 ) -> None:
-    """窗口里的文件芯片能把红光/近红外角色写回任务，并用于下一次预填。"""
+    """左侧图层卡片能把红光/近红外角色写回任务，并用于下一次预填。"""
     first = tmp_path / "a.tif"
     second = tmp_path / "b.tif"
     write_tif(first, np.full((1, 16, 20), 0.2, dtype=np.float32))
@@ -529,24 +529,27 @@ def test_window_chip_roles_persist_and_prefill_wizard(
     window = MainWindow(workspace_root=tmp_path / "workspace")
     try:
         window.create_task_in(tmp_path / "workspace", "角色任务", task_id="roles")
-        window.open_raster(first)
-        window.open_raster(second)
+        first_layer = window.open_raster(first)
+        second_layer = window.open_raster(second)
         task = window.current_task
         assert task is not None
-        panel = window.conversation_panel
+        assert not hasattr(window.conversation_panel, "role_combo")
 
-        first_combo = panel.role_combo(str(first.resolve()))
-        second_combo = panel.role_combo(str(second.resolve()))
-        assert first_combo is not None and second_combo is not None
-        # 刷新芯片后下拉框会重建，因此每次重新取一次是必要的。
-        first_combo.setCurrentIndex(first_combo.findData("red"))
-        second_combo = panel.role_combo(str(second.resolve()))
-        assert second_combo is not None
-        second_combo.setCurrentIndex(second_combo.findData("nir"))
+        first_card = window._cards[first_layer.layer_id]
+        second_card = window._cards[second_layer.layer_id]
+        first_card.role_combo.setCurrentIndex(first_card.role_combo.findData("red"))
+        second_card = window._cards[second_layer.layer_id]
+        second_card.role_combo.setCurrentIndex(second_card.role_combo.findData("nir"))
         qapp.processEvents()  # type: ignore[attr-defined]
 
         roles = {Path(layer.path).name: layer.role for layer in list_layers(task)}
         assert roles == {"a.tif": "red", "b.tif": "nir"}
+        # 同一任务内改角色不应清掉用户正在输入的草稿。
+        window.conversation_panel.conversation_input.setPlainText("保留这段草稿")
+        first_card = window._cards[first_layer.layer_id]
+        first_card.role_combo.setCurrentIndex(first_card.role_combo.findData("input"))
+        assert window.conversation_panel.input_text() == "保留这段草稿"
+        first_card.role_combo.setCurrentIndex(first_card.role_combo.findData("red"))
         suggestion = infer_ndvi_selection(list_layers(task))
         assert suggestion.red is not None and suggestion.nir is not None
         assert suggestion.red.path == str(first.resolve())
