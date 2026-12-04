@@ -10,8 +10,9 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtCore import Qt  # noqa: E402
-from PySide6.QtWidgets import QFrame, QLabel  # noqa: E402
+from PySide6.QtCore import QEvent, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QMouseEvent  # noqa: E402
+from PySide6.QtWidgets import QFrame, QLabel, QPushButton  # noqa: E402
 
 from rs_agent.desktop.main_window import MainWindow  # noqa: E402
 from rs_agent.desktop.theme import (  # noqa: E402
@@ -51,17 +52,39 @@ def _write_four_band(path: Path) -> None:
     write_tif(path, data)
 
 
+def _mouse_event(
+    event_type: object,
+    position: QPointF,
+    button: object,
+    buttons: object,
+) -> QMouseEvent:
+    """构造画布鼠标事件，直接验证拖动逻辑，不依赖真实窗口系统。"""
+    return QMouseEvent(
+        event_type,  # type: ignore[arg-type]
+        position,
+        position,
+        position,
+        button,  # type: ignore[arg-type]
+        buttons,  # type: ignore[arg-type]
+        Qt.NoModifier,
+    )
+
+
 def test_navigation_controls_share_segmented_container(
     tmp_path: Path, qapp: object
 ) -> None:
-    """平移/缩小/放大/适应同属一个圆角分段容器，默认选中平移。"""
+    """导航段只剩缩小/放大/适应；有预览时拖动画布仍可平移。"""
     config_dir = tmp_path / "config"
     _prepare(qapp, config_dir)
     window = MainWindow(workspace_root=tmp_path / "workspace")
     try:
         assert window.nav_group.objectName() == "ToolbarSegment"
+        assert not hasattr(window, "pan_button")
+
+        nav_buttons = window.nav_group.findChildren(QPushButton)
+        assert {button.text() for button in nav_buttons} == {"－", "＋", "适应"}
+        assert "平移" not in {button.text() for button in nav_buttons}
         for button in (
-            window.pan_button,
             window.zoom_out_button,
             window.zoom_in_button,
             window.fit_button,
@@ -69,9 +92,11 @@ def test_navigation_controls_share_segmented_container(
             assert button.parent() is window.nav_group
             assert button.objectName() == "ToolButton"
 
-        assert window.pan_button.isCheckable()
-        assert window.pan_button.isChecked()
-        assert window.canvas.cursor().shape() == Qt.OpenHandCursor
+        # 「平移」右侧的段内竖线一并删除，只剩三个按钮之间的两条。
+        separators = window.nav_group.findChildren(
+            QFrame, "ToolbarSegmentDivider"
+        )
+        assert len(separators) == 2
 
         palette = current_palette()
         toolbar_qss = _toolbar_qss(palette)
@@ -79,6 +104,37 @@ def test_navigation_controls_share_segmented_container(
         assert palette.sage_wash in toolbar_qss
         assert palette.sage_dark in toolbar_qss
         assert palette.panel_raised in toolbar_qss
+
+        # 还没有预览时，不应因为旧的「默认选中平移」而显示开放手形。
+        assert window.canvas.cursor().shape() != Qt.OpenHandCursor
+
+        # 打开影像后，左键按下、移动、松开仍然平移画面，并保持手形光标。
+        source = tmp_path / "nav.tif"
+        data = np.linspace(0, 1000, 60 * 80, dtype=np.float32).reshape(1, 60, 80)
+        write_tif(source, data)
+        window.resize(900, 700)
+        window.show()
+        qapp.processEvents()  # type: ignore[attr-defined]
+        window.open_raster(source)
+        qapp.processEvents()  # type: ignore[attr-defined]
+
+        canvas = window.canvas
+        assert canvas.cursor().shape() == Qt.OpenHandCursor
+        start = QPointF(40.0, 40.0)
+        end = QPointF(76.0, 65.0)
+        canvas.mousePressEvent(
+            _mouse_event(QEvent.MouseButtonPress, start, Qt.LeftButton, Qt.LeftButton)
+        )
+        assert canvas.cursor().shape() == Qt.ClosedHandCursor
+        canvas.mouseMoveEvent(
+            _mouse_event(QEvent.MouseMove, end, Qt.NoButton, Qt.LeftButton)
+        )
+        canvas.mouseReleaseEvent(
+            _mouse_event(QEvent.MouseButtonRelease, end, Qt.LeftButton, Qt.NoButton)
+        )
+        assert canvas._pan == end - start
+        assert canvas.cursor().shape() == Qt.OpenHandCursor
+        assert canvas.cursor().shape() != Qt.ArrowCursor
     finally:
         window.close()
 

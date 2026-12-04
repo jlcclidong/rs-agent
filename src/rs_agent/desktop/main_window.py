@@ -447,23 +447,13 @@ class MainWindow(QMainWindow):
         bar.setContentsMargins(10, 7, 10, 7)
         bar.setSpacing(4)
 
-        # 导航段：平移、缩小、放大、适应共用一个圆角底，像一段式开关；
-        # 当前工具（默认平移）沿用 #ToolButton:checked 的鼠尾草浅洗高亮。
+        # 导航段：缩小、放大、适应共用一个圆角底，像一段式开关。
+        # 平移不再作为可勾选按钮，改为直接按住画布拖动。
         self.nav_group = QFrame(toolbar)
         self.nav_group.setObjectName("ToolbarSegment")
         nav_layout = QHBoxLayout(self.nav_group)
         nav_layout.setContentsMargins(2, 2, 2, 2)
         nav_layout.setSpacing(0)
-
-        self.pan_button = QPushButton("平移", self.nav_group)
-        self.pan_button.setObjectName("ToolButton")
-        self.pan_button.setCheckable(True)
-        self.pan_button.setToolTip("按住画面拖动平移")
-        self.pan_button.setCursor(Qt.PointingHandCursor)
-        nav_layout.addWidget(self.pan_button)
-        nav_layout.addWidget(
-            self._toolbar_separator(self.nav_group), 0, Qt.AlignVCenter
-        )
 
         self.zoom_out_button = QPushButton("－", self.nav_group)
         self.zoom_out_button.setObjectName("ToolButton")
@@ -611,7 +601,6 @@ class MainWindow(QMainWindow):
         status_layout.addWidget(grip, 0, Qt.AlignRight | Qt.AlignBottom)
         layout.addWidget(status)
 
-        self.pan_button.toggled.connect(self._on_pan_toggled)
         self.zoom_in_button.clicked.connect(self.canvas.zoom_in)
         self.zoom_out_button.clicked.connect(self.canvas.zoom_out)
         self.fit_button.clicked.connect(self.canvas.fit_to_window)
@@ -623,8 +612,6 @@ class MainWindow(QMainWindow):
         self.canvas.cursorLeft.connect(self._on_canvas_cursor_left)
         self.canvas.zoomChanged.connect(self._on_canvas_zoom)
         self.export_button.clicked.connect(self._export_dialog)
-        # 默认选中平移；放在 toggled 连接之后，顺带把画布光标同步为手形。
-        self.pan_button.setChecked(True)
         return center
 
     @staticmethod
@@ -1864,7 +1851,6 @@ class MainWindow(QMainWindow):
             self.zoom_in_button,
             self.zoom_out_button,
             self.fit_button,
-            self.pan_button,
             self.export_button,
         ):
             widget.setEnabled(enabled)
@@ -1872,9 +1858,6 @@ class MainWindow(QMainWindow):
             spin.setEnabled(enabled)
         if not enabled:
             self.status_scale.setText("")
-
-    def _on_pan_toggled(self, checked: bool) -> None:
-        self.canvas.setCursor(Qt.OpenHandCursor if checked else Qt.ArrowCursor)
 
     def _on_canvas_zoom(self, zoom: float) -> None:
         if self._current_preview is None:

@@ -388,6 +388,8 @@ class PreviewCanvas(QWidget):
         self._unit = "m" if projected else ("°" if geographic else "")
         self._image = _preview_qimage(preview)
         self.fit_to_window()
+        # 有预览时画布始终可拖动平移，用开放手形提示这一行为。
+        self.setCursor(Qt.OpenHandCursor)
 
     def clear_preview(self) -> None:
         """清除画面，回到空背景。"""
@@ -395,6 +397,7 @@ class PreviewCanvas(QWidget):
         self._image = None
         self._zoom = 1.0
         self._pan = QPointF(0.0, 0.0)
+        self.setCursor(Qt.ArrowCursor)
         self.update()
 
     def fit_to_window(self) -> None:
@@ -496,9 +499,11 @@ class PreviewCanvas(QWidget):
         self._emit_cursor_position(position)
 
     def mouseReleaseEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
-        """结束拖动。"""
+        """结束拖动；有预览时恢复开放手形，没有预览时回到箭头。"""
         self._dragging = False
-        self.setCursor(Qt.ArrowCursor)
+        self.setCursor(
+            Qt.OpenHandCursor if self._preview is not None else Qt.ArrowCursor
+        )
 
     def leaveEvent(self, event: object) -> None:  # noqa: N802 - Qt 命名
         """光标离开画布时清除坐标显示。"""
