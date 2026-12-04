@@ -163,6 +163,84 @@ test('六个评审状态由同一份清单提供，默认空态', () => {
   assert.equal(states.stateMatches('resultlike', 'plan'), false);
   assert.equal(states.stateMatches('compare', 'compare'), true);
   assert.equal(states.LABELS.compare, '分屏核对');
+  // 方案确认态必须同时显示用户气泡。
+  assert.equal(states.stateMatches('userturn', 'plan'), true);
+  assert.equal(states.stateMatches('userturn', 'plan-bands'), true);
+  assert.equal(states.stateMatches('userturn', 'result'), true);
+  assert.equal(states.stateMatches('userturn', 'compare'), true);
+  assert.equal(states.stateMatches('userturn', 'empty'), false);
+});
+
+test('plan 态显示用户气泡，水体走独立 NDWI 方案卡', () => {
+  const states = require('../renderer/states');
+  assert.ok(states.GROUPS.userturn.includes('plan'), 'userturn 必须包含 plan');
+
+  const html = fs.readFileSync(path.join(ROOT, 'renderer', 'index.html'), 'utf8');
+  const vegStart = html.indexOf('<article class="turn" data-states="userturn" data-index="ndvi">');
+  const waterStart = html.indexOf('<article class="turn" data-states="userturn" data-index="ndwi">');
+  assert.ok(vegStart >= 0, '缺少 NDVI 用户气泡');
+  assert.ok(waterStart > vegStart, '缺少 NDWI 用户气泡');
+  const vegBlock = html.slice(vegStart, waterStart);
+  const waterBlock = html.slice(waterStart, html.indexOf('</article>', waterStart));
+  assert.ok(vegBlock.includes('看看植被情况'));
+  assert.ok(waterBlock.includes('看看水体'));
+  assert.equal(waterBlock.includes('看看植被情况'), false);
+
+  const ndwiStart = html.indexOf('<article class="turn" data-states="planlike" data-index="ndwi">');
+  assert.ok(ndwiStart > 0, '缺少独立 NDWI 方案卡');
+  const ndwi = html.slice(ndwiStart, html.indexOf('</article>', ndwiStart));
+  for (const text of [
+    'NDWI，看水体',
+    '绿光 B3（560 nm），近红外 B8（842 nm）',
+    '本次不做云掩膜',
+    'NDWI = (Green − NIR) / (Green + NIR)（McFeeters）',
+    'results/NDWI_S2L2A_20260918_Changchun.tif',
+    '可以先按 NDWI 开始吗？',
+    '按 NDWI 开算',
+    '调整波段',
+    'data-command="run-ndwi"',
+    'data-command="adjust-bands"',
+  ]) {
+    assert.ok(ndwi.includes(text), `NDWI 方案卡缺少：${text}`);
+  }
+  assert.equal(ndwi.includes('NDVI，看绿度'), false, 'NDWI 方案卡不应套用 NDVI 指数文案');
+  assert.equal(ndwi.includes('data-command="run-ndvi"'), false, 'NDWI 卡不应出现 NDVI 开算按钮');
+
+  const green = /<select id="bandGreen">\s*<option>([^<]+)<\/option>/.exec(ndwi);
+  const nir = /<select id="bandNirNdwi">\s*<option>([^<]+)<\/option>/.exec(ndwi);
+  assert.ok(green, 'NDWI 缺少绿光波段选择');
+  assert.ok(nir, 'NDWI 缺少近红外波段选择');
+  assert.match(green[1], /^B3（560 nm/);
+  assert.match(nir[1], /^B8（842 nm/);
+
+  const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
+  const runStart = app.indexOf("case 'run-ndwi':");
+  const nextCase = app.indexOf("case 'adjust-bands':", runStart);
+  assert.ok(runStart > 0 && nextCase > runStart, 'app.js 缺少 run-ndwi 分支');
+  const runBlock = app.slice(runStart, nextCase);
+  assert.ok(runBlock.includes('尚未接入'));
+  assert.equal(runBlock.includes("setState('result'"), false, 'run-ndwi 不应切到 NDVI 结果态');
+  assert.ok(app.includes("case 'intent-water':"));
+  assert.ok(app.includes("setIndexMode('ndwi')"));
+  assert.equal(app.includes('同一景的方案示意'), false, '不应再提示水体方案沿用 NDVI 示意');
+});
+
+test('两套调整波段面板都有滚动露出逻辑，1480×900 下可完整显示', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'renderer', 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
+
+  for (const id of ['bandRed', 'bandNir', 'bandGreen', 'bandNirNdwi']) {
+    assert.ok(html.includes(`id="${id}"`), `缺少波段选择 ${id}`);
+    assert.ok(app.includes(`document.getElementById('${id}')`), `app.js 未绑定 ${id}`);
+  }
+  assert.ok(app.includes('function revealPlanBands()'));
+  assert.ok(app.includes('chatScroll.scrollTop = chatScroll.scrollHeight'));
+  assert.ok(app.includes('revealPlanBands();'));
+
+  const ndwiStart = html.indexOf('<article class="turn" data-states="planlike" data-index="ndwi">');
+  const ndwi = html.slice(ndwiStart, html.indexOf('</article>', ndwiStart));
+  assert.ok(ndwi.includes('data-states="planbands"'), 'NDWI 波段面板应随 plan-bands 展开');
+  assert.ok(ndwi.includes('aria-label="调整波段"'));
 });
 
 test('主界面按第二版结构组织，菜单只有文件、编辑、视图、帮助', () => {

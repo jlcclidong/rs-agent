@@ -123,12 +123,17 @@
                 <p class="prose">已打开 S2L2A_20260918_Changchun.tif（Sentinel-2 L2A，长春，<span class="nowrap">2026-09-18</span>）。当前未配置对话模型，作曲框仍可输入。可以用下面的离线指令说明你想看什么，仍会先给出方案，确认再开算。</p>
               </article>
 
-              <article class="turn" data-states="userturn">
+              <article class="turn" data-states="userturn" data-index="ndvi">
                 <p class="who">你</p>
                 <div class="bubble">看看植被情况</div>
               </article>
 
-              <article class="turn" data-states="planlike">
+              <article class="turn" data-states="userturn" data-index="ndwi">
+                <p class="who">你</p>
+                <div class="bubble">看看水体</div>
+              </article>
+
+              <article class="turn" data-states="planlike" data-index="ndvi">
                 <p class="who">助手</p>
                 <p class="prose">当前画布上已打开这景 Sentinel-2 L2A（长春，2026-09-18）。要看植被绿度和长势，我建议先算 NDVI，这是最常用的起点。如果是稀疏植被、土壤背景明显，改用 SAVI 更合适；茂密植被或比较在意大气残留时，可以用 EVI。</p>
 
@@ -176,6 +181,62 @@
                     </select>
                     <label for="bandNir">近红外</label>
                     <select id="bandNir">
+                      <option>B8（842 nm，第 4 波段）</option>
+                      <option>B8A（865 nm，第 5 波段）</option>
+                      <option>B7（783 nm，第 6 波段）</option>
+                    </select>
+                  </div>
+                </div>
+              </article>
+
+              <article class="turn" data-states="planlike" data-index="ndwi">
+                <p class="who">助手</p>
+                <p class="prose">当前画布上已打开这景 Sentinel-2 L2A（长春，2026-09-18）。要看水体范围，我建议先算 NDWI，用绿光和近红外突出水面。若更关心水体浑浊度或悬浮物，可以再考虑其他水体指数。</p>
+
+                <div class="plan">
+                  <dl class="plan-lead">
+                    <dt>数据</dt>
+                    <dd>S2L2A_20260918_Changchun.tif，当前画布上的这一景</dd>
+                    <dt>指数</dt>
+                    <dd>NDWI，看水体</dd>
+                    <dt>波段</dt>
+                    <dd>绿光 B3（560 nm），近红外 B8（842 nm）</dd>
+                    <dt>云掩膜</dt>
+                    <dd>本次不做云掩膜</dd>
+                  </dl>
+
+                  <details class="folds">
+                    <summary>计算细节</summary>
+                    <table class="detail-table">
+                      <tbody>
+                        <tr><th>公式</th><td>NDWI = (Green − NIR) / (Green + NIR)（McFeeters）</td></tr>
+                        <tr><th>DN 还原</th><td>反射率 = (DN − 1000) / 10000</td></tr>
+                        <tr><th>元数据</th><td>QUANTIFICATION_VALUE = 10000，BOA_ADD_OFFSET = −1000</td></tr>
+                        <tr><th>NoData</th><td>Float32 GeoTIFF，NoData = −9999</td></tr>
+                        <tr><th>输出路径</th><td>results/NDWI_S2L2A_20260918_Changchun.tif</td></tr>
+                      </tbody>
+                    </table>
+                  </details>
+
+                  <p class="plan-ask">可以先按 NDWI 开始吗？</p>
+                  <div class="actions">
+                    <button class="btn-primary" type="button" data-command="run-ndwi">按 NDWI 开算</button>
+                    <button class="btn-quiet" type="button" data-command="adjust-bands">调整波段</button>
+                  </div>
+                  <p class="hint">若要换一种算法，直接在下面说即可。</p>
+                </div>
+
+                <div class="band-panel" data-states="planbands" aria-label="调整波段">
+                  <h3>调整波段</h3>
+                  <div class="band-grid">
+                    <label for="bandGreen">绿光</label>
+                    <select id="bandGreen">
+                      <option>B3（560 nm，第 2 波段）</option>
+                      <option>B2（490 nm，第 1 波段）</option>
+                      <option>B4（665 nm，第 3 波段）</option>
+                    </select>
+                    <label for="bandNirNdwi">近红外</label>
+                    <select id="bandNirNdwi">
                       <option>B8（842 nm，第 4 波段）</option>
                       <option>B8A（865 nm，第 5 波段）</option>
                       <option>B7（783 nm，第 6 波段）</option>

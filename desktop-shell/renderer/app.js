@@ -23,8 +23,11 @@
   const aboutSidecar = document.getElementById('aboutSidecar');
   const aboutState = document.getElementById('aboutState');
   const aboutEnv = document.getElementById('aboutEnv');
+  const chatScroll = document.getElementById('chatScroll');
 
   let currentState = stateApi.DEFAULT_STATE;
+  // NDVI / NDWI 共用 plan / plan-bands 状态，用指数模式决定展示哪张方案卡。
+  let indexMode = 'ndvi';
   let zoom = 100;
   let toastTimer = null;
   let sidecarStatus = null;
@@ -52,14 +55,58 @@
     return stateApi.DEFAULT_STATE;
   }
 
+  function readInitialIndex() {
+    const query = new URLSearchParams(window.location.search);
+    const value = query.get('index');
+    return value === 'ndwi' ? 'ndwi' : 'ndvi';
+  }
+
   function matchesState(node) {
     return stateApi.stateMatches(node.dataset.states, currentState);
   }
 
+  function matchesIndex(node) {
+    return !node.dataset.index || node.dataset.index === indexMode;
+  }
+
   function applyStateVisibility() {
-    document.querySelectorAll('[data-states]').forEach((node) => {
-      node.hidden = !matchesState(node);
+    document.querySelectorAll('[data-states], [data-index]').forEach((node) => {
+      const stateOk = !node.dataset.states || matchesState(node);
+      node.hidden = !stateOk || !matchesIndex(node);
     });
+  }
+
+  function revealPlanBands() {
+    if (currentState !== 'plan-bands' || !chatScroll) {
+      return;
+    }
+    // 默认窗口 1480×900 下方案卡整体高于对话区，滚到底才能完整露出波段行。
+    requestAnimationFrame(() => {
+      chatScroll.scrollTop = chatScroll.scrollHeight;
+    });
+  }
+
+  function setIndexMode(next, options = {}) {
+    indexMode = next === 'ndwi' ? 'ndwi' : 'ndvi';
+    applyStateVisibility();
+    homeTitle.textContent = currentState === 'empty'
+      ? '新对话'
+      : indexMode === 'ndwi' ? '长春水体情况' : '长春植被情况';
+    if (options.updateUrl !== false) {
+      try {
+        const url = new URL(window.location.href);
+        if (indexMode === 'ndwi') {
+          url.searchParams.set('index', 'ndwi');
+        } else {
+          url.searchParams.delete('index');
+        }
+        url.searchParams.set('state', currentState);
+        url.hash = '';
+        window.history.replaceState({ state: currentState, index: indexMode }, '', url);
+      } catch {
+        // file:// 下个别环境不允许 replaceState，忽略即可。
+      }
+    }
   }
 
   function setState(next, options = {}) {
@@ -72,7 +119,9 @@
 
     const isScene = currentState !== 'empty';
     const isCompare = currentState === 'compare';
-    homeTitle.textContent = isScene ? '长春植被情况' : '新对话';
+    homeTitle.textContent = isScene
+      ? indexMode === 'ndwi' ? '长春水体情况' : '长春植被情况'
+      : '新对话';
     composerInput.placeholder = isScene
       ? composerInput.dataset.scenePlaceholder
       : '也可以先问我能做什么';
@@ -85,13 +134,19 @@
     if (options.updateUrl !== false) {
       try {
         const url = new URL(window.location.href);
+        if (indexMode === 'ndwi') {
+          url.searchParams.set('index', 'ndwi');
+        } else {
+          url.searchParams.delete('index');
+        }
         url.searchParams.set('state', currentState);
         url.hash = '';
-        window.history.replaceState({ state: currentState }, '', url);
+        window.history.replaceState({ state: currentState, index: indexMode }, '', url);
       } catch {
         // file:// 下个别环境不允许 replaceState，忽略即可。
       }
     }
+    revealPlanBands();
     if (options.announce) {
       showToast(`已切换到${LABELS[currentState]}（评审用状态，不是产品入口）`);
     }
@@ -189,8 +244,16 @@
   function runCommand(command) {
     switch (command) {
       case 'run-ndvi':
+        if (indexMode === 'ndwi') {
+          showToast('NDWI 计算尚未接入；当前停留在 NDWI 方案，未生成结果');
+          break;
+        }
         setState('result', { announce: true });
         showToast('已按 NDVI 展示算完结果；本步为示意数据，尚未执行真实计算');
+        break;
+      case 'run-ndwi':
+        // 不进入 NDVI 结果态，也不伪造 NDWI 统计。
+        showToast('NDWI 计算尚未接入；当前停留在 NDWI 方案，未生成结果');
         break;
       case 'adjust-bands':
         setState('plan-bands', { announce: true });
@@ -211,11 +274,14 @@
         }
         break;
       case 'intent-vegetation':
-        setState('plan', { announce: true });
+        setIndexMode('ndvi');
+        setState('plan', { announce: false });
+        showToast('已切换到 NDVI 植被方案');
         break;
       case 'intent-water':
-        setState('plan', { announce: true });
-        showToast('水体方案将在接入 NDWI 后启用；当前先展示同一景的方案示意');
+        setIndexMode('ndwi');
+        setState('plan', { announce: false });
+        showToast('已切换到 NDWI 水体方案');
         break;
       case 'mention':
         composerInput.focus();
@@ -276,6 +342,7 @@
   }
 
   // ---------- 初始化状态 ----------
+  indexMode = readInitialIndex();
   setState(readInitialState(), { updateUrl: false });
   setZoom(100);
 
@@ -371,7 +438,12 @@
     }
   });
 
-  for (const select of [document.getElementById('bandRed'), document.getElementById('bandNir')]) {
+  for (const select of [
+    document.getElementById('bandRed'),
+    document.getElementById('bandNir'),
+    document.getElementById('bandGreen'),
+    document.getElementById('bandNirNdwi'),
+  ]) {
     select?.addEventListener('change', () => {
       showToast('波段选择已记录为示意；真实重算将在接入影像后启用');
     });

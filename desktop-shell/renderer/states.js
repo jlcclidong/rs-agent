@@ -24,7 +24,7 @@
     history: ['nomodel', 'plan', 'plan-bands', 'result', 'compare'],
     planlike: ['plan', 'plan-bands'],
     planbands: ['plan-bands'],
-    userturn: ['plan-bands', 'result', 'compare'],
+    userturn: ['plan', 'plan-bands', 'result', 'compare'],
     resultlike: ['result', 'compare'],
     compare: ['compare'],
     nomodel: ['nomodel'],
