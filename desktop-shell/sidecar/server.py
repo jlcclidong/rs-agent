@@ -24,9 +24,11 @@ import json
 import math
 import os
 import secrets
+import struct
 import sys
 import time
 import traceback
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Mapping
@@ -511,6 +513,60 @@ def _compute_index(payload: Mapping[str, Any]) -> dict[str, Any]:
     return {"ok": True, **outcome.to_dict()}
 
 
+def _png_chunk(tag: bytes, data: bytes) -> bytes:
+    return (
+        struct.pack(">I", len(data))
+        + tag
+        + data
+        + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    )
+
+
+def _encode_png(array: Any) -> bytes:
+    """把 build_preview 返回的 uint8 灰度/RGB 数组编码成 PNG。
+
+    Chromium 的 ``<img>`` 不能直接显示 GeoTIFF，所以 /preview 在请求
+    ``png: true`` 时额外写一份可直接显示的 PNG；这里只用标准库，不新增依赖。
+    """
+    shape = tuple(int(item) for item in array.shape)
+    if len(shape) == 2:
+        height, width = shape
+        color_type = 0
+        rows = [array[row].tobytes() for row in range(height)]
+    elif len(shape) == 3 and shape[2] == 3:
+        height, width, _ = shape
+        color_type = 2
+        rows = [array[row].tobytes() for row in range(height)]
+    else:  # pragma: no cover - build_preview 只产出灰度或 RGB
+        raise RequestError("快视图数组必须是灰度或 RGB", code="preview_failed")
+    raw = b"".join(b"\x00" + row for row in rows)
+    header = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _png_chunk(b"IHDR", header)
+        + _png_chunk(b"IDAT", zlib.compress(raw, 6))
+        + _png_chunk(b"IEND", b"")
+    )
+
+
+def _unique_png_path(geotiff_path: Path, source: Path) -> Path:
+    directory = geotiff_path.parent
+    stem = geotiff_path.stem
+    while True:
+        candidate = directory / f"{stem}_{secrets.token_hex(4)}.png"
+        if not candidate.exists() and candidate.resolve() != source.resolve():
+            return candidate
+
+
+def _write_preview_png(preview: Any, geotiff_path: Path, source: Path) -> Path:
+    target = _unique_png_path(geotiff_path, source)
+    try:
+        target.write_bytes(_encode_png(preview.array))
+    except OSError as exc:
+        raise RequestError(f"无法写出预览 PNG：{target}（{exc}）", code="preview_failed") from exc
+    return target
+
+
 def _preview(payload: Mapping[str, Any]) -> dict[str, Any]:
     source_value = payload.get("source_path") or payload.get("path")
     if not source_value:
@@ -556,7 +612,7 @@ def _preview(payload: Mapping[str, Any]) -> dict[str, Any]:
     except modules["PreviewError"] as exc:
         raise RequestError(str(exc), code="preview_failed") from exc
 
-    return {
+    result = {
         "ok": True,
         "source_path": preview.source_path,
         "preview_path": str(Path(written).resolve()),
@@ -570,6 +626,11 @@ def _preview(payload: Mapping[str, Any]) -> dict[str, Any]:
         "stretch_limits": [list(item) for item in preview.stretch_limits],
         "overview_level": preview.overview_level,
     }
+    # 布尔字段必须是真正的 JSON true；字符串 "true" 不触发扩展，保持旧行为。
+    if payload.get("png") is True:
+        png_path = _write_preview_png(preview, Path(written), source)
+        result["preview_png_path"] = str(png_path.resolve())
+    return result
 
 
 class SidecarHandler(BaseHTTPRequestHandler):

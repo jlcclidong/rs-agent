@@ -486,3 +486,55 @@ def test_preview_of_real_scene_is_not_static_and_never_overwrites_source(
     assert refused["ok"] is False
     assert "原始影像" in refused["message"]
     assert scene.read_bytes() == before
+
+
+def test_preview_can_also_return_displayable_png(
+    sidecar: dict[str, Any], tmp_path: Path
+) -> None:
+    """Chromium 的 <img> 不能直接显示 GeoTIFF；png:true 应额外写出可直接显示的 PNG。"""
+    scene = tmp_path / "scene-png.tif"
+    values = np.arange(3 * 24 * 32, dtype=np.uint16).reshape(3, 24, 32)
+    write_tif(scene, values)
+    before = scene.read_bytes()
+    results_dir = tmp_path / "preview-results"
+
+    status, payload = _request(
+        sidecar["port"],
+        "POST",
+        "/preview",
+        {
+            "source_path": str(scene),
+            "max_size": 64,
+            "bands": [1, 2, 3],
+            "results_dir": str(results_dir),
+            "png": True,
+        },
+    )
+    assert status == 200, payload
+    assert payload["ok"] is True
+    geotiff = Path(payload["preview_path"])
+    png = Path(payload["preview_png_path"])
+    assert geotiff.is_file()
+    assert png.is_file()
+    assert geotiff.parent == results_dir
+    assert png.parent == results_dir
+    assert png.resolve() != scene.resolve()
+    assert png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert scene.read_bytes() == before
+
+    # 真正的 JSON 布尔才触发 PNG；字符串 "true" 保持旧返回，不悄悄扩展。
+    status, legacy = _request(
+        sidecar["port"],
+        "POST",
+        "/preview",
+        {
+            "source_path": str(scene),
+            "max_size": 64,
+            "bands": [1, 2, 3],
+            "results_dir": str(results_dir),
+            "png": "true",
+        },
+    )
+    assert status == 200, legacy
+    assert legacy["ok"] is True
+    assert "preview_png_path" not in legacy

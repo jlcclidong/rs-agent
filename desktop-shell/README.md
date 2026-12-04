@@ -1,6 +1,6 @@
 # rs-agent 新桌面壳（第二版 · 实验）
 
-这是「温润留白」桌面壳的第二版，按李东 2026-12-04 确认的六张效果图实现。Electron 仍承载静态界面，但本地 sidecar 已升级为可被前端调用的本地计算服务：健康检查、打开/检查一景、经 `IndexService` 计算 NDVI / NDWI / EVI / SAVI，以及从真实影像生成预览。现有 PySide6 桌面入口保持不变；本切片尚未把计算接口接到渲染进程。
+这是「温润留白」桌面壳的第二版，按李东 2026-12-04 确认的六张效果图实现。Electron 仍承载静态界面，但本地 sidecar 已升级为可被前端调用的本地计算服务：健康检查、打开/检查一景、经 `IndexService` 计算 NDVI / NDWI / EVI / SAVI，以及从真实影像生成预览。现有 PySide6 桌面入口保持不变。切片 5 已把「打开文件 → 真实快视图」接到主进程和画布，但**不在打开后自动开算**，也不把对话确认接到计算。
 
 本版包含：
 
@@ -14,7 +14,9 @@
 - 空态不放假历史，作曲框始终可用；
 - 离线状态提供「看看植被情况」「看看水体」两个意图式快捷入口。
 
-界面仍使用第二版效果图里的长春示意数据，**不**读取真实影像、**不**把计算结果画进画布，也**不**实现 WebGL 分块画布或「复制可重复命令」。真实计算只存在于 sidecar 的 HTTP 接口里，渲染进程接线留到下一片。
+从「文件 → 打开影像…」、空态「打开 GeoTIFF」或拖放打开真实栅格后，主进程先 `POST /scene/open` 检查可读性，再 `POST /preview` 生成新预览；画布显示这次 sidecar 返回的 PNG，而不是 `assets/scene-truecolor.png` 等长春示意静帧。打开失败会显示明确的失败态，不会拿示意静帧冒充刚打开的文件。
+
+仍保留六张效果图对应的评审示意态（`start:result` / `start:compare` 等），它们使用打包示意静帧，不代表已打开用户文件或已算完真实结果。本片**不**调用 `/index/compute`、不设置 `roles_confirmed`，也不实现 WebGL 分块画布或「复制可重复命令」。
 
 ## 环境
 
@@ -36,6 +38,20 @@ npm start
 `npm start` 和 `npm run dev` 都通过启动器 `node src/launch.js` 启动，不要改成裸 `electron .`。启动器会保留沙箱检测与软件渲染自动降级。
 
 如果 Electron 没装在 `node_modules`，先执行 `npm install`。`node_modules/` 已被忽略，不会进入版本库。
+
+## 打开真实影像（切片 5）
+
+「文件 → 打开影像…」和空态「打开 GeoTIFF」由主进程弹出系统打开对话框；拖放文件时，渲染进程用 preload 的 `getPathForFile()` 取得绝对路径，再走同一条打开路径。主进程随后：
+
+1. 等待 sidecar 就绪（`/health` 已通过）；
+2. `POST /scene/open`，请求体为 `{"path":"/abs/foo.tif"}`；
+3. 在应用 `userData/previews/<会话ID>/open-<序号>-<时间戳>/` 下创建本次打开专用的 `results_dir`；
+4. `POST /preview`，请求体为 `{"source_path":"/abs/foo.tif","results_dir":"...","png":true}`；预览 GeoTIFF 和 PNG 都是新文件，不覆盖源影像；
+5. 把 sidecar 返回的 PNG 读成 `data:image/png;base64,...`，广播给渲染进程更新画布和数据架。
+
+这一步只预览，不调用 `/index/compute`，也不发送 `roles_confirmed`。打开失败（路径不存在、`raster_unreadable`、sidecar 未就绪或预览失败）时，画布显示「未能打开影像」并给出原因，不会回退成长春示意静帧。
+
+隐藏窗验收钩子：preload 暴露 `window.rsAgent.openRaster(absolutePath)`，跳过系统对话框但走完全相同的 IPC → `/scene/open` → `/preview` 路径。主进程还支持 `node src/launch.js --open-probe=/abs/foo.tif`：以 `show: false` 创建 1480×900 窗口，调用上面的钩子并打印一行 `OPEN_RESULT`，不向 DISPLAY 发送键鼠。拖放使用 `window.rsAgent.getPathForFile(file)`。
 
 ## 六个评审状态怎么切
 
@@ -258,11 +274,14 @@ curl http://127.0.0.1:43127/health
   "max_size": 1024,
   "bands": [1],
   "percentiles": [2, 98],
-  "results_dir": "/abs/previews"
+  "results_dir": "/abs/previews",
+  "png": true
 }
 ```
 
 `path` 可作为 `source_path` 的别名。省略 `output_path` 时在 `results_dir`（或当前目录 `results/`）下生成唯一文件名；显式 `output_path` 已存在或等于源影像时拒绝覆盖。成功返回 `source_path`、`preview_path`、源尺寸、预览尺寸、波段、拉伸区间等，便于核对预览确实来自该景或该次计算结果。
+
+Chromium 的 `<img>` 不能直接显示 GeoTIFF，因此布尔字段 `"png": true` 会额外写出一份新 PNG（同样在 `results_dir` 下，文件名唯一），并在响应里返回 `preview_png_path`。字符串 `"true"` 不触发这个扩展，保持旧行为。
 
 sidecar 起不来、健康检查超时或中途退出时，Electron 窗口不会崩溃，静态界面仍可继续显示。
 
@@ -287,7 +306,9 @@ QT_QPA_PLATFORM=offscreen ./.venv/bin/pytest -q tests/test_sidecar_service.py
 - 打开/检查真实小夹具 GeoTIFF，坏路径明确失败；
 - 四个指数经 `/index/compute` 写出真实 GeoTIFF，不覆盖输入，默认结果路径唯一；
 - 波段角色未确认、EVI 缺蓝光不暗降、`max_pixels` 超限都返回结构化 `needs_input`；
-- `/preview` 从真实景或本次计算结果生成预览，不覆盖源文件；
+- `/preview` 从真实景或本次计算结果生成预览，不覆盖源文件；`png: true` 额外写出可显示 PNG；
+- 隐藏 Electron 窗口用 `rsAgent.openRaster()` 打开临时夹具 GeoTIFF，断言画布用 sidecar PNG、数据架用真实文件名，且不是示意静帧；
+- 隐藏 Electron 窗口打开不存在的路径，断言出现明确失败态且不把示意静帧当作已打开文件；
 - sidecar 管理器的启动、就绪与停止；
 - sidecar 启动失败时不抛异常、不打崩调用方；
 - 服务未启动时健康检查返回失败而不是崩溃；
@@ -327,17 +348,22 @@ desktop-shell/
 │   ├── main.js               # Electron 主进程、窗口、IPC、sidecar 生命周期
 │   ├── launch.js             # 启动器：沙箱检测、软件渲染重试、退出码透传
 │   ├── launch-utils.js       # 可单测的沙箱判定与参数构造
-│   ├── preload.js            # 受控暴露窗口控制与 sidecar 状态
+│   ├── preload.js            # 受控暴露窗口控制、sidecar 状态与打开影像钩子
+│   ├── sidecar-client.js     # 纯 Node 的 sidecar JSON HTTP 客户端
 │   └── sidecar.js            # 纯 Node sidecar 管理器与健康检查客户端
 ├── renderer/
 │   ├── index.html            # 第二版静态结构与六态共用 DOM
 │   ├── states.js             # 六个评审状态的唯一清单
 │   ├── styles.css            # 窗纸色板、三栏布局、24px 芯片与画井
-│   ├── app.js                # 状态切换、菜单、缩放、拖宽、sidecar 状态
-│   └── assets/               # 效果图提供的示意静帧
+│   ├── app.js                # 状态切换、菜单、拖宽、真实打开与预览渲染
+│   └── assets/               # 仅用于评审示意态的静帧
 └── test/
     ├── smoke.test.js         # 第二版结构/文案与 sidecar 冒烟测试
-    └── launch.test.js        # 沙箱降级、软件渲染重试与启动脚本测试
+    ├── launch.test.js        # 沙箱降级、软件渲染重试与启动脚本测试
+    ├── scene-open.test.js    # /scene/open + /preview（含 PNG）纯 Node 测试
+    ├── open-raster.test.js   # 隐藏窗 IPC 打开真实夹具/失败态测试
+    ├── layout-probe.js       # 隐藏窗布局探测脚本
+    └── fixture-raster.js     # 测试用临时 GeoTIFF 生成器
 ```
 
 ## 与现有桌面入口的关系
@@ -353,10 +379,10 @@ python -m rs_agent.desktop
 
 ## 已知边界
 
-- 所有对话、方案、统计值都是效果图里的静态示意数据；
-- 「打开影像」「调整波段」「生成报告」等按钮目前只给占位提示，不读写文件；打开/拖放会载入既有长春示意静帧，文案没有写成产品只能打开这一景；
-- 核对画布的缩放只是对示意图做 CSS 缩放，不代表真实地图引擎；
+- 评审态里的对话、方案、统计值仍是效果图里的静态示意数据，和刚打开的真实文件无关；
+- 打开真实影像后只展示 sidecar 快视图，不在打开流程里计算指数，也不设置 `roles_confirmed`；
+- 「调整波段」「生成报告」等后续动作、对话确认后真算和结果卡仍留给切片 6；
+- 核对画布的缩放只是对预览图做 CSS 缩放，不代表真实地图引擎；
 - 对比 / 分屏只在结果与分屏状态之间切换，不产生真实像素对比；
 - 拖宽核对画布是可用交互，宽度会记在本机 `localStorage`；「视图 → 重置核对画布宽度」可恢复；
 - 首版功能仍是 NDVI / NDWI / EVI / SAVI 四个指数，但本切片不把它们做成常驻菜单入口；「帮助」里只做说明。
-- sidecar 已能打开、计算和生成预览，但渲染进程还没有 preload / IPC 接线；界面上的按钮和示意静帧仍是下一片的工作。

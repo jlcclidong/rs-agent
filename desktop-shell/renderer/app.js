@@ -31,6 +31,11 @@
   let toastTimer = null;
   let sidecarStatus = null;
   let dragStart = null;
+  // 刚打开的真实栅格；为空表示仍是评审示意态。打开失败时单独记录原因。
+  let openedRaster = null;
+  let openFailure = null;
+  const SAMPLE_SCENE_SRC = 'assets/scene-truecolor.png';
+  const SAMPLE_OVERVIEW_SRC = 'assets/overview-truecolor.png';
 
   function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
@@ -60,19 +65,44 @@
     return value === 'ndwi' ? 'ndwi' : 'ndvi';
   }
 
-  function matchesState(node) {
-    return stateApi.stateMatches(node.dataset.states, currentState);
-  }
-
   function matchesIndex(node) {
     return !node.dataset.index || node.dataset.index === indexMode;
   }
 
+  function isOpenedView() {
+    return Boolean(openedRaster) && currentState === 'empty';
+  }
+
+  function nodeMatchesState(node, state) {
+    const spec = node.dataset.states;
+    if (!spec) {
+      return true;
+    }
+    // opened 不是六个评审状态之一，不能被 normalizeState 归到 empty。
+    if (state === 'opened') {
+      return String(spec).split(/\s+/).includes('opened');
+    }
+    return stateApi.stateMatches(spec, state);
+  }
+
   function applyStateVisibility() {
+    // 已打开真实文件时复用 empty 状态外壳，但用 opened 令牌显示画布与数据架，
+    // 避免把真实影像塞进 plan/result 等评审示意态。
+    const effectiveState = isOpenedView() ? 'opened' : currentState;
     document.querySelectorAll('[data-states], [data-index]').forEach((node) => {
-      const stateOk = !node.dataset.states || matchesState(node);
+      const stateOk = nodeMatchesState(node, effectiveState);
       node.hidden = !stateOk || !matchesIndex(node);
     });
+
+    const failureNode = document.getElementById('openFailure');
+    const showFailure = Boolean(openFailure) && !openedRaster && currentState === 'empty';
+    if (failureNode) {
+      failureNode.hidden = !showFailure;
+    }
+    const emptyNode = document.querySelector('.well-empty');
+    if (emptyNode) {
+      emptyNode.hidden = showFailure;
+    }
   }
 
   function syncCurrentThreadName() {
@@ -107,6 +137,13 @@
   }
 
   function setState(next, options = {}) {
+    if (!options.keepOpened) {
+      openedRaster = null;
+      openFailure = null;
+      document.body.classList.remove('has-opened-raster', 'has-open-failure');
+      body.dataset.openState = '';
+      restoreSampleAssets();
+    }
     currentState = stateApi.normalizeState(next);
     for (const state of STATES) {
       body.classList.toggle(`state-${state}`, state === currentState);
@@ -231,16 +268,181 @@
     aboutModal.hidden = true;
   }
 
-  function loadSampleScene(message) {
-    if (currentState === 'empty' || currentState === 'nomodel') {
-      setState('plan');
+  function restoreSampleAssets() {
+    scenePlan.src = SAMPLE_SCENE_SRC;
+    scenePlan.alt = '长春 Sentinel-2 真彩预览';
+    const overviewSource = document.getElementById('overviewSourceImg');
+    if (overviewSource) {
+      overviewSource.src = SAMPLE_OVERVIEW_SRC;
     }
-    showToast(message || '已载入示意影像 S2L2A_20260918_Changchun.tif；真实文件解析将在接入后启用');
+    const thumb = document.getElementById('sourceLayerThumb');
+    if (thumb) {
+      thumb.src = SAMPLE_OVERVIEW_SRC;
+    }
+    const name = document.getElementById('sourceLayerName');
+    if (name) {
+      name.textContent = 'S2L2A_20260918_Changchun.tif';
+    }
+    const desc = document.getElementById('sourceLayerDesc');
+    if (desc) {
+      desc.textContent = 'Sentinel-2 L2A 地表反射率，10 m';
+    }
+    const instr = document.getElementById('instrLayerSource');
+    if (instr) {
+      instr.textContent = '真彩 · 源影像';
+    }
+    const chip = document.getElementById('displayChip');
+    if (chip) {
+      chip.textContent = '真彩 · B4/B3/B2';
+    }
+    const crs = document.getElementById('statusCrs');
+    if (crs) {
+      crs.textContent = 'EPSG:32651';
+    }
+    const resolution = document.getElementById('statusResolution');
+    if (resolution) {
+      resolution.textContent = '10 m';
+    }
+    const size = document.getElementById('statusSize');
+    if (size) {
+      size.textContent = '4096 × 3472';
+    }
+  }
+
+  function describeOpenedScene(result) {
+    const meta = result.scene?.files?.[0]?.metadata || result.scene?.metadata || {};
+    const preview = result.preview || {};
+    const crsText = meta.crs_epsg
+      ? `EPSG:${meta.crs_epsg}`
+      : (meta.crs || '坐标系未知');
+    const resolution = Array.isArray(meta.resolution) && meta.resolution.length
+      ? `${Number(meta.resolution[0]).toFixed(Number(meta.resolution[0]) < 1 ? 4 : 0)} m`
+      : '';
+    const sizeText = meta.width && meta.height
+      ? `${meta.width} × ${meta.height}`
+      : `${preview.sourceWidth || '?'} × ${preview.sourceHeight || '?'}`;
+    const bands = Array.isArray(preview.bands) ? preview.bands : [];
+    const bandText = bands.length === 3
+      ? `真彩 · ${bands.map((band) => `B${band}`).join('/')}`
+      : bands.length === 1
+        ? `灰度 · B${bands[0]}`
+        : '快视图';
+    return {
+      crsText,
+      resolution,
+      sizeText,
+      bandText,
+      layerDesc: `${bandText.replace(' · ', '，')}快视图，${sizeText}`,
+    };
+  }
+
+  function renderOpenedRaster(result) {
+    if (!result || result.ok !== true) {
+      showOpenFailure(result?.message, result?.sourcePath);
+      return;
+    }
+    openedRaster = result;
+    openFailure = null;
+    setState('empty', { keepOpened: true, updateUrl: false });
+    body.classList.add('has-opened-raster');
+    body.classList.remove('has-open-failure');
+    body.dataset.openState = 'opened';
+
+    const details = describeOpenedScene(result);
+    scenePlan.src = result.previewDataUrl;
+    scenePlan.alt = `${result.fileName} 的快视图`;
+    const overviewSource = document.getElementById('overviewSourceImg');
+    if (overviewSource) {
+      overviewSource.src = result.previewDataUrl;
+      overviewSource.alt = `${result.fileName} 总览`;
+    }
+    const thumb = document.getElementById('sourceLayerThumb');
+    if (thumb) {
+      thumb.src = result.previewDataUrl;
+    }
+    const name = document.getElementById('sourceLayerName');
+    if (name) {
+      name.textContent = result.fileName;
+    }
+    const desc = document.getElementById('sourceLayerDesc');
+    if (desc) {
+      desc.textContent = details.layerDesc;
+    }
+    const instr = document.getElementById('instrLayerSource');
+    if (instr) {
+      instr.textContent = '快视图 · 源影像';
+    }
+    const chip = document.getElementById('displayChip');
+    if (chip) {
+      chip.textContent = details.bandText;
+    }
+    const crs = document.getElementById('statusCrs');
+    if (crs) {
+      crs.textContent = details.crsText;
+    }
+    const resolution = document.getElementById('statusResolution');
+    if (resolution) {
+      resolution.textContent = details.resolution || '—';
+    }
+    const size = document.getElementById('statusSize');
+    if (size) {
+      size.textContent = details.sizeText;
+    }
+    const railOpened = document.getElementById('railOpened');
+    if (railOpened) {
+      railOpened.textContent = `已打开 ${result.fileName}，尚未发起计算。`;
+    }
+    homeTitle.textContent = result.fileName;
+    composerInput.placeholder = composerInput.dataset.scenePlaceholder || '询问这景影像';
+    setZoom(100);
+    applyStateVisibility();
+    showToast(`已打开 ${result.fileName}（仅预览，尚未开算）`);
+  }
+
+  function showOpenFailure(message, sourcePath) {
+    openedRaster = null;
+    openFailure = {
+      message: message || '打开影像失败',
+      sourcePath: sourcePath || '',
+    };
+    setState('empty', { keepOpened: true, updateUrl: false });
+    body.classList.remove('has-opened-raster');
+    body.classList.add('has-open-failure');
+    body.dataset.openState = 'failed';
+    // 失败时清掉可能残留的真实预览与示意静帧，避免被误认为刚打开的那一景。
+    scenePlan.removeAttribute('src');
+    scenePlan.alt = '尚未打开影像';
+    const overviewSource = document.getElementById('overviewSourceImg');
+    overviewSource?.removeAttribute('src');
+    const thumb = document.getElementById('sourceLayerThumb');
+    thumb?.removeAttribute('src');
+    const name = document.getElementById('sourceLayerName');
+    if (name) {
+      name.textContent = '未打开影像';
+    }
+    const desc = document.getElementById('sourceLayerDesc');
+    if (desc) {
+      desc.textContent = '打开失败，没有可展示的图层';
+    }
+    const failureText = document.getElementById('openFailureText');
+    if (failureText) {
+      failureText.textContent = openFailure.sourcePath
+        ? `${openFailure.message}（${openFailure.sourcePath}）`
+        : openFailure.message;
+    }
+    homeTitle.textContent = '打开影像失败';
+    composerInput.placeholder = '也可以先问我能做什么';
+    applyStateVisibility();
+    showToast(`打开影像失败：${openFailure.message}`);
   }
 
   function runCommand(command) {
     switch (command) {
       case 'run-ndvi':
+        if (openedRaster) {
+          showToast('已打开真实影像；本片只做预览，开算将在下一片接入');
+          break;
+        }
         if (indexMode === 'ndwi') {
           showToast('NDWI 计算尚未接入；当前停留在 NDWI 方案，未生成结果');
           break;
@@ -250,20 +452,34 @@
         break;
       case 'run-ndwi':
         // 不进入 NDVI 结果态，也不伪造 NDWI 统计。
-        showToast('NDWI 计算尚未接入；当前停留在 NDWI 方案，未生成结果');
+        if (openedRaster) {
+          showToast('已打开真实影像；本片只做预览，开算将在下一片接入');
+        } else {
+          showToast('NDWI 计算尚未接入；当前停留在 NDWI 方案，未生成结果');
+        }
         break;
       case 'adjust-bands':
+        if (openedRaster) {
+          showToast('已打开真实影像；本片只做预览，调整波段与开算将在下一片接入');
+          break;
+        }
         setState('plan-bands', { announce: true });
         break;
       case 'compare-source':
       case 'compare':
+        if (openedRaster) {
+          showToast('还没有计算结果；本片只展示刚打开的影像预览');
+          break;
+        }
         setState('compare', { announce: true });
         break;
       case 'make-report':
         showToast('本步只在对话里说明结果，报告生成将在接入真实计算后启用');
         break;
       case 'select-layer':
-        if (currentState === 'result' || currentState === 'compare') {
+        if (openedRaster) {
+          showToast(`当前展示 ${openedRaster.fileName} 的真实快视图`);
+        } else if (currentState === 'result' || currentState === 'compare') {
           setState('result');
           showToast('已回到 NDVI 结果图层');
         } else {
@@ -271,11 +487,19 @@
         }
         break;
       case 'intent-vegetation':
+        if (openedRaster) {
+          showToast('已打开真实影像；本片只做预览，方案与开算将在下一片接入');
+          break;
+        }
         setIndexMode('ndvi');
         setState('plan', { announce: false });
         showToast('已切换到 NDVI 植被方案');
         break;
       case 'intent-water':
+        if (openedRaster) {
+          showToast('已打开真实影像；本片只做预览，方案与开算将在下一片接入');
+          break;
+        }
         setIndexMode('ndwi');
         setState('plan', { announce: false });
         showToast('已切换到 NDWI 水体方案');
@@ -291,7 +515,12 @@
         setState('empty', { announce: true });
         break;
       case 'open-image':
-        loadSampleScene('已载入示意影像 S2L2A_20260918_Changchun.tif；真实文件解析将在接入后启用');
+        if (!requireBridge('打开真实影像')) {
+          break;
+        }
+        bridge.openRasterDialog().catch((error) => {
+          showOpenFailure(error?.message || '打开影像失败');
+        });
         break;
       case 'fit':
         setZoom(100);
@@ -330,6 +559,10 @@
       return;
     }
     composerInput.value = '';
+    if (openedRaster) {
+      showToast('已打开真实影像；本片只做预览，对话确认与开算将在下一片接入');
+      return;
+    }
     if (currentState === 'empty') {
       setState('plan', { announce: false });
       showToast('已先给出方案；本步为静态壳，确认后再接真实计算');
@@ -505,19 +738,27 @@
     }
   });
 
-  // ---------- 拖放：暂以长春示意静帧代替真实文件解析 ----------
+  // ---------- 拖放：把绝对路径交给主进程，走与菜单相同的打开路径 ----------
   window.addEventListener('dragover', (event) => {
     event.preventDefault();
   });
   window.addEventListener('drop', (event) => {
     event.preventDefault();
-    const files = event.dataTransfer?.files;
-    const name = files && files.length ? files[0].name : '';
-    loadSampleScene(
-      name
-        ? `已收到 ${name}；本步先载入长春示意影像，真实文件解析将在接入后启用`
-        : '已载入示意影像 S2L2A_20260918_Changchun.tif',
-    );
+    const file = event.dataTransfer?.files?.[0];
+    if (!file) {
+      return;
+    }
+    if (!requireBridge('打开拖入的影像')) {
+      return;
+    }
+    const absolutePath = bridge.getPathForFile(file);
+    if (!absolutePath) {
+      showOpenFailure('无法读取拖入文件的绝对路径', file.name);
+      return;
+    }
+    bridge.openRaster(absolutePath).catch((error) => {
+      showOpenFailure(error?.message || '打开拖入的影像失败', absolutePath);
+    });
   });
 
   // ---------- 弹窗 ----------
@@ -564,6 +805,11 @@
         });
       });
     bridge.onSidecarStatus?.((status) => renderSidecar(status));
+    // 菜单对话框、拖放和隐藏窗测试钩子都经主进程广播同一条打开结果。
+    bridge.onSceneOpened?.((payload) => renderOpenedRaster(payload));
+    bridge.onSceneOpenFailed?.((payload) => {
+      showOpenFailure(payload?.message, payload?.sourcePath);
+    });
   } else {
     renderSidecar({
       state: 'unavailable',

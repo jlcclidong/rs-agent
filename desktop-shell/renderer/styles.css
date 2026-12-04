@@ -993,6 +993,17 @@ details.folds[open] > summary::before {
   color: var(--color-ink-soft);
 }
 
+.review-flag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--color-select);
+  color: var(--color-accent);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
 .instr-hint {
   flex: 0 0 auto;
   margin: 0;
@@ -1161,6 +1172,33 @@ button.chip:hover {
   font-size: 13px;
   line-height: 1.6;
   color: var(--color-well-mute);
+}
+
+.well-failure {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  gap: 8px;
+  padding: 32px;
+  text-align: center;
+  background: var(--color-well);
+}
+
+.well-failure-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: #f4e6cf;
+}
+
+.well-failure-detail {
+  margin: 0 auto;
+  max-width: 24rem;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--color-well-mute);
+  overflow-wrap: anywhere;
 }
 
 .well-footer {

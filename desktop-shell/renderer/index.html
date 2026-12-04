@@ -74,6 +74,7 @@
           </button>
           <h2 class="rail-heading">对话</h2>
           <p class="rail-empty" data-states="empty">还没有对话。打开一景影像，或先在下面问我能做什么。</p>
+          <p class="rail-empty" data-states="opened" id="railOpened">已打开真实影像，尚未发起计算。</p>
           <ul class="thread-list" data-states="history">
             <li>
               <button class="thread-btn is-current" type="button" data-command="placeholder">
@@ -311,9 +312,10 @@
             <div class="instr-title">
               <h2>核对画布</h2>
               <p class="instr-layer">
-                <span data-states="nomodel plan plan-bands">真彩 · 源影像</span>
+                <span data-states="nomodel plan plan-bands opened" id="instrLayerSource">真彩 · 源影像</span>
                 <span data-states="result">NDVI · 结果图层</span>
                 <span data-states="compare">真彩 · NDVI</span>
+                <span class="review-flag" data-states="resultlike">评审示意 · 不是真实结果</span>
               </p>
             </div>
             <p class="instr-hint">拖曳边缘可调宽</p>
@@ -325,9 +327,9 @@
               <button class="chip chip-sq" id="zoomIn" type="button" title="放大" aria-label="放大">+</button>
               <button class="chip" id="fitBtn" type="button">适应</button>
             </div>
-            <div class="tool-display" data-states="scene">
+            <div class="tool-display" data-states="scene opened">
               <span class="chip">拉伸 · 线性 2-98%</span>
-              <span class="chip" data-states="nomodel plan plan-bands">真彩 · B4/B3/B2</span>
+              <span class="chip" data-states="nomodel plan plan-bands opened" id="displayChip">真彩 · B4/B3/B2</span>
               <span class="chip" data-states="resultlike">伪彩色 · NDVI</span>
             </div>
             <div class="tool-check" data-states="scene">
@@ -337,13 +339,13 @@
           </div>
 
           <div class="well" id="canvasEl">
-            <div class="well-hud" data-states="scene">
+            <div class="well-hud" data-states="scene opened">
               <span>快视图 <span id="zoomLabel">100</span>% · 10 m</span>
               <span data-states="resultlike"> · 显示拉伸不影响数据值</span>
             </div>
 
             <div class="viewport" id="viewport">
-              <div class="pane" data-states="nomodel plan plan-bands compare">
+              <div class="pane" id="sourcePane" data-states="nomodel plan plan-bands compare opened">
                 <p class="pane-name" data-states="compare">真彩</p>
                 <div class="raster-hold">
                   <img class="scene" id="scenePlan" src="assets/scene-truecolor.png" alt="长春 Sentinel-2 真彩预览" />
@@ -361,7 +363,12 @@
               <p>打开影像后，这里用来预览画面、核对计算结果。</p>
             </div>
 
-            <div class="well-footer" data-states="scene">
+            <div class="well-failure" id="openFailure" hidden role="status">
+              <p class="well-failure-title">未能打开影像</p>
+              <p class="well-failure-detail" id="openFailureText">请检查文件路径或格式后重试。</p>
+            </div>
+
+            <div class="well-footer" data-states="scene opened">
               <div class="scale">
                 <span class="scale-bar"></span>
                 <span>1 km</span>
@@ -372,8 +379,8 @@
               </div>
             </div>
 
-            <div class="overview" data-states="scene">
-              <div data-states="nomodel plan plan-bands"><img src="assets/overview-truecolor.png" alt="真彩总览" /></div>
+            <div class="overview" data-states="scene opened">
+              <div data-states="nomodel plan plan-bands opened"><img id="overviewSourceImg" src="assets/overview-truecolor.png" alt="真彩总览" /></div>
               <div data-states="resultlike"><img src="assets/overview-ndvi.png" alt="NDVI 总览" /></div>
               <div class="box"></div>
             </div>
@@ -382,13 +389,13 @@
           <div class="shelf">
             <h3>数据架</h3>
             <p class="shelf-empty" data-states="empty">还没有图层。打开 GeoTIFF 后会出现在这里。</p>
-            <ul class="shelf-list" data-states="scene">
-              <li data-states="nomodel plan plan-bands">
+            <ul class="shelf-list" data-states="scene opened">
+              <li data-states="nomodel plan plan-bands opened">
                 <button class="layer is-current" type="button" data-command="select-layer" data-layer="source">
-                  <img class="layer-thumb" src="assets/overview-truecolor.png" alt="" />
+                  <img class="layer-thumb" id="sourceLayerThumb" src="assets/overview-truecolor.png" alt="" />
                   <span class="layer-copy">
-                    <span class="layer-name">S2L2A_20260918_Changchun.tif</span>
-                    <span class="layer-desc">Sentinel-2 L2A 地表反射率，10 m</span>
+                    <span class="layer-name" id="sourceLayerName">S2L2A_20260918_Changchun.tif</span>
+                    <span class="layer-desc" id="sourceLayerDesc">Sentinel-2 L2A 地表反射率，10 m</span>
                   </span>
                   <span class="layer-state">当前</span>
                 </button>
@@ -419,13 +426,13 @@
 
       <footer class="statusbar" id="statusbar">
         <p class="status-left">
-          <span data-states="empty plan plan-bands result compare">模型已就绪，计算在本地完成</span>
+          <span data-states="empty plan plan-bands result compare opened">模型已就绪，计算在本地完成</span>
           <span data-states="nomodel">未配置模型，可用离线指令</span>
         </p>
-        <div class="status-scene" data-states="scene">
-          <span>EPSG:32651</span>
-          <span>10 m</span>
-          <span>4096 × 3472</span>
+        <div class="status-scene" data-states="scene opened">
+          <span id="statusCrs">EPSG:32651</span>
+          <span id="statusResolution">10 m</span>
+          <span id="statusSize">4096 × 3472</span>
         </div>
       </footer>
     </div>
