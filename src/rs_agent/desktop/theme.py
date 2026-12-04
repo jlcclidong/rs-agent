@@ -758,7 +758,7 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
     background: {border};
     border: none;
 }}
-QFrame#ToolbarSpins, QFrame#ToolbarCompareGroup {{
+QFrame#ToolbarSpins {{
     background: transparent;
     border: none;
 }}
@@ -783,48 +783,27 @@ QComboBox#ToolbarCombo:disabled {{
     border-color: {border};
     color: {text_faint};
 }}
-QPushButton#ToolbarCompareButton {{
-    background: {panel_raised};
-    border: 1px solid {border};
-    border-radius: 6px;
+/* 对比组复用 #ToolbarSegment 的圆角底；组内下拉不再画独立边框和底色。 */
+#PreviewToolbar QFrame#ToolbarSegment QComboBox#ToolbarCompareCombo {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
     color: {text_muted};
-    padding: 4px 8px;
+    padding: 3px 14px 3px 6px;
     min-height: 20px;
     font-size: 12px;
 }}
-QPushButton#ToolbarCompareButton:hover {{
-    border-color: {sage_dark};
-    color: {text};
-}}
-QPushButton#ToolbarCompareButton:checked {{
+#PreviewToolbar QFrame#ToolbarSegment QComboBox#ToolbarCompareCombo:hover {{
     background: {sage_wash};
     border-color: {sage_dark};
-    color: {sage_bright};
-}}
-QPushButton#ToolbarCompareButton:disabled {{
-    background: {panel};
-    border-color: {border};
-    color: {text_faint};
-}}
-QComboBox#ToolbarCompareCombo {{
-    background: {panel_raised};
-    border: 1px solid {border};
-    border-radius: 6px;
-    color: {text_muted};
-    padding: 4px 14px 4px 8px;
-    min-height: 20px;
-    font-size: 12px;
-}}
-QComboBox#ToolbarCompareCombo:hover {{
-    border-color: {sage_dark};
     color: {text};
 }}
-QComboBox#ToolbarCompareCombo:focus {{
+#PreviewToolbar QFrame#ToolbarSegment QComboBox#ToolbarCompareCombo:focus {{
     border-color: {sage_dark};
 }}
-QComboBox#ToolbarCompareCombo:disabled {{
-    background: {panel};
-    border-color: {border};
+#PreviewToolbar QFrame#ToolbarSegment QComboBox#ToolbarCompareCombo:disabled {{
+    background: transparent;
+    border-color: transparent;
     color: {text_faint};
 }}
 #StatusBar {{

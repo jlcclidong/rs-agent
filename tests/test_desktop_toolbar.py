@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +30,14 @@ def _toolbar_qss(palette: object) -> str:
     start = sheet.index("#PreviewToolbar {")
     end = sheet.index("#StatusBar {", start)
     return sheet[start:end]
+
+
+def _qss_rule(qss: str, selector: str) -> str:
+    """取出某个选择器的第一条规则，便于检查容器铬与子控件样式。"""
+    pattern = re.compile(r"(?m)^" + re.escape(selector) + r" \{(?P<body>.*?)\}", re.S)
+    match = pattern.search(qss)
+    assert match is not None, selector
+    return match.group("body")
 
 
 def _prepare(qapp: object, config_dir: Path) -> None:
@@ -70,6 +79,56 @@ def test_navigation_controls_share_segmented_container(
         assert palette.sage_wash in toolbar_qss
         assert palette.sage_dark in toolbar_qss
         assert palette.panel_raised in toolbar_qss
+    finally:
+        window.close()
+
+
+def test_compare_group_reuses_segmented_container(
+    tmp_path: Path, qapp: object
+) -> None:
+    """对比与分屏共用一个一段式圆角底，组内只有细竖线、没有独立按钮框。"""
+    _prepare(qapp, tmp_path / "config")
+    window = MainWindow(workspace_root=tmp_path / "workspace")
+    try:
+        assert window.compare_group.objectName() == "ToolbarSegment"
+        assert window.compare_button.parent() is window.compare_group
+        assert window.compare_mode_combo.parent() is window.compare_group
+
+        layout = window.compare_group.layout()
+        assert layout.spacing() == 0
+        assert layout.contentsMargins().left() == 2
+        assert layout.contentsMargins().right() == 2
+        separators = window.compare_group.findChildren(
+            QFrame, "ToolbarSegmentDivider"
+        )
+        assert len(separators) == 1
+        assert window.compare_button.objectName() == "ToolButton"
+
+        palette = current_palette()
+        toolbar_qss = _toolbar_qss(palette)
+        container = _qss_rule(toolbar_qss, "#PreviewToolbar QFrame#ToolbarSegment")
+        assert palette.panel_raised in container
+        assert f"1px solid {palette.border}" in container
+        assert "border-radius: 7px" in container
+
+        # 旧的分组容器与子控件独立按钮样式已移除，组内下拉透明且无边框。
+        assert "ToolbarCompareGroup" not in toolbar_qss
+        assert "QPushButton#ToolbarCompareButton" not in toolbar_qss
+        combo = _qss_rule(
+            toolbar_qss,
+            "#PreviewToolbar QFrame#ToolbarSegment QComboBox#ToolbarCompareCombo",
+        )
+        assert "background: transparent" in combo
+        assert "border: 1px solid transparent" in combo
+
+        # 「对比」选中态沿用导航段浅洗，并完全引用当前色板令牌。
+        checked = _qss_rule(
+            toolbar_qss,
+            "#PreviewToolbar QFrame#ToolbarSegment QPushButton#ToolButton:checked",
+        )
+        assert palette.sage_wash in checked
+        assert palette.sage_dark in checked
+        assert palette.sage_bright in checked
     finally:
         window.close()
 
@@ -183,7 +242,7 @@ def test_toolbar_grouping_and_right_aligned_export(
 
         toolbar = window.center_panel.findChild(QFrame, "PreviewToolbar")
         assert toolbar is not None
-        assert window.compare_group.objectName() == "ToolbarCompareGroup"
+        assert window.compare_group.objectName() == "ToolbarSegment"
         assert window.compare_button.parent() is window.compare_group
         assert window.compare_mode_combo.parent() is window.compare_group
         assert window.export_button.parent() is toolbar
@@ -216,6 +275,8 @@ def test_toolbar_qss_uses_each_palette_tokens(theme_id: str) -> None:
     assert toolbar_qss
     assert palette.panel_raised in toolbar_qss
     assert palette.sage_wash in toolbar_qss
+    assert palette.sage_dark in toolbar_qss
+    assert palette.sage_bright in toolbar_qss
     assert palette.border in toolbar_qss
     if theme_id != DEFAULT_THEME_ID:
         default_palette = PALETTES[DEFAULT_THEME_ID]

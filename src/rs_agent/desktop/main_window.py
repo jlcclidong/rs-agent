@@ -538,20 +538,24 @@ class MainWindow(QMainWindow):
 
         bar.addWidget(self._toolbar_divider(toolbar), 0, Qt.AlignVCenter)
 
-        # 对比与分屏/滑动在同一分组容器里，视觉上与导航段、下拉一致。
+        # 对比与分屏/滑动复用导航段的一段式容器：同一个圆角底、很窄的内边距，
+        # 子控件之间只用细竖线分隔，不再各自画独立边框。
         self.compare_group = QFrame(toolbar)
-        self.compare_group.setObjectName("ToolbarCompareGroup")
+        self.compare_group.setObjectName("ToolbarSegment")
         compare_layout = QHBoxLayout(self.compare_group)
-        compare_layout.setContentsMargins(0, 0, 0, 0)
-        compare_layout.setSpacing(6)
+        compare_layout.setContentsMargins(2, 2, 2, 2)
+        compare_layout.setSpacing(0)
 
         self.compare_button = QPushButton("对比", self.compare_group)
-        self.compare_button.setObjectName("ToolbarCompareButton")
+        self.compare_button.setObjectName("ToolButton")
         self.compare_button.setCheckable(True)
         self.compare_button.setEnabled(False)
         self.compare_button.setToolTip("结果与来源分屏对比；至少需要两个可用图层。")
         self.compare_button.toggled.connect(self._toggle_compare)
         compare_layout.addWidget(self.compare_button)
+        compare_layout.addWidget(
+            self._toolbar_separator(self.compare_group), 0, Qt.AlignVCenter
+        )
 
         self.compare_mode_combo = QComboBox(self.compare_group)
         self.compare_mode_combo.setObjectName("ToolbarCompareCombo")
