@@ -34,6 +34,10 @@ class RasterMetadata:
     band_nodata: tuple[float | None, ...]
     band_descriptions: tuple[str | None, ...]
     bounds: tuple[float, float, float, float]
+    band_scales: tuple[float, ...] = ()
+    band_offsets: tuple[float, ...] = ()
+    tags: tuple[tuple[str, str], ...] = ()
+    band_tags: tuple[tuple[tuple[str, str], ...], ...] = ()
 
     @property
     def crs_wkt(self) -> str | None:
@@ -63,6 +67,10 @@ class RasterMetadata:
             "band_nodata": list(self.band_nodata),
             "band_descriptions": list(self.band_descriptions),
             "bounds": list(self.bounds),
+            "band_scales": list(self.band_scales),
+            "band_offsets": list(self.band_offsets),
+            "tags": dict(self.tags),
+            "band_tags": [dict(item) for item in self.band_tags],
         }
 
 
@@ -81,6 +89,13 @@ def read_raster_metadata(path: str | Path) -> RasterMetadata:
             )
             descriptions = tuple(
                 None if item is None else str(item) for item in dataset.descriptions
+            )
+            scales = tuple(float(item) for item in dataset.scales)
+            offsets = tuple(float(item) for item in dataset.offsets)
+            tags = tuple(sorted((str(key), str(value)) for key, value in dataset.tags().items()))
+            band_tags = tuple(
+                tuple(sorted((str(key), str(value)) for key, value in dataset.tags(index).items()))
+                for index in range(1, int(dataset.count) + 1)
             )
             try:
                 resolution = tuple(float(item) for item in dataset.res)
@@ -102,6 +117,10 @@ def read_raster_metadata(path: str | Path) -> RasterMetadata:
                 band_nodata=nodata_values,
                 band_descriptions=descriptions,
                 bounds=(float(bounds.left), float(bounds.bottom), float(bounds.right), float(bounds.top)),
+                band_scales=scales,
+                band_offsets=offsets,
+                tags=tags,
+                band_tags=band_tags,
             )
     except (RasterioError, OSError, ValueError, TypeError) as exc:
         raise ValueError(f"无法读取栅格元数据：{source}（{exc}）") from exc

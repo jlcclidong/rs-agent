@@ -1,0 +1,99 @@
+{
+  "machine": {
+    "hostname": "li-System-Product-Name",
+    "platform": "Linux-7.0.0-44-generic-x86_64-with-glibc2.39",
+    "cpu_model": "Intel(R) Core(TM) Ultra 5 230F",
+    "nproc": 10,
+    "memory_mib": 23642,
+    "python": "3.12.3",
+    "executable": "/home/li/rsagent/.venv/bin/python"
+  },
+  "fixture": {
+    "width": 1000,
+    "height": 1000,
+    "pixel_count": 1000000,
+    "repeats": 1
+  },
+  "before": {
+    "calc_kernels": {
+      "ndvi": 1.7178425079910085,
+      "ndwi": 1.7236444959999062,
+      "evi": 2.3717594299814664,
+      "savi": 1.7419368490227498
+    },
+    "tools": {
+      "ndvi": {
+        "cold_seconds": 3.4512435980141163,
+        "warm_seconds": 3.3071976699866354,
+        "repeats": 1
+      },
+      "ndwi": {
+        "cold_seconds": 3.402827843965497,
+        "warm_seconds": 3.4557318720035255,
+        "repeats": 1
+      },
+      "evi": {
+        "cold_seconds": 4.812308416992892,
+        "warm_seconds": 4.84596446499927,
+        "repeats": 1
+      },
+      "savi": {
+        "cold_seconds": 3.2876303989905864,
+        "warm_seconds": 3.2940595340332948,
+        "repeats": 1
+      }
+    }
+  },
+  "after": {
+    "calc_kernels": {
+      "ndvi": 1.7352695890003815,
+      "ndwi": 1.73376997403102,
+      "evi": 2.402895440987777,
+      "savi": 1.760651827964466
+    },
+    "tools": {
+      "ndvi": {
+        "cold_seconds": 3.1846712039550766,
+        "warm_seconds": 3.165532612008974,
+        "repeats": 1
+      },
+      "ndwi": {
+        "cold_seconds": 3.179864217992872,
+        "warm_seconds": 3.156536709982902,
+        "repeats": 1
+      },
+      "evi": {
+        "cold_seconds": 4.5306222310173325,
+        "warm_seconds": 4.533826968981884,
+        "repeats": 1
+      },
+      "savi": {
+        "cold_seconds": 3.183434295002371,
+        "warm_seconds": 3.180367707973346,
+        "repeats": 1
+      }
+    },
+    "service": {
+      "ndvi": {
+        "cold_seconds": 3.1767593339900486,
+        "warm_seconds": 3.15764190396294,
+        "repeats": 1
+      },
+      "ndwi": {
+        "cold_seconds": 3.1909324300359003,
+        "warm_seconds": 3.1701417530421168,
+        "repeats": 1
+      },
+      "evi": {
+        "cold_seconds": 4.544205621001311,
+        "warm_seconds": 4.531132086995058,
+        "repeats": 1
+      },
+      "savi": {
+        "cold_seconds": 3.193571012991015,
+        "warm_seconds": 3.1844007750041783,
+        "repeats": 1
+      }
+    }
+  }
+}

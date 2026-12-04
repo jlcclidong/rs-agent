@@ -1,59 +1,67 @@
-"""按文件路径计算 NDVI、NDWI、EVI 和 SAVI。"""
+"""按文件路径计算 NDVI、NDWI、EVI 和 SAVI。
+
+这些函数是 :class:`rs_agent.services.indices.IndexService` 的薄封装，保留原有
+签名，方便智能体和桌面旧路径继续调用。服务层负责反射率定标、元数据解析、
+网格检查、分块读写和“不覆盖输入”。
+
+与旧实现的差异（更严格，测试里已写明）：
+
+- 整数 DN 必须有已确认的反射率定标；``scale=1, offset=0`` 不再被当作反射率。
+- 同一 CRS 下网格不一致时，服务层会重采样到更高分辨率参考波段并记录；
+  不同 CRS 仍然停问，不重投影。
+- 输出路径不能与任一输入相同。
+"""
 
 from __future__ import annotations
 
-import math
-
-import numpy as np
-
-from rs_agent.io.raster import (
-    RasterBand,
-    assert_same_grid,
-    read_band,
-    require_calibration,
-    shared_nodata,
-    write_raster,
+from rs_agent.services.indices import (
+    BandInput,
+    IndexService,
+    NeedsInput,
+    NeedsInputError,
 )
-from rs_algorithms import call
-from rs_algorithms.numeric import f32, prepare_band
 
 
-def _check_scale(scale: float, offset: float, output_nodata: float) -> None:
-    if not math.isfinite(scale) or not math.isfinite(offset) or not math.isfinite(output_nodata):
-        raise ValueError("scale、offset 和 output_nodata 必须是有限数")
+def _bands(
+    *items: tuple[str, str, int],
+    scale: float,
+    offset: float,
+    calibration_confirmed: bool,
+) -> dict[str, BandInput]:
+    explicit = calibration_confirmed or not (scale == 1.0 and offset == 0.0)
+    return {
+        role: BandInput(
+            role=role,
+            path=path,
+            band=band,
+            scale=scale if explicit else None,
+            offset=offset if explicit else None,
+        )
+        for role, path, band in items
+    }
 
 
-def _prepare(band: RasterBand, input_nodata: float, scale: float, offset: float) -> list[float]:
-    return prepare_band(
-        band.flat_floats(),
-        input_nodata=input_nodata,
-        output_nodata=float("nan"),
-        scale=scale,
-        offset=offset,
-    )
-
-
-def _publish(values: list[float], output_nodata: float) -> list[float]:
-    published = f32(output_nodata)
-    return [published if not math.isfinite(value) else value for value in values]
-
-
-def _write_index(
-    template: RasterBand,
-    values: list[float],
+def _run(
+    index: str,
+    bands: dict[str, BandInput],
     output_path: str,
+    *,
     output_nodata: float,
-    description: str,
+    calibration_confirmed: bool,
+    params: dict[str, float] | None = None,
 ) -> str:
-    array = np.asarray(values, dtype=np.float32).reshape(template.height, template.width)
-    return write_raster(
-        output_path,
-        array,
-        transform=template.transform,
-        crs=template.crs,
-        nodata=float(f32(output_nodata)),
-        descriptions=[description],
+    outcome = IndexService().compute(
+        index,
+        bands,
+        output_path=output_path,
+        output_nodata=output_nodata,
+        roles_confirmed=True,
+        calibration_confirmed=calibration_confirmed,
+        params=params,
     )
+    if isinstance(outcome, NeedsInput):
+        raise NeedsInputError(outcome)
+    return outcome.output_path
 
 
 def compute_ndvi(
@@ -69,14 +77,17 @@ def compute_ndvi(
 ) -> str:
     """从红光和近红外 GeoTIFF 计算 NDVI，并写出带地理参考的结果。
 
-    浮点反射率可以直接计算。整数影像必须先确认辐射定标：把
+    浮点反射率可以直接计算。整数影像必须先完成已确认的辐射定标：把
     calibration_confirmed 设为 True，并传入定标用的 scale 和 offset；
     或者先调用 radiometric_calibration，再把浮点结果交给本工具。
 
+    波段角色由参数名（red/nir）确认。同一 CRS 下网格不一致时，服务层会
+    重采样到更高分辨率参考波段；不同 CRS 会停问，不会偷偷重投影。
+
     Args:
         red_path: 红光波段 GeoTIFF 路径。
-        nir_path: 近红外波段 GeoTIFF 路径。两幅影像必须同一网格。
-        output_path: 输出的单波段 NDVI GeoTIFF。
+        nir_path: 近红外波段 GeoTIFF 路径。
+        output_path: 输出的单波段 NDVI GeoTIFF；不能与任一输入相同。
         scale: 定标增益，计算前做 value * scale + offset。浮点反射率保持 1。
         offset: 定标偏移。
         calibration_confirmed: 整数影像必须为 True，表示调用方已确认辐射定标。
@@ -87,21 +98,19 @@ def compute_ndvi(
     Returns:
         输出栅格路径。
     """
-    _check_scale(scale, offset, output_nodata)
-    red = read_band(red_path, red_band)
-    nir = read_band(nir_path, nir_band)
-    assert_same_grid(red, nir)
-    require_calibration([red, nir], calibration_confirmed)
-    result = call(
+    return _run(
         "ndvi",
-        red=red.flat_floats(),
-        nir=nir.flat_floats(),
-        scale=scale,
-        offset=offset,
-        input_nodata=shared_nodata([red, nir]),
+        _bands(
+            ("red", red_path, red_band),
+            ("nir", nir_path, nir_band),
+            scale=scale,
+            offset=offset,
+            calibration_confirmed=calibration_confirmed,
+        ),
+        output_path,
         output_nodata=output_nodata,
+        calibration_confirmed=calibration_confirmed,
     )
-    return _write_index(red, result, output_path, output_nodata, "NDVI")
 
 
 def compute_ndwi(
@@ -115,14 +124,15 @@ def compute_ndwi(
     nir_band: int = 1,
     output_nodata: float = -9999.0,
 ) -> str:
-    """计算 NDWI = (Green - NIR) / (Green + NIR)，并写出 GeoTIFF。
+    """计算 McFeeters NDWI = (Green - NIR) / (Green + NIR)，并写出 GeoTIFF。
 
-    整数影像的规则与 compute_ndvi 相同：必须先确认辐射定标。
+    整数影像的规则与 compute_ndvi 相同：必须先确认辐射定标。默认近红外
+    建议使用 B8，但波段号仍由调用方显式给出。
 
     Args:
         green_path: 绿光波段路径。
         nir_path: 近红外波段路径。
-        output_path: 输出路径。
+        output_path: 输出路径；不能与任一输入相同。
         scale: 定标增益。
         offset: 定标偏移。
         calibration_confirmed: 整数影像必须为 True。
@@ -133,19 +143,19 @@ def compute_ndwi(
     Returns:
         输出栅格路径。
     """
-    _check_scale(scale, offset, output_nodata)
-    green = read_band(green_path, green_band)
-    nir = read_band(nir_path, nir_band)
-    assert_same_grid(green, nir)
-    require_calibration([green, nir], calibration_confirmed)
-    nodata = shared_nodata([green, nir])
-    raw = call(
+    return _run(
         "ndwi",
-        green=_prepare(green, nodata, scale, offset),
-        nir=_prepare(nir, nodata, scale, offset),
-        nodata=float("nan"),
+        _bands(
+            ("green", green_path, green_band),
+            ("nir", nir_path, nir_band),
+            scale=scale,
+            offset=offset,
+            calibration_confirmed=calibration_confirmed,
+        ),
+        output_path,
+        output_nodata=output_nodata,
+        calibration_confirmed=calibration_confirmed,
     )
-    return _write_index(green, _publish(raw, output_nodata), output_path, output_nodata, "NDWI")
 
 
 def compute_evi(
@@ -167,13 +177,14 @@ def compute_evi(
 ) -> str:
     """用桌面程序的默认系数计算 EVI，并写出 GeoTIFF。
 
-    整数影像必须先确认辐射定标。结果会限制在 -1 到 1。
+    整数影像必须先确认辐射定标。蓝光缺失时服务层会停问，不会暗降为 NDVI。
+    结果限制在 -1 到 1（保持现状）。
 
     Args:
         blue_path: 蓝光波段路径。
         red_path: 红光波段路径。
         nir_path: 近红外波段路径。
-        output_path: 输出路径。
+        output_path: 输出路径；不能与任一输入相同。
         scale: 定标增益，三个波段使用同一组系数。
         offset: 定标偏移。
         calibration_confirmed: 整数影像必须为 True。
@@ -189,25 +200,21 @@ def compute_evi(
     Returns:
         输出栅格路径。
     """
-    _check_scale(scale, offset, output_nodata)
-    blue = read_band(blue_path, blue_band)
-    red = read_band(red_path, red_band)
-    nir = read_band(nir_path, nir_band)
-    assert_same_grid(blue, red, nir)
-    require_calibration([blue, red, nir], calibration_confirmed)
-    nodata = shared_nodata([blue, red, nir])
-    raw = call(
+    return _run(
         "evi",
-        nir=_prepare(nir, nodata, scale, offset),
-        red=_prepare(red, nodata, scale, offset),
-        blue=_prepare(blue, nodata, scale, offset),
-        nodata=float("nan"),
-        g=g,
-        c1=c1,
-        c2=c2,
-        soil_l=soil_l,
+        _bands(
+            ("blue", blue_path, blue_band),
+            ("red", red_path, red_band),
+            ("nir", nir_path, nir_band),
+            scale=scale,
+            offset=offset,
+            calibration_confirmed=calibration_confirmed,
+        ),
+        output_path,
+        output_nodata=output_nodata,
+        calibration_confirmed=calibration_confirmed,
+        params={"g": g, "c1": c1, "c2": c2, "soil_l": soil_l},
     )
-    return _write_index(blue, _publish(raw, output_nodata), output_path, output_nodata, "EVI")
 
 
 def compute_savi(
@@ -229,7 +236,7 @@ def compute_savi(
     Args:
         red_path: 红光波段路径。
         nir_path: 近红外波段路径。
-        output_path: 输出路径。
+        output_path: 输出路径；不能与任一输入相同。
         soil_l: 土壤调节系数 L。
         scale: 定标增益。
         offset: 定标偏移。
@@ -241,17 +248,17 @@ def compute_savi(
     Returns:
         输出栅格路径。
     """
-    _check_scale(scale, offset, output_nodata)
-    red = read_band(red_path, red_band)
-    nir = read_band(nir_path, nir_band)
-    assert_same_grid(red, nir)
-    require_calibration([red, nir], calibration_confirmed)
-    nodata = shared_nodata([red, nir])
-    raw = call(
+    return _run(
         "savi",
-        nir=_prepare(nir, nodata, scale, offset),
-        red=_prepare(red, nodata, scale, offset),
-        nodata=float("nan"),
-        soil_l=soil_l,
+        _bands(
+            ("red", red_path, red_band),
+            ("nir", nir_path, nir_band),
+            scale=scale,
+            offset=offset,
+            calibration_confirmed=calibration_confirmed,
+        ),
+        output_path,
+        output_nodata=output_nodata,
+        calibration_confirmed=calibration_confirmed,
+        params={"soil_l": soil_l},
     )
-    return _write_index(red, _publish(raw, output_nodata), output_path, output_nodata, "SAVI")

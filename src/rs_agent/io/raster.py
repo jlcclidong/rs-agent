@@ -22,6 +22,31 @@ DEFAULT_NODATA = -9999.0
 
 
 @dataclass(frozen=True)
+class RasterHeader:
+    """只读文件头，不读取像元。
+
+    ``band_scales`` / ``band_offsets`` 直接来自 GeoTIFF 的 scale/offset
+    元数据；未写入时 rasterio 会返回 1.0 / 0.0，调用方需要把这一对默认值
+    当作“没有标签”，而不是把整数 DN 当成反射率。
+    """
+
+    path: str
+    width: int
+    height: int
+    count: int
+    dtypes: tuple[str, ...]
+    crs: CRS | None
+    transform: Affine
+    nodata: float | None
+    band_nodata: tuple[float | None, ...]
+    band_scales: tuple[float, ...]
+    band_offsets: tuple[float, ...]
+    band_descriptions: tuple[str | None, ...]
+    tags: tuple[tuple[str, str], ...]
+    band_tags: tuple[tuple[tuple[str, str], ...], ...]
+
+
+@dataclass(frozen=True)
 class RasterBand:
     """一个波段的像元和它所在文件的地理参考。"""
 
@@ -58,6 +83,49 @@ def _open(path: str):
         return rasterio.open(path)
     except RasterioIOError as exc:
         raise ValueError(f"无法打开栅格：{path}") from exc
+
+
+def read_raster_header(path: str) -> RasterHeader:
+    """读取文件头、波段描述、scale/offset 和标签，不读取像元。"""
+    with _open(path) as dataset:
+        band_nodata = tuple(
+            None if value is None else float(value) for value in dataset.nodatavals
+        )
+        descriptions = tuple(
+            None if item is None else str(item) for item in dataset.descriptions
+        )
+        tags = tuple(sorted((str(key), str(value)) for key, value in dataset.tags().items()))
+        band_tags = tuple(
+            tuple(sorted((str(key), str(value)) for key, value in dataset.tags(index).items()))
+            for index in range(1, int(dataset.count) + 1)
+        )
+        return RasterHeader(
+            path=str(path),
+            width=int(dataset.width),
+            height=int(dataset.height),
+            count=int(dataset.count),
+            dtypes=tuple(str(item) for item in dataset.dtypes),
+            crs=dataset.crs,
+            transform=dataset.transform,
+            nodata=None if dataset.nodata is None else float(dataset.nodata),
+            band_nodata=band_nodata,
+            band_scales=tuple(float(item) for item in dataset.scales),
+            band_offsets=tuple(float(item) for item in dataset.offsets),
+            band_descriptions=descriptions,
+            tags=tags,
+            band_tags=band_tags,
+        )
+
+
+def read_band_window(path: str, band: int, window: Window) -> np.ndarray:
+    """按窗口读取一个波段；窗口可以越界，越界部分填 NoData 或 0。"""
+    if band < 1:
+        raise ValueError(f"波段号从 1 开始，收到 {band}")
+    with _open(path) as dataset:
+        if band > dataset.count:
+            raise ValueError(f"{path} 只有 {dataset.count} 个波段，无法读取第 {band} 波段")
+        fill = dataset.nodata if dataset.nodata is not None else 0
+        return dataset.read(band, window=window, boundless=True, fill_value=fill)
 
 
 def read_band(path: str, band: int = 1) -> RasterBand:

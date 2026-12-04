@@ -15,6 +15,7 @@ from rasterio.windows import transform as window_transform
 from rs_algorithms import CATALOG, call
 from rs_algorithms.radiometry import LANDSAT_C2_SR_GAIN, LANDSAT_C2_SR_OFFSET
 from rs_agent.io.jsondata import dump_json
+from rs_agent.io.raster import assert_same_grid, read_band
 from rs_agent.tools.atmosphere import (
     apply_landsat8_atmosphere,
     apply_reflectance_atmosphere,
@@ -251,12 +252,26 @@ def test_mosaic_average_and_feather(tmp_path: Path) -> None:
     assert 1.0 <= float(feather_values[0]) <= 3.0
 
 
-def test_mismatched_grid_is_rejected(tmp_path: Path) -> None:
-    left = write_tif(tmp_path / "left.tif", np.array([[0.2]], dtype=np.float32))
-    shifted = TRANSFORM @ Affine.translation(1, 0)
-    right = write_tif(tmp_path / "right.tif", np.array([[0.6]], dtype=np.float32), transform=shifted)
-    with pytest.raises(ValueError, match="仿射变换"):
-        compute_ndvi(left, right, str(tmp_path / "ndvi.tif"))
+def test_mismatched_grid_is_resampled_on_index_path(tmp_path: Path) -> None:
+    """指数工具走 IndexService：同 CRS 网格不一致时重采样到更细参考波段。"""
+    left = write_tif(tmp_path / "left.tif", np.full((4, 4), 0.2, dtype=np.float32))
+    right = write_tif(
+        tmp_path / "right.tif",
+        np.full((2, 2), 0.6, dtype=np.float32),
+        transform=TRANSFORM @ Affine.scale(2.0),
+    )
+    output = compute_ndvi(left, right, str(tmp_path / "ndvi.tif"))
+    with rasterio.open(output) as dataset:
+        assert dataset.width == 4
+        assert dataset.height == 4
+        assert dataset.transform == TRANSFORM
+        np.testing.assert_allclose(
+            dataset.read(1), np.full((4, 4), 0.5, dtype=np.float32), rtol=1e-6
+        )
+
+    # 非指数路径仍保持 assert_same_grid 的硬错误语义，没有被改成静默重采样。
+    with pytest.raises(ValueError, match="行列数不一致"):
+        assert_same_grid(read_band(left), read_band(right))
 
 
 def test_kmeans_and_isodata_separate_groups(tmp_path: Path) -> None:

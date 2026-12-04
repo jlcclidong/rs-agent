@@ -72,7 +72,7 @@ QT_QPA_PLATFORM=offscreen python -m rs_agent.desktop --smoke-test
   - NDVI 继续使用 Phase 3 的 `NdviWizard`、`NdviJob`、`NdviRunResult` 与 `execute_ndvi_job` 公开路径，不重写主路径；
   - NDWI、EVI、SAVI 复用同一套「角色绑定 → 只读网格预检 → 显式对齐 → 定标引导 → 调用已有工具 → 写结果」流程；
   - 两个单波段 tif 或一个多波段文件都可以；文件名、图层角色和波段描述用于预填，用户选择优先；
-  - 网格不一致时先显示差异，并询问把其它输入重采样到哪个参考角色网格，或先检查文件并中止；不会修改 `assert_same_grid`，也不会自动重投影；
+  - 桌面向导在网格不一致时先显示差异，并询问把其它输入重采样到哪个参考角色网格，或先检查文件并中止；工具/Service 的指数路径在同一 CRS 下默认重采样到更高分辨率参考波段并在结果里写明，不同 CRS 仍停问；不会修改 `assert_same_grid` 的硬错误语义，也不会自动重投影；
   - 整数 DN 会先引导辐射定标：调用已有 `radiometric_calibration` 写出 float32 新文件，再计算指数；高级选项可直接确认 `scale/offset`，参数会写入「这次用了什么」与任务 `reports/`；
   - 指数结果写入任务 `results/`，文件名唯一，并登记为 `result` 角色图层；
 - 「处理 → 大气校正」接入 Landsat-8、哨兵-2、高分三条已有整景工具；「正射」「配准」按登记表启动，配准在无控制点/无 DEM 时只输出同名点匹配报告，有 GCP 或 DEM 时调用已有精化/正射配准工具；
@@ -135,9 +135,38 @@ compute_ndvi(
 )
 ```
 
-浮点反射率省略这两个参数即可。`red_band`、`nir_band` 从 1 开始，用来选择多波段文件里的波段。两幅输入必须已经在同一网格上，工具不会偷偷重投影。
+浮点反射率省略这两个参数即可。`red_band`、`nir_band` 从 1 开始，用来选择多波段文件里的波段。整数 DN 使用 `scale=1, offset=0` 不会被当作反射率。
 
 NDWI、EVI、SAVI 分别是 `compute_ndwi`、`compute_evi`、`compute_savi`，整数影像同样要先确认辐射定标。
+
+这些工具现在是 `IndexService` 的薄封装。同一 CRS 下网格不一致时，指数路径会重采样到更高分辨率参考波段，并在结果标签和返回记录里写明参考波段与方法；不同 CRS 会停问，不会偷偷重投影。`io.raster.assert_same_grid` 仍保持原来的硬错误语义，其它算法不受影响。
+
+### IndexService
+
+需要直接处理元数据、分块或结构化停问时，可以调用服务层：
+
+```python
+from rs_agent.services.indices import BandInput, IndexService, SceneMetadata
+
+service = IndexService()
+result = service.compute(
+    "ndvi",
+    {
+        "red": BandInput("red", "B04.jp2", metadata_band=4),
+        "nir": BandInput("nir", "B08.jp2", metadata_band=8),
+    },
+    roles_confirmed=True,
+    metadata=SceneMetadata(product="sentinel2_l2a", sentinel_xml="MTD_MSIL2A.xml"),
+)
+```
+
+- 输出默认 Float32、NoData `-9999`；不传 `output_path` 时写到当前目录 `results/` 下的唯一新文件，输出路径与任一输入相同会被拒绝。
+- EVI 默认 `G=2.5, C1=6, C2=7.5, L=1`；SAVI 默认 `L=0.5`；NDWI 仍是 McFeeters `(Green - NIR) / (Green + NIR)`，B8 只是常用近红外建议，角色必须由调用方确认。
+- 哨兵读取 `QUANTIFICATION_VALUE` 与分波段 `BOA_ADD_OFFSET`，按 `(DN + offset) / quantification` 还原反射率；Landsat Collection 2 SR 复用 `GAIN=0.0000275`、`OFFSET=-0.2`；也读取 GeoTIFF 的 scales/offsets。
+- 波段角色未确认、EVI 缺蓝光、不同 CRS、整数 DN 缺少系数、哨兵旧产品缺 `BOA_ADD_OFFSET`、XML 与 GeoTIFF 系数冲突、Landsat C1/非 SR 等情况返回结构化 `NeedsInput`，不会自行写死。
+- 像元按窗口分块读取、调用现有逐像元 `calc_*` 内核、再分块写回；不会把整幅影像压成一份 Python list。可用 `max_pixels` 设置体积上限，超限停问。
+- 首版没有 SCL/QA 输入，结果记录和 GeoTIFF 标签都会写明「未做云掩膜」。
+- `prepare_band` 的 `[0,1]` 裁剪和 EVI 的 `[-1,1]` 限制保持现状，本切片没有修改。
 
 ## 配置模型
 
@@ -200,7 +229,7 @@ python examples/run_agent.py --run "请调用已注册工具，对 red.tif 和 n
 | 工具 | 作用 |
 | --- | --- |
 | `radiometric_calibration` | `DN * gain + offset`，写出 float32，NoData 为 -9999 |
-| `compute_ndvi` / `compute_ndwi` / `compute_evi` / `compute_savi` | 读波段、计算指数、写出带地理参考的 float32 |
+| `compute_ndvi` / `compute_ndwi` / `compute_evi` / `compute_savi` | IndexService 薄封装：反射率定标、分块读写、写出带地理参考的 float32 |
 | `band_math` | 对多波段文件求表达式，`B1` 是第 1 波段 |
 | `kmeans_classify` / `isodata_classify` | 多波段聚类，类别从 1 开始，无效像元为 0 |
 | `mlc_train` / `mlc_predict` | 最大似然。样本 JSON 含 `class_id` 和 `features` |

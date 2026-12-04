@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import math
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -33,6 +34,11 @@ def parse_landsat_mtl(text: str) -> dict:
         "atmos_mode": 3,
         "rad_gain": {},
         "rad_bias": {},
+        "collection_number": None,
+        "processing_level": None,
+        "product_id": "",
+        "reflectance_gain": {},
+        "reflectance_bias": {},
         "loaded": False,
     }
     latitudes: list[float] = []
@@ -54,6 +60,18 @@ def parse_landsat_mtl(text: str) -> dict:
         elif "RADIANCE_ADD_BAND_" in line:
             band = _band_index(line)
             meta["rad_bias"][band] = float(line.split("=", 1)[1])
+        elif "REFLECTANCE_MULT_BAND_" in line:
+            band = _band_index(line)
+            meta["reflectance_gain"][band] = float(line.split("=", 1)[1])
+        elif "REFLECTANCE_ADD_BAND_" in line:
+            band = _band_index(line)
+            meta["reflectance_bias"][band] = float(line.split("=", 1)[1])
+        elif "COLLECTION_NUMBER=" in line:
+            meta["collection_number"] = int(float(line.split("=", 1)[1]))
+        elif "PROCESSING_LEVEL=" in line:
+            meta["processing_level"] = line.split("=", 1)[1]
+        elif "LANDSAT_PRODUCT_ID=" in line:
+            meta["product_id"] = line.split("=", 1)[1]
         elif "_LAT_PRODUCT=" in line:
             latitudes.append(float(line.split("=", 1)[1]))
     if latitudes:
@@ -102,9 +120,11 @@ def find_landsat_band(directory: str, band: int) -> Path | None:
 
 
 def parse_sentinel_xml(text: str) -> dict:
-    """按行读取哨兵 XML，只取 SENSING_TIME 和 Mean_Sun_Angle。
+    """按行读取哨兵 XML 的成像时间、太阳角与反射率定标元数据。
 
     大气模式在 5 到 9 月为 2，其余月份为 3。气溶胶和目标高度用桌面默认值。
+    ``QUANTIFICATION_VALUE`` 和 ``BOA_ADD_OFFSET`` 是加法读取：旧产品没有
+    BOA_ADD_OFFSET 时字段保持 None / 空字典，不在这里默认为 0。
     """
     meta = {
         "month": 1,
@@ -117,7 +137,29 @@ def parse_sentinel_xml(text: str) -> dict:
         "aot": 0.144970,
         "altitude": 1.2,
         "loaded": False,
+        "quantification_value": None,
+        "boa_add_offset": {},
     }
+    for match in re.finditer(
+        r"<(?:[\w.-]+:)?QUANTIFICATION_VALUE\b[^>]*>([^<]+)</(?:[\w.-]+:)?QUANTIFICATION_VALUE>",
+        text,
+        re.IGNORECASE,
+    ):
+        try:
+            meta["quantification_value"] = float(match.group(1).strip())
+        except ValueError:
+            pass
+    for match in re.finditer(
+        r"<(?:[\w.-]+:)?BOA_ADD_OFFSET\b([^>]*)>([^<]+)</(?:[\w.-]+:)?BOA_ADD_OFFSET>",
+        text,
+        re.IGNORECASE,
+    ):
+        try:
+            offset = float(match.group(2).strip())
+        except ValueError:
+            continue
+        meta["boa_add_offset"][_xml_band_id(match.group(1))] = offset
+
     in_sun = False
     got_time = got_sza = got_saz = False
     for line in text.splitlines():
@@ -159,6 +201,25 @@ def _xml_text(line: str) -> str | None:
     if end < 0:
         return None
     return line[start + 1:end]
+
+
+def _xml_band_id(line: str) -> int | None:
+    """读取 XML 属性 ``band_id="4"``；没有该属性时返回 None。"""
+    marker = "band_id="
+    start = line.find(marker)
+    if start < 0:
+        return None
+    rest = line[start + len(marker):].lstrip()
+    if not rest or rest[0] not in {'"', "'"}:
+        return None
+    quote = rest[0]
+    end = rest.find(quote, 1)
+    if end < 0:
+        return None
+    try:
+        return int(rest[1:end])
+    except ValueError:
+        return None
 
 
 def find_sentinel_bands(tile_path: str, names: list[str] | None = None) -> dict[str, Path]:
