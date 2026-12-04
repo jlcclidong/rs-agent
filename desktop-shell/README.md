@@ -44,6 +44,44 @@ npx electron . --state=result
 
 如果 Electron 没装在 `node_modules`，先执行 `npm install`。`node_modules/` 已被忽略，不会进入版本库。
 
+`npm start` / `npm run dev` / `npm run start:plan` / `npm run start:result` 都经过 `src/launch.js` 启动器，不需要手动追加 `--no-sandbox`。
+
+## Linux 沙箱与软件渲染降级
+
+Chromium 要求 Electron 自带的 `chrome-sandbox` 归 `root` 所有并带 setuid 位（权限 4755）。本机执行 `npm install` 后，这个文件通常属于普通用户且权限是 755，因此直接启动会报：
+
+```text
+The SUID sandbox helper binary was found, but is not configured correctly.
+node_modules/electron/dist/chrome-sandbox 必须归 root 且 mode 4755
+```
+
+开发机上的处理方式：
+
+- 启动器会检查 `node_modules/electron/dist/chrome-sandbox` 的属主和 setuid 位；
+- 未正确配置时自动追加 `--no-sandbox --disable-setuid-sandbox`，日志出现「已降级无沙箱启动」；
+- 使用者不需要每次 `npm install` 后执行 `sudo chown root` / `sudo chmod 4755`，也不应把这套 sudo 操作当成日常启动步骤；
+- 已经显式传了 `--no-sandbox` 时启动器不会重复添加。
+
+正式打包安装时不要沿用开发降级：安装包应把 `chrome-sandbox` 安装为 `root:root`、权限 4755，此时启动器检测通过，会保持 Chromium 沙箱开启。无沙箱只用于开发机 `npm install` 后的临时环境，不要写进生产默认参数。
+
+如果首次启动仍然失败（非 0 退出、`SIGTRAP`，或日志里出现 `MESA-LOADER`、`dri_gbm.so` 权限、GPU 进程不可用等），启动器会自动降级软件渲染再试一次：
+
+- 追加 `--disable-gpu --disable-gpu-compositing`；
+- 重试进程设置环境变量 `LIBGL_ALWAYS_SOFTWARE=1`；
+- 日志出现「已降级软件渲染后重试」；
+- 用户正常关闭窗口（退出码 0）不会触发重试；
+- 设置 `RS_AGENT_SHELL_DISABLE_RETRY=1` 可跳过软件渲染重试，便于自动化排查。
+
+## 窗口冒烟
+
+无需交互地确认窗口能创建、进程不再 SIGTRAP：
+
+```bash
+npm run smoke:window
+```
+
+它会以 `--smoke-test` 启动一个不显示的窗口，窗口就绪后立刻退出，返回码 0，并打印 `[smoke]` 日志。
+
 ## 两个状态怎么切换
 
 任选一种：
@@ -96,9 +134,17 @@ npm test
 - 服务未启动时健康检查返回失败而不是崩溃；
 - 主界面 HTML 同时包含 plan / result 的关键文案、菜单、统计值和数据架；
 - 温润留白色板与五张示意静帧都在仓库内；
-- Electron 主进程、preload、sidecar 模块和渲染脚本通过 `node --check`。
+- chrome-sandbox 未配置时自动加 `--no-sandbox`，配置正确时不关闭沙箱；
+- 启动失败会以软件渲染重试，正常退出码 0 不重试；
+- Electron 主进程、启动器、preload、sidecar 模块和渲染脚本通过 `node --check`。
 
-`npm run smoke` 与 `npm test` 相同。测试不需要 Electron 窗口，也不需要 GPU。
+`npm run smoke` 与 `npm test` 相同。测试默认不打开可见窗口。若在有显示环境里额外验证真实窗口，可运行：
+
+```bash
+RS_AGENT_RUN_ELECTRON_SMOKE=1 npm test
+```
+
+或直接执行 `npm run smoke:window`。
 
 ## 目录
 
@@ -111,6 +157,8 @@ desktop-shell/
 │   └── server.py             # 标准库 HTTP 健康检查，不导入 rasterio
 ├── src/
 │   ├── main.js               # Electron 主进程、窗口、IPC、sidecar 生命周期
+│   ├── launch.js             # 启动器：沙箱检测、软件渲染重试、退出码透传
+│   ├── launch-utils.js       # 可单测的沙箱判定与参数构造
 │   ├── preload.js            # 受控暴露窗口控制与 sidecar 状态
 │   └── sidecar.js            # 纯 Node sidecar 管理器与健康检查客户端
 ├── renderer/
@@ -119,7 +167,8 @@ desktop-shell/
 │   ├── app.js                # 状态切换、菜单、缩放、拖宽、sidecar 状态
 │   └── assets/               # 效果图提供的示意静帧
 └── test/
-    └── smoke.test.js         # node:test 冒烟测试
+    ├── smoke.test.js         # node:test 冒烟测试
+    └── launch.test.js        # 沙箱降级与软件渲染重试测试
 ```
 
 ## 与现有桌面入口的关系

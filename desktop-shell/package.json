@@ -5,12 +5,13 @@
   "description": "rs-agent 温润留白桌面壳（实验）",
   "main": "src/main.js",
   "scripts": {
-    "start": "electron .",
-    "dev": "electron .",
-    "start:plan": "electron . --state=plan",
-    "start:result": "electron . --state=result",
+    "start": "node src/launch.js",
+    "dev": "node src/launch.js",
+    "start:plan": "node src/launch.js --state=plan",
+    "start:result": "node src/launch.js --state=result",
     "test": "node --test test/*.test.js",
-    "smoke": "node --test test/*.test.js"
+    "smoke": "node --test test/*.test.js",
+    "smoke:window": "node src/launch.js --smoke-test"
   },
   "devDependencies": {
     "electron": "45.6.1"

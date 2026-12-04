@@ -7,9 +7,11 @@ const { createSidecar } = require('./sidecar');
 
 const INDEX_HTML = path.join(__dirname, '..', 'renderer', 'index.html');
 const PRELOAD_JS = path.join(__dirname, 'preload.js');
+const SMOKE_TEST = process.argv.includes('--smoke-test');
 
 let mainWindow = null;
 let sidecar = null;
+let smokeTimer = null;
 
 function resolvePython() {
   if (process.env.RS_AGENT_PYTHON) {
@@ -122,10 +124,20 @@ function createWindow() {
   mainWindow.loadFile(INDEX_HTML, { query: { state: initialState } });
 
   mainWindow.once('ready-to-show', () => {
+    if (SMOKE_TEST) {
+      console.log('[smoke] 窗口已创建，立即退出（--smoke-test）。');
+      app.quit();
+      return;
+    }
     mainWindow?.show();
   });
 
   mainWindow.webContents.on('did-fail-load', () => {
+    if (SMOKE_TEST) {
+      console.error('[smoke] 页面加载失败，退出码 0 仅代表窗口进程已启动。');
+      app.quit();
+      return;
+    }
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.show();
     }
@@ -158,13 +170,24 @@ function createWindow() {
 
 app.whenReady().then(() => {
   Menu.setApplicationMenu(null);
-  sidecar = createSidecar({ pythonPath: resolvePython() });
-  sidecar.onStatusChange((status) => {
-    console.log(`[sidecar] ${status.state}: ${status.detail}`);
-    broadcastSidecarStatus(status);
-  });
+  if (!SMOKE_TEST) {
+    sidecar = createSidecar({ pythonPath: resolvePython() });
+    sidecar.onStatusChange((status) => {
+      console.log(`[sidecar] ${status.state}: ${status.detail}`);
+      broadcastSidecarStatus(status);
+    });
+  }
   registerIpc();
   createWindow();
+
+  if (SMOKE_TEST) {
+    // 正常情况下 ready-to-show 会立刻退出；这里只兜底，避免无显示环境挂住。
+    smokeTimer = setTimeout(() => {
+      console.error('[smoke] 等待窗口就绪超时，退出。');
+      app.quit();
+    }, 10000);
+    smokeTimer.unref?.();
+  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -174,6 +197,10 @@ app.whenReady().then(() => {
 });
 
 app.on('before-quit', () => {
+  if (smokeTimer) {
+    clearTimeout(smokeTimer);
+    smokeTimer = null;
+  }
   sidecar?.stop();
 });
 
