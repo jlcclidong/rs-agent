@@ -304,3 +304,15 @@ pytest
   - `ndvi_workflow.py`：NDVI 角色推断、定标校验、结果写入与运行记录
   - `compute_worker.py`：在 QThread 中执行 NDVI 定标、对齐和计算
 - `src/rs_agent/agent.py`：把这些函数注册为 Pydantic AI 工具
+
+## 新桌面壳（实验）
+
+仓库里新增了独立的 Electron 桌面壳 `desktop-shell/`，用「温润留白」主界面展示开算前方案与算完结果两个静态状态，并带一个只用 Python 标准库的本地 sidecar 健康检查。它不替换上面的 PySide6 桌面入口。
+
+```bash
+cd desktop-shell
+npm install
+npm start
+```
+
+切到算完结果：`npm run start:result`，或启动后在「视图」菜单切换。完整说明、状态切换方式和冒烟测试命令见 [`desktop-shell/README.md`](desktop-shell/README.md)。

@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self' data:;" />
+  <title>rs-agent  长春 · Sentinel-2 L2A</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="theme-claude state-plan">
+  <div class="desktop">
+    <div class="window" id="appWindow">
+      <header class="titlebar" id="titlebar">
+        <div class="app-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <div class="app-name">rs-agent<span>长春 · Sentinel-2 L2A</span></div>
+        <div class="title-drag"></div>
+        <div class="win-btns">
+          <button class="win-btn" id="winMin" type="button" title="最小化" aria-label="最小化">
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="0" y="4.5" width="10" height="1.2" fill="currentColor"/></svg>
+          </button>
+          <button class="win-btn" id="winMax" type="button" title="最大化" aria-label="最大化">
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><rect x="0.8" y="0.8" width="8.4" height="8.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+          </button>
+          <button class="win-btn win-close" id="winClose" type="button" title="关闭" aria-label="关闭">
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.2 1.2 L8.8 8.8 M8.8 1.2 L1.2 8.8" stroke="currentColor" stroke-width="1.2"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <nav class="menubar" id="menubar" aria-label="主菜单">
+        <div class="menu-wrap" data-menu="file">
+          <button class="menu-trigger" type="button" aria-haspopup="true" aria-expanded="false">文件</button>
+          <div class="menu-pop" role="menu">
+            <button type="button" role="menuitem" data-command="new-chat">新建对话</button>
+            <button type="button" role="menuitem" data-command="open-image">打开影像…</button>
+            <div class="menu-sep"></div>
+            <button type="button" role="menuitem" data-command="quit">退出</button>
+          </div>
+        </div>
+        <div class="menu-wrap" data-menu="edit">
+          <button class="menu-trigger" type="button" aria-haspopup="true" aria-expanded="false">编辑</button>
+          <div class="menu-pop" role="menu">
+            <button type="button" role="menuitem" data-command="placeholder">撤销</button>
+            <button type="button" role="menuitem" data-command="placeholder">重做</button>
+            <div class="menu-sep"></div>
+            <button type="button" role="menuitem" data-command="placeholder">复制</button>
+            <button type="button" role="menuitem" data-command="placeholder">粘贴</button>
+          </div>
+        </div>
+        <div class="menu-wrap" data-menu="view">
+          <button class="menu-trigger" type="button" aria-haspopup="true" aria-expanded="false">视图</button>
+          <div class="menu-pop" role="menu">
+            <button type="button" role="menuitem" data-command="state-plan"><span class="check" data-check="plan">✓</span>开算前方案</button>
+            <button type="button" role="menuitem" data-command="state-result"><span class="check" data-check="result"></span>算完结果</button>
+            <div class="menu-sep"></div>
+            <button type="button" role="menuitem" data-command="reset-width">重置核对画布宽度</button>
+          </div>
+        </div>
+        <div class="menu-wrap" data-menu="indices">
+          <button class="menu-trigger" type="button" aria-haspopup="true" aria-expanded="false">指数</button>
+          <div class="menu-pop" role="menu">
+            <button type="button" role="menuitem" data-command="index-ndvi">NDVI · 植被</button>
+            <button type="button" role="menuitem" data-command="index-savi">SAVI · 土壤调节</button>
+            <button type="button" role="menuitem" data-command="index-evi">EVI · 增强植被</button>
+          </div>
+        </div>
+        <div class="menu-wrap" data-menu="help">
+          <button class="menu-trigger" type="button" aria-haspopup="true" aria-expanded="false">帮助</button>
+          <div class="menu-pop" role="menu">
+            <button type="button" role="menuitem" data-command="about">关于 rs-agent</button>
+            <button type="button" role="menuitem" data-command="about-sidecar">本地服务状态</button>
+          </div>
+        </div>
+      </nav>
+
+      <div class="workspace">
+        <aside class="sidelist">
+          <button class="new-chat" type="button" data-command="new-chat">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 2v10M2 7h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+            新对话
+          </button>
+          <div class="side-label">对话</div>
+          <div class="conv-list">
+            <button class="conv active" type="button" data-conversation="长春植被情况">
+              <i class="dot"></i>
+              <span class="meta">
+                <span class="t">长春植被情况</span>
+                <span class="d">今天</span>
+              </span>
+            </button>
+            <button class="conv" type="button" data-conversation="净月潭水体范围">
+              <i class="dot"></i>
+              <span class="meta">
+                <span class="t">净月潭水体范围</span>
+                <span class="d">昨天</span>
+              </span>
+            </button>
+            <button class="conv" type="button" data-conversation="秋季两期绿度对比">
+              <i class="dot"></i>
+              <span class="meta">
+                <span class="t">秋季两期绿度对比</span>
+                <span class="d">11 月 28 日</span>
+              </span>
+            </button>
+            <button class="conv" type="button" data-conversation="伊通河岸带">
+              <i class="dot"></i>
+              <span class="meta">
+                <span class="t">伊通河岸带</span>
+                <span class="d">11 月 12 日</span>
+              </span>
+            </button>
+          </div>
+          <div class="side-foot">
+            <div class="m" id="sidecarFoot" title="本地计算服务状态">
+              <i id="sidecarDot"></i><span id="sidecarText">模型已就绪 · 本地计算</span>
+            </div>
+          </div>
+        </aside>
+
+        <main class="chat">
+          <div class="chat-head">
+            <div class="chat-title">长春植被情况</div>
+            <div class="model-pill" id="modelPill"><i></i><span id="modelPillText">模型已就绪</span></div>
+          </div>
+
+          <div class="chat-scroll" id="chatScroll">
+            <div class="thread">
+              <div class="msg user">
+                <div class="who"><em>你</em></div>
+                <div class="bubble">看看植被情况</div>
+              </div>
+
+              <div class="msg assistant only-plan">
+                <div class="who"><em>助手</em></div>
+                <div class="bubble">
+                  <div class="lead">
+                    <p>当前画布上已打开这景 Sentinel-2 L2A（长春，2026-09-18）。要看植被绿度和长势，我建议先算 NDVI，这是最常用的起点。如果是稀疏植被、土壤背景明显，改用 SAVI 更合适；茂密植被或比较在意大气残留时，可以用 EVI。</p>
+                  </div>
+                  <div class="plan">
+                    <div class="card-h">
+                      <div class="k">开算方案</div>
+                      <div class="v">NDVI · 地表反射率</div>
+                    </div>
+                    <div class="kv">
+                      <div class="k">数据</div>
+                      <div class="v path">S2L2A_20260918_Changchun.tif · Sentinel-2 L2A · 当前画布唯一景</div>
+                      <div class="k">指数</div>
+                      <div class="v">NDVI = (NIR − Red) / (NIR + Red)</div>
+                      <div class="k">红光</div>
+                      <div class="v">B4（665 nm），第 3 波段</div>
+                      <div class="k">近红外</div>
+                      <div class="v">B8（842 nm），第 4 波段</div>
+                      <div class="k">还原</div>
+                      <div class="v">反射率 = (DN − 1000) / 10000<br /><span class="sub">元数据：QUANTIFICATION_VALUE = 10000，BOA_ADD_OFFSET = −1000</span></div>
+                      <div class="k">输出</div>
+                      <div class="v">Float32 GeoTIFF，NoData = −9999，与红光波段同网格 · 未做云掩膜</div>
+                    </div>
+                  </div>
+                  <div class="ask">可以先按 NDVI 开始吗？</div>
+                  <div class="actions">
+                    <button class="btn primary" type="button" data-command="run-ndvi">按 NDVI 开算</button>
+                    <button class="btn ghost" type="button" data-command="index-savi">改用 SAVI</button>
+                    <button class="btn ghost" type="button" data-command="adjust-bands">调整波段</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="msg assistant only-result">
+                <div class="who"><em>助手</em></div>
+                <div class="bubble">
+                  <div class="lead">
+                    <p>已按确认的方案算完 NDVI，结果已写入核对画布，并可生成报告。</p>
+                  </div>
+                  <div class="result">
+                    <div class="card-h">
+                      <div>
+                        <span class="idx-name">NDVI</span>
+                        <span class="formula">(NIR − Red) / (NIR + Red)</span>
+                      </div>
+                      <div class="k">2026-12-04 14:32 · 本地</div>
+                    </div>
+                    <div class="stats">
+                      <div class="stat">
+                        <div class="k">有效像元</div>
+                        <div class="v">13,247,891<span class="u">95.8%</span></div>
+                      </div>
+                      <div class="stat">
+                        <div class="k">最小 / 最大</div>
+                        <div class="v">−0.184<span class="u">/</span> 0.863</div>
+                      </div>
+                      <div class="stat">
+                        <div class="k">均值</div>
+                        <div class="v">0.218</div>
+                      </div>
+                      <div class="stat">
+                        <div class="k">标准差</div>
+                        <div class="v">0.146</div>
+                      </div>
+                    </div>
+                    <div class="note">未做云掩膜。无效像元 4.2%，主要为填充值；云、阴影未单独剔除，解读时请结合真彩核对。</div>
+                    <div class="interp">植被区 NDVI 常见大致在 0.2 到 0.8，随季节、传感器和是否除云而变。本景均值为 0.22，与城市建成区为主的分布相符。NDVI 是绿度代理，不能当作植被覆盖度百分比。</div>
+                    <details class="prov" open>
+                      <summary>这次用了什么</summary>
+                      <div class="kv">
+                        <div class="k">输入</div>
+                        <div class="v">S2L2A_20260918_Changchun.tif · Sentinel-2 L2A · 地表反射率</div>
+                        <div class="k">波段</div>
+                        <div class="v">红光 B4（665 nm，第 3 波段）· 近红外 B8（842 nm，第 4 波段）</div>
+                        <div class="k">还原</div>
+                        <div class="v">(DN − 1000) / 10000 · 系数来自元数据 · 还原前掩膜填充值 0</div>
+                        <div class="k">网格</div>
+                        <div class="v">EPSG:32651 · 10 m · 4096 × 3472 · 未重采样</div>
+                        <div class="k">输出</div>
+                        <div class="v">results/NDVI_S2L2A_20260918_Changchun.tif<br /><span class="sub">Float32 · NoData = −9999 · 未做值域截断</span></div>
+                      </div>
+                    </details>
+                    <div class="actions">
+                      <button class="btn primary" type="button" data-command="show-layer">查看图层</button>
+                      <button class="btn ghost" type="button" data-command="compare-source">与来源对比</button>
+                      <button class="btn ghost" type="button" data-command="make-report">生成报告</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="composer-wrap">
+            <div class="composer">
+              <textarea class="composer-input" id="composerInput" rows="1" placeholder="继续询问这景影像，或输入 @ 引用图层" aria-label="输入消息"></textarea>
+              <div class="composer-bar">
+                <button class="chip" type="button" data-command="mention" title="输入 @ 引用图层">
+                  <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><circle cx="6" cy="6" r="4.2" stroke="currentColor" stroke-width="1.2"/><path d="M8.1 8.6V5.2c0-1.15-.9-1.85-1.95-1.85-1.2 0-2.05.85-2.05 2.05" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>
+                  引用
+                </button>
+                <button class="send" id="sendBtn" type="button" title="发送" aria-label="发送">
+                  <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 11.5V3.2M3.4 6.4 7 2.8l3.6 3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="hint">
+              <span>指数计算在本地完成，不上传影像</span>
+              <span>回车发送</span>
+            </div>
+          </div>
+        </main>
+
+        <section class="inspect" id="inspect" aria-label="核对画布与数据架">
+          <div class="resizer" id="resizer" title="拖曳调整核对画布宽度" role="separator" aria-orientation="vertical"></div>
+          <div class="insp-h">
+            <div class="ttl">核对画布
+              <small class="only-plan">真彩 · 源影像</small>
+              <small class="only-result">NDVI · 结果图层</small>
+            </div>
+            <div class="wide">拖曳边缘可调宽</div>
+          </div>
+          <div class="toolbar">
+            <button class="tb-btn on" id="zoomOut" type="button" title="缩小">−</button>
+            <button class="tb-btn on" id="zoomIn" type="button" title="放大">+</button>
+            <button class="tb-btn on" id="fitBtn" type="button">适应</button>
+            <div class="tb-gap"></div>
+            <div class="tb-select">拉伸 · 线性 2–98%</div>
+            <div class="tb-select only-plan">真彩 · B4/B3/B2</div>
+            <div class="tb-select only-result">伪彩色 · NDVI</div>
+            <div class="tb-spacer"></div>
+            <button class="tb-btn" id="compareBtn" type="button">对比</button>
+            <button class="tb-btn" id="splitBtn" type="button">分屏</button>
+          </div>
+          <div class="canvas" id="canvasEl">
+            <div class="c-meta only-plan" data-meta="plan">快视图 100% · 10 m</div>
+            <div class="c-meta only-result" data-meta="result">快视图 100% · 10 m · 显示拉伸不影响数据值</div>
+            <img class="scene only-plan" id="scenePlan" src="assets/scene-truecolor.png" alt="长春 Sentinel-2 真彩预览" />
+            <img class="scene only-result" id="sceneResult" src="assets/scene-ndvi.png" alt="长春 NDVI 伪彩色预览" />
+            <div class="hud-left">
+              <div class="scalebar">
+                <div class="bar"></div>
+                <span>1 km</span>
+              </div>
+              <div class="colorbar">
+                <img src="assets/ndvi-colorbar.png" alt="NDVI 色带" />
+                <div class="ticks"><span>−0.2</span><span>0</span><span>0.4</span><span>0.8</span></div>
+              </div>
+            </div>
+            <div class="overview">
+              <img class="only-plan" src="assets/overview-truecolor.png" alt="真彩总览" />
+              <img class="only-result" src="assets/overview-ndvi.png" alt="NDVI 总览" />
+              <div class="box"></div>
+            </div>
+          </div>
+          <div class="layers">
+            <div class="lh">数据架</div>
+            <button class="ly only-plan active" type="button" data-layer="source">
+              <img class="thumb" src="assets/overview-truecolor.png" alt="" />
+              <span class="li">
+                <span class="n">S2L2A_20260918_Changchun.tif</span>
+                <span class="s">Sentinel-2 L2A · 地表反射率 · 10 m</span>
+              </span>
+              <span class="role">当前</span>
+            </button>
+            <button class="ly only-result active" type="button" data-layer="ndvi">
+              <img class="thumb" src="assets/overview-ndvi.png" alt="" />
+              <span class="li">
+                <span class="n">NDVI_S2L2A_20260918_Changchun.tif</span>
+                <span class="s">NDVI · Float32 · NoData −9999</span>
+              </span>
+              <span class="role">结果</span>
+            </button>
+            <button class="ly only-result" type="button" data-layer="source">
+              <img class="thumb" src="assets/overview-truecolor.png" alt="" />
+              <span class="li">
+                <span class="n">S2L2A_20260918_Changchun.tif</span>
+                <span class="s">Sentinel-2 L2A · 地表反射率 · 10 m</span>
+              </span>
+            </button>
+          </div>
+          <div class="status">
+            <span>EPSG:32651 · 10 m · 4096 × 3472</span>
+            <span id="statusZoom">缩放 100%</span>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <div class="modal-backdrop" id="aboutModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="aboutTitle">
+      <div class="modal-h">
+        <span id="aboutTitle">关于 rs-agent</span>
+        <button class="modal-close" id="aboutClose" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="about-lead">rs-agent 桌面壳（实验）</p>
+        <p>温润留白主界面的第一刀。静态预览使用示意切图，本步不读取真实影像，也不执行指数计算。</p>
+        <dl class="about-grid">
+          <dt>本地计算</dt><dd id="aboutSidecar">正在检查…</dd>
+          <dt>界面状态</dt><dd id="aboutState">开算前方案</dd>
+          <dt>运行环境</dt><dd id="aboutEnv">—</dd>
+        </dl>
+        <p class="about-note">现有 PySide6 桌面入口仍保留：<code>rs-agent-desktop</code> / <code>python -m rs_agent.desktop</code>。</p>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

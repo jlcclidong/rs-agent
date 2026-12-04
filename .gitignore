@@ -41,3 +41,8 @@ htmlcov/
 .vscode/
 *.swp
 .DS_Store
+
+# Electron 新桌面壳（desktop-shell）
+node_modules/
+desktop-shell/dist/
+desktop-shell/out/
