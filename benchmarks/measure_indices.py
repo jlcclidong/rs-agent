@@ -4,10 +4,12 @@
 
     /home/li/rsagent/.venv/bin/python benchmarks/measure_indices.py --phase before
     /home/li/rsagent/.venv/bin/python benchmarks/measure_indices.py --phase after
+    /home/li/rsagent/.venv/bin/python benchmarks/measure_indices.py --phase vectorized
 
 脚本只在临时目录生成小栅格，不会把样例数据写进仓库。``--phase before``
 记录改造前的 ``calc_*`` 与 ``compute_*`` 数字；``--phase after`` 追加
-IndexService 端到端数字，并保留已有的 ``before`` 记录。
+IndexService 端到端数字，并保留已有的 ``before`` 记录。``--phase vectorized``
+追加向量化后的内核（list 对照与 numpy 数组）和端到端数字，旧键保持不变。
 
 同一份输入先通过 ``posix_fadvise(POSIX_FADV_DONTNEED)`` 丢弃本文件的页缓存，
 再测一次冷读；紧接着再测一次热读。内核耗时只计算 ``calc_*``，不包含文件 I/O。
@@ -32,7 +34,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 
-from rs_algorithms.indices import calc_evi, calc_ndvi, calc_ndwi, calc_savi  # noqa: E402
+from rs_algorithms.indices import (  # noqa: E402
+    calc_evi,
+    calc_evi_list,
+    calc_ndvi,
+    calc_ndvi_list,
+    calc_ndwi,
+    calc_ndwi_list,
+    calc_savi,
+    calc_savi_list,
+)
 from rs_agent.io.raster import read_band  # noqa: E402
 from rs_agent.tools.indices import (  # noqa: E402
     compute_evi,
@@ -116,18 +127,66 @@ def _make_bands(directory: Path, width: int, height: int) -> dict[str, str]:
     return paths
 
 
-def _kernel_seconds(paths: dict[str, str], repeats: int) -> dict[str, float]:
-    red = read_band(paths["red"]).flat_floats()
-    nir = read_band(paths["nir"]).flat_floats()
-    green = read_band(paths["green"]).flat_floats()
-    blue = read_band(paths["blue"]).flat_floats()
+def _samples(paths: dict[str, str]) -> dict[str, list[float]]:
+    return {
+        role: read_band(path).flat_floats()
+        for role, path in paths.items()
+    }
+
+
+def _arrays(paths: dict[str, str]) -> dict[str, np.ndarray]:
+    return {
+        role: read_band(path).values
+        for role, path in paths.items()
+    }
+
+
+def _kernel_seconds_list(paths: dict[str, str], repeats: int) -> dict[str, float]:
+    values = _samples(paths)
     nodata = float("nan")
     return {
-        "ndvi": _median_seconds(lambda: calc_ndvi(nir, red, nodata), repeats),
-        "ndwi": _median_seconds(lambda: calc_ndwi(green, nir, nodata), repeats),
-        "evi": _median_seconds(lambda: calc_evi(nir, red, blue, nodata), repeats),
-        "savi": _median_seconds(lambda: calc_savi(nir, red, nodata, soil_l=0.5), repeats),
+        "ndvi": _median_seconds(
+            lambda: calc_ndvi_list(values["nir"], values["red"], nodata), repeats
+        ),
+        "ndwi": _median_seconds(
+            lambda: calc_ndwi_list(values["green"], values["nir"], nodata), repeats
+        ),
+        "evi": _median_seconds(
+            lambda: calc_evi_list(
+                values["nir"], values["red"], values["blue"], nodata
+            ),
+            repeats,
+        ),
+        "savi": _median_seconds(
+            lambda: calc_savi_list(values["nir"], values["red"], nodata, soil_l=0.5),
+            repeats,
+        ),
     }
+
+
+def _kernel_seconds_vectorized(paths: dict[str, str], repeats: int) -> dict[str, float]:
+    values = _arrays(paths)
+    nodata = float("nan")
+    return {
+        "ndvi": _median_seconds(
+            lambda: calc_ndvi(values["nir"], values["red"], nodata), repeats
+        ),
+        "ndwi": _median_seconds(
+            lambda: calc_ndwi(values["green"], values["nir"], nodata), repeats
+        ),
+        "evi": _median_seconds(
+            lambda: calc_evi(values["nir"], values["red"], values["blue"], nodata),
+            repeats,
+        ),
+        "savi": _median_seconds(
+            lambda: calc_savi(values["nir"], values["red"], nodata, soil_l=0.5), repeats
+        ),
+    }
+
+
+def _kernel_seconds(paths: dict[str, str], repeats: int) -> dict[str, float]:
+    """改造前/改造后基线仍按逐像元 list 内核计时。"""
+    return _kernel_seconds_list(paths, repeats)
 
 
 def _timed_end_to_end(function, input_paths: list[str], output: Path) -> dict:
@@ -245,14 +304,66 @@ def _markdown(payload: dict) -> str:
                     f"| {name.upper()} | {item['cold_seconds']:.6f} | {item['warm_seconds']:.6f} |"
                 )
         lines.append("")
+    if "vectorized" in payload:
+        section = payload["vectorized"]
+        lines.extend(
+            [
+                "## 向量化后（`calc_*` 数组内核 + IndexService）",
+                "",
+                "### `calc_*` 内核（逐像元 list 对照）",
+                "",
+                "| 指数 | 中位耗时 (s) |",
+                "| --- | ---: |",
+            ]
+        )
+        for name, seconds in section["calc_kernels_list"].items():
+            lines.append(f"| {name.upper()} | {seconds:.6f} |")
+        lines.extend(
+            [
+                "",
+                "### `calc_*` 内核（向量化）",
+                "",
+                "| 指数 | 中位耗时 (s) |",
+                "| --- | ---: |",
+            ]
+        )
+        for name, seconds in section["calc_kernels_vectorized"].items():
+            lines.append(f"| {name.upper()} | {seconds:.6f} |")
+        lines.extend(
+            [
+                "",
+                "### 端到端 `compute_*`",
+                "",
+                "| 指数 | 冷读 (s) | 热读 (s) |",
+                "| --- | ---: | ---: |",
+            ]
+        )
+        for name, item in section["tools"].items():
+            lines.append(
+                f"| {name.upper()} | {item['cold_seconds']:.6f} | {item['warm_seconds']:.6f} |"
+            )
+        lines.extend(
+            [
+                "",
+                "### IndexService 端到端",
+                "",
+                "| 指数 | 冷读 (s) | 热读 (s) |",
+                "| --- | ---: | ---: |",
+            ]
+        )
+        for name, item in section["service"].items():
+            lines.append(
+                f"| {name.upper()} | {item['cold_seconds']:.6f} | {item['warm_seconds']:.6f} |"
+            )
+        lines.append("")
     lines.extend(
         [
             "## 说明",
             "",
-            "- 本切片没有修改 `calc_*` 内核，也没有做向量化；这里只记录当前逐像元循环的耗时。",
-            "- 不要把这些数字解释为加速结论；不同机器、文件系统、页缓存状态都会影响结果。",
-            "- 10000 × 10000 的整幅 Python list 仍会占用大量内存；IndexService 使用分块读写，",
-            "  但 `calc_*` 内核本身仍是逐像元 Python 循环。",
+            "- `before` / `after` 是切片 2 保留的历史数字，没有覆盖；向量化后的新数字见对应小节。",
+            "- 内核耗时只计算 `calc_*`，不含读写；端到端包含 GeoTIFF 读写，加速倍数通常远小于内核。",
+            "- 不要把这些数字解释为固定加速结论；不同机器、文件系统、页缓存状态都会影响结果。",
+            "- IndexService 按分块直接对 numpy 数组调用向量化内核；仍受分块边长和像元上限约束。",
             "",
         ]
     )
@@ -261,7 +372,7 @@ def _markdown(payload: dict) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--phase", choices=["before", "after"], default="after")
+    parser.add_argument("--phase", choices=["before", "after", "vectorized"], default="after")
     parser.add_argument("--width", type=int, default=1000)
     parser.add_argument("--height", type=int, default=1000)
     parser.add_argument("--repeats", type=int, default=1)
@@ -286,12 +397,20 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="rsagent-index-bench-") as raw_directory:
         directory = Path(raw_directory)
         paths = _make_bands(directory, args.width, args.height)
-        section = {
-            "calc_kernels": _kernel_seconds(paths, args.repeats),
-            "tools": _tool_seconds(paths, directory, args.repeats),
-        }
-        if args.phase == "after":
-            section["service"] = _service_seconds(paths, directory, args.repeats)
+        if args.phase == "vectorized":
+            section = {
+                "calc_kernels_list": _kernel_seconds_list(paths, args.repeats),
+                "calc_kernels_vectorized": _kernel_seconds_vectorized(paths, args.repeats),
+                "tools": _tool_seconds(paths, directory, args.repeats),
+                "service": _service_seconds(paths, directory, args.repeats),
+            }
+        else:
+            section = {
+                "calc_kernels": _kernel_seconds(paths, args.repeats),
+                "tools": _tool_seconds(paths, directory, args.repeats),
+            }
+            if args.phase == "after":
+                section["service"] = _service_seconds(paths, directory, args.repeats)
         payload[args.phase] = section
 
     args.json.parent.mkdir(parents=True, exist_ok=True)

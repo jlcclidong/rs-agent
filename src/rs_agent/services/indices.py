@@ -1,8 +1,8 @@
 """NDVI / NDWI / EVI / SAVI 的统一入口。
 
-本模块只组合现有逐像元内核（``rs_algorithms.indices.calc_*``）和栅格 I/O，
-不修改内核，也不做向量化。像元按窗口分块读取、计算、写回，避免把整幅影像
-压成一份 Python list。
+本模块组合向量化指数内核（``rs_algorithms.indices.calc_*``）和栅格 I/O。
+像元按窗口分块读取、计算、写回，分块内直接使用 numpy 数组，避免把整幅
+影像压成一份 Python list。
 
 需要用户确认的遥感约定（波段角色、反射率定标、产品类型、坐标系、冲突的
 scale/offset）一律返回 :class:`NeedsInput`，不自行选边或写死默认值。
@@ -32,7 +32,7 @@ from rasterio.windows import transform as window_transform
 
 from rs_agent.io.raster import RasterHeader, read_raster_header
 from rs_algorithms.indices import calc_evi, calc_ndvi, calc_ndwi, calc_savi
-from rs_algorithms.numeric import prepare_band
+from rs_algorithms.numeric import prepare_band_array
 from rs_algorithms.radiometry import LANDSAT_C2_SR_GAIN, LANDSAT_C2_SR_OFFSET
 from rs_algorithms.scene_metadata import parse_landsat_mtl, parse_sentinel_xml
 
@@ -353,7 +353,7 @@ class IndexService:
                             min(chunk_size, reference_header.width - column),
                             min(chunk_size, reference_header.height - row),
                         )
-                        prepared: dict[str, list[float]] = {}
+                        prepared: dict[str, np.ndarray] = {}
                         for role in roles:
                             resolution = resolutions[role]
                             array = _read_window(
@@ -364,8 +364,8 @@ class IndexService:
                                 resample=bool(grid["resampled"]),
                             )
                             nodata = _band_nodata(resolution)
-                            prepared[role] = prepare_band(
-                                array.reshape(-1).tolist(),
+                            prepared[role] = prepare_band_array(
+                                array,
                                 input_nodata=nodata,
                                 output_nodata=float("nan"),
                                 scale=resolution.scale,
@@ -1037,7 +1037,7 @@ def _read_window(
     return destination
 
 
-def _compute(index: str, prepared: Mapping[str, list[float]], params: Mapping[str, float]) -> list[float]:
+def _compute(index: str, prepared: Mapping[str, np.ndarray], params: Mapping[str, float]) -> np.ndarray:
     if index == "ndvi":
         return calc_ndvi(prepared["nir"], prepared["red"], float("nan"))
     if index == "ndwi":

@@ -95,5 +95,63 @@
         "repeats": 1
       }
     }
+  },
+  "vectorized": {
+    "calc_kernels_list": {
+      "ndvi": 1.696422911947593,
+      "ndwi": 1.6899065939942375,
+      "evi": 2.2983972909860313,
+      "savi": 1.6818158560199663
+    },
+    "calc_kernels_vectorized": {
+      "ndvi": 0.03348808002192527,
+      "ndwi": 0.03239164297701791,
+      "evi": 0.04752017400460318,
+      "savi": 0.033291828003712
+    },
+    "tools": {
+      "ndvi": {
+        "cold_seconds": 0.04404129402246326,
+        "warm_seconds": 0.03995026700431481,
+        "repeats": 1
+      },
+      "ndwi": {
+        "cold_seconds": 0.04322684503858909,
+        "warm_seconds": 0.039261173049453646,
+        "repeats": 1
+      },
+      "evi": {
+        "cold_seconds": 0.06430241197813302,
+        "warm_seconds": 0.065547231992241,
+        "repeats": 1
+      },
+      "savi": {
+        "cold_seconds": 0.04588763799984008,
+        "warm_seconds": 0.04008141002850607,
+        "repeats": 1
+      }
+    },
+    "service": {
+      "ndvi": {
+        "cold_seconds": 0.04109181399689987,
+        "warm_seconds": 0.03827462898334488,
+        "repeats": 1
+      },
+      "ndwi": {
+        "cold_seconds": 0.040502296993508935,
+        "warm_seconds": 0.03820797201478854,
+        "repeats": 1
+      },
+      "evi": {
+        "cold_seconds": 0.06272853497648612,
+        "warm_seconds": 0.062296018993947655,
+        "repeats": 1
+      },
+      "savi": {
+        "cold_seconds": 0.0449565359740518,
+        "warm_seconds": 0.037797769997268915,
+        "repeats": 1
+      }
+    }
   }
 }
