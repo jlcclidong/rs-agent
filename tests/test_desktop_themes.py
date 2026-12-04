@@ -139,7 +139,19 @@ def test_view_menu_lists_chinese_appearance_names_and_switches(
         light = PALETTES["light"]
         assert light.text in window.empty_state.title_label.styleSheet()
         assert light.sage in window.title_bar.mark_label.styleSheet()
-        assert light.text_muted in window.stretch_label.styleSheet()
+        # 工具栏不再有单独的拉伸/波段标签，样式表必须跟随浅色板，不沿用默认深色。
+        light_sheet = stylesheet_for(light)
+        start = light_sheet.index("#PreviewToolbar {")
+        end = light_sheet.index("#StatusBar {", start)
+        toolbar_qss = light_sheet[start:end]
+        default_start = STYLESHEET.index("#PreviewToolbar {")
+        default_end = STYLESHEET.index("#StatusBar {", default_start)
+        assert toolbar_qss != STYLESHEET[default_start:default_end]
+        assert light.panel_raised in toolbar_qss
+        assert light.sage_wash in toolbar_qss
+        default_palette = PALETTES[DEFAULT_THEME_ID]
+        assert default_palette.panel_raised not in toolbar_qss
+        assert default_palette.sage_wash not in toolbar_qss
     finally:
         window.close()
         _restore_default(qapp, config_dir)

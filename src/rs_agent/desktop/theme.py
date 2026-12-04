@@ -715,6 +715,118 @@ QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{
     background: {panel};
     border-bottom: 1px solid {border};
 }}
+/* 画布工具栏：导航段、下拉与对比组共用一套令牌，四套外观自动跟随。 */
+#PreviewToolbar QFrame#ToolbarSegment {{
+    background: {panel_raised};
+    border: 1px solid {border};
+    border-radius: 7px;
+}}
+#PreviewToolbar QFrame#ToolbarSegment QPushButton#ToolButton {{
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    color: {text_muted};
+    padding: 3px 5px;
+    min-height: 20px;
+    font-size: 12px;
+}}
+#PreviewToolbar QFrame#ToolbarSegment QPushButton#ToolButton:hover {{
+    background: {sage_wash};
+    border-color: {sage_dark};
+    color: {text};
+}}
+#PreviewToolbar QFrame#ToolbarSegment QPushButton#ToolButton:checked {{
+    background: {sage_wash};
+    border-color: {sage_dark};
+    color: {sage_bright};
+}}
+#PreviewToolbar QFrame#ToolbarSegment QPushButton#ToolButton:disabled {{
+    background: transparent;
+    border-color: transparent;
+    color: {text_faint};
+}}
+#PreviewToolbar QFrame#ToolbarSegment QPushButton#ToolButton:checked:disabled {{
+    background: {sage_wash};
+    border-color: {border};
+    color: {text_faint};
+}}
+#ToolbarSegmentDivider {{
+    background: {border};
+    border: none;
+}}
+#ToolbarDivider {{
+    background: {border};
+    border: none;
+}}
+QFrame#ToolbarSpins, QFrame#ToolbarCompareGroup {{
+    background: transparent;
+    border: none;
+}}
+QComboBox#ToolbarCombo {{
+    background: {panel_raised};
+    border: 1px solid {border};
+    border-radius: 6px;
+    color: {text_muted};
+    padding: 4px 16px 4px 8px;
+    min-height: 20px;
+    font-size: 12px;
+}}
+QComboBox#ToolbarCombo:hover {{
+    border-color: {sage_dark};
+    color: {text};
+}}
+QComboBox#ToolbarCombo:focus {{
+    border-color: {sage_dark};
+}}
+QComboBox#ToolbarCombo:disabled {{
+    background: {panel};
+    border-color: {border};
+    color: {text_faint};
+}}
+QPushButton#ToolbarCompareButton {{
+    background: {panel_raised};
+    border: 1px solid {border};
+    border-radius: 6px;
+    color: {text_muted};
+    padding: 4px 8px;
+    min-height: 20px;
+    font-size: 12px;
+}}
+QPushButton#ToolbarCompareButton:hover {{
+    border-color: {sage_dark};
+    color: {text};
+}}
+QPushButton#ToolbarCompareButton:checked {{
+    background: {sage_wash};
+    border-color: {sage_dark};
+    color: {sage_bright};
+}}
+QPushButton#ToolbarCompareButton:disabled {{
+    background: {panel};
+    border-color: {border};
+    color: {text_faint};
+}}
+QComboBox#ToolbarCompareCombo {{
+    background: {panel_raised};
+    border: 1px solid {border};
+    border-radius: 6px;
+    color: {text_muted};
+    padding: 4px 14px 4px 8px;
+    min-height: 20px;
+    font-size: 12px;
+}}
+QComboBox#ToolbarCompareCombo:hover {{
+    border-color: {sage_dark};
+    color: {text};
+}}
+QComboBox#ToolbarCompareCombo:focus {{
+    border-color: {sage_dark};
+}}
+QComboBox#ToolbarCompareCombo:disabled {{
+    background: {panel};
+    border-color: {border};
+    color: {text_faint};
+}}
 #StatusBar {{
     background: {chrome};
     border-top: 1px solid {border};

@@ -444,82 +444,132 @@ class MainWindow(QMainWindow):
         toolbar = QFrame(center)
         toolbar.setObjectName("PreviewToolbar")
         bar = QHBoxLayout(toolbar)
-        bar.setContentsMargins(10, 6, 10, 6)
-        bar.setSpacing(6)
+        bar.setContentsMargins(10, 7, 10, 7)
+        bar.setSpacing(4)
 
-        self.pan_button = QPushButton("平移", toolbar)
+        # 导航段：平移、缩小、放大、适应共用一个圆角底，像一段式开关；
+        # 当前工具（默认平移）沿用 #ToolButton:checked 的鼠尾草浅洗高亮。
+        self.nav_group = QFrame(toolbar)
+        self.nav_group.setObjectName("ToolbarSegment")
+        nav_layout = QHBoxLayout(self.nav_group)
+        nav_layout.setContentsMargins(2, 2, 2, 2)
+        nav_layout.setSpacing(0)
+
+        self.pan_button = QPushButton("平移", self.nav_group)
         self.pan_button.setObjectName("ToolButton")
         self.pan_button.setCheckable(True)
         self.pan_button.setToolTip("按住画面拖动平移")
-        bar.addWidget(self.pan_button)
+        self.pan_button.setCursor(Qt.PointingHandCursor)
+        nav_layout.addWidget(self.pan_button)
+        nav_layout.addWidget(
+            self._toolbar_separator(self.nav_group), 0, Qt.AlignVCenter
+        )
 
-        self.zoom_out_button = QPushButton("－", toolbar)
+        self.zoom_out_button = QPushButton("－", self.nav_group)
         self.zoom_out_button.setObjectName("ToolButton")
         self.zoom_out_button.setToolTip("缩小")
-        bar.addWidget(self.zoom_out_button)
+        self.zoom_out_button.setCursor(Qt.PointingHandCursor)
+        nav_layout.addWidget(self.zoom_out_button)
+        nav_layout.addWidget(
+            self._toolbar_separator(self.nav_group), 0, Qt.AlignVCenter
+        )
 
-        self.zoom_in_button = QPushButton("＋", toolbar)
+        self.zoom_in_button = QPushButton("＋", self.nav_group)
         self.zoom_in_button.setObjectName("ToolButton")
         self.zoom_in_button.setToolTip("放大")
-        bar.addWidget(self.zoom_in_button)
+        self.zoom_in_button.setCursor(Qt.PointingHandCursor)
+        nav_layout.addWidget(self.zoom_in_button)
+        nav_layout.addWidget(
+            self._toolbar_separator(self.nav_group), 0, Qt.AlignVCenter
+        )
 
-        self.fit_button = QPushButton("适应", toolbar)
+        self.fit_button = QPushButton("适应", self.nav_group)
         self.fit_button.setObjectName("ToolButton")
         self.fit_button.setToolTip("适应窗口")
-        bar.addWidget(self.fit_button)
+        self.fit_button.setCursor(Qt.PointingHandCursor)
+        nav_layout.addWidget(self.fit_button)
 
-        bar.addSpacing(8)
-        stretch_label = QLabel("拉伸", toolbar)
-        stretch_label.setStyleSheet(
-            f"color: {current_palette().text_muted}; font-size: 11px;"
-        )
-        self.stretch_label = stretch_label
-        bar.addWidget(stretch_label)
+        bar.addWidget(self.nav_group)
+        bar.addWidget(self._toolbar_divider(toolbar), 0, Qt.AlignVCenter)
+
+        # 「拉伸」收进下拉关闭态，不再单列标签；分位区间与数值保持不变。
         self.stretch_combo = QComboBox(toolbar)
+        self.stretch_combo.setObjectName("ToolbarCombo")
         for text, value in STRETCH_OPTIONS:
-            self.stretch_combo.addItem(text, value)
+            self.stretch_combo.addItem(f"拉伸 · {text}", value)
+        self.stretch_combo.setSizeAdjustPolicy(
+            QComboBox.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.stretch_combo.setMinimumContentsLength(0)
+        self.stretch_combo.setMinimumWidth(150)
         self.stretch_combo.setToolTip("线性分位拉伸区间")
         bar.addWidget(self.stretch_combo)
+        bar.addWidget(self._toolbar_divider(toolbar), 0, Qt.AlignVCenter)
 
-        bar.addSpacing(8)
-        bands_label = QLabel("波段", toolbar)
-        bands_label.setStyleSheet(
-            f"color: {current_palette().text_muted}; font-size: 11px;"
-        )
-        self.bands_label = bands_label
-        bar.addWidget(bands_label)
+        # 「波段」收进下拉关闭态，选项仍按文件真实波段生成。
         self.bands_combo = QComboBox(toolbar)
-        self.bands_combo.setMinimumWidth(156)
+        self.bands_combo.setObjectName("ToolbarCombo")
+        self.bands_combo.setSizeAdjustPolicy(
+            QComboBox.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.bands_combo.setMinimumContentsLength(0)
+        self.bands_combo.setMinimumWidth(152)
         self.bands_combo.setToolTip("按文件实际波段选择灰度或彩色合成")
         self.bands_combo.addItem("—", "empty")
         bar.addWidget(self.bands_combo)
 
+        # 自定义合成时才出现的三个波段框，放在独立小容器里，避免撑乱分组间距。
+        self.band_spins_group = QFrame(toolbar)
+        self.band_spins_group.setObjectName("ToolbarSpins")
+        spins_layout = QHBoxLayout(self.band_spins_group)
+        spins_layout.setContentsMargins(0, 0, 0, 0)
+        spins_layout.setSpacing(4)
+        self.band_spins_group.setVisible(False)
         self.band_spins: list[QSpinBox] = []
         for index in range(3):
-            spin = QSpinBox(toolbar)
+            spin = QSpinBox(self.band_spins_group)
             spin.setRange(1, 1)
             spin.setPrefix(f"B{index + 1} ")
             spin.setVisible(False)
             spin.setToolTip(f"自定义第 {index + 1} 个合成波段")
-            bar.addWidget(spin)
+            spins_layout.addWidget(spin)
             self.band_spins.append(spin)
+        bar.addWidget(self.band_spins_group)
 
-        bar.addStretch(1)
-        self.compare_button = QPushButton("对比", toolbar)
-        self.compare_button.setObjectName("ToolButton")
+        bar.addWidget(self._toolbar_divider(toolbar), 0, Qt.AlignVCenter)
+
+        # 对比与分屏/滑动在同一分组容器里，视觉上与导航段、下拉一致。
+        self.compare_group = QFrame(toolbar)
+        self.compare_group.setObjectName("ToolbarCompareGroup")
+        compare_layout = QHBoxLayout(self.compare_group)
+        compare_layout.setContentsMargins(0, 0, 0, 0)
+        compare_layout.setSpacing(6)
+
+        self.compare_button = QPushButton("对比", self.compare_group)
+        self.compare_button.setObjectName("ToolbarCompareButton")
         self.compare_button.setCheckable(True)
         self.compare_button.setEnabled(False)
         self.compare_button.setToolTip("结果与来源分屏对比；至少需要两个可用图层。")
         self.compare_button.toggled.connect(self._toggle_compare)
-        bar.addWidget(self.compare_button)
+        compare_layout.addWidget(self.compare_button)
 
-        self.compare_mode_combo = QComboBox(toolbar)
+        self.compare_mode_combo = QComboBox(self.compare_group)
+        self.compare_mode_combo.setObjectName("ToolbarCompareCombo")
         self.compare_mode_combo.addItem("分屏", ComparisonView.MODE_SPLIT)
         self.compare_mode_combo.addItem("滑动", ComparisonView.MODE_SWIPE)
+        self.compare_mode_combo.setSizeAdjustPolicy(
+            QComboBox.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.compare_mode_combo.setMinimumContentsLength(0)
+        self.compare_mode_combo.setMinimumWidth(64)
         self.compare_mode_combo.setToolTip("在左右分屏与可拖动分割线的滑动对比之间切换")
         self.compare_mode_combo.setEnabled(False)
         self.compare_mode_combo.currentIndexChanged.connect(self._on_compare_mode_changed)
-        bar.addWidget(self.compare_mode_combo)
+        compare_layout.addWidget(self.compare_mode_combo)
+        bar.addWidget(self.compare_group)
+
+        # 对比组之后才是大段留白；导出单独靠右，不并入对比组。
+        bar.addStretch(1)
 
         self.export_button = QPushButton("导出", toolbar)
         self.export_button.setObjectName("PrimaryButton")
@@ -569,7 +619,27 @@ class MainWindow(QMainWindow):
         self.canvas.cursorLeft.connect(self._on_canvas_cursor_left)
         self.canvas.zoomChanged.connect(self._on_canvas_zoom)
         self.export_button.clicked.connect(self._export_dialog)
+        # 默认选中平移；放在 toggled 连接之后，顺带把画布光标同步为手形。
+        self.pan_button.setChecked(True)
         return center
+
+    @staticmethod
+    def _toolbar_separator(parent: QWidget) -> QFrame:
+        """分段控件内部的细竖线，不参与鼠标事件。"""
+        separator = QFrame(parent)
+        separator.setObjectName("ToolbarSegmentDivider")
+        separator.setFixedSize(1, 16)
+        separator.setAttribute(Qt.WA_TransparentForMouseEvents)
+        return separator
+
+    @staticmethod
+    def _toolbar_divider(parent: QWidget) -> QFrame:
+        """工具栏组与组之间的竖向分隔。"""
+        divider = QFrame(parent)
+        divider.setObjectName("ToolbarDivider")
+        divider.setFixedSize(1, 18)
+        divider.setAttribute(Qt.WA_TransparentForMouseEvents)
+        return divider
 
     def _build_right_panel(self) -> QWidget:
         panel = QFrame(self)
@@ -723,10 +793,10 @@ class MainWindow(QMainWindow):
         self.apply_palette(palette)
 
     def apply_palette(self, palette: Palette) -> None:
-        """刷新主窗口里用内联颜色着色的工具条标签与菜单勾选。"""
-        label_style = f"color: {palette.text_muted}; font-size: 11px;"
-        self.stretch_label.setStyleSheet(label_style)
-        self.bands_label.setStyleSheet(label_style)
+        """刷新主窗口里用内联颜色着色的控件与菜单勾选。
+
+        工具栏已改用 QSS 色板令牌，不再维护单独的拉伸/波段标签颜色。
+        """
         for theme_id, action in getattr(self, "appearance_actions", {}).items():
             action.setChecked(theme_id == palette.theme_id)
 
@@ -1704,6 +1774,7 @@ class MainWindow(QMainWindow):
                 custom = True
                 self.bands_combo.setCurrentIndex(self.bands_combo.count() - 1)
         self.bands_combo.blockSignals(False)
+        self.band_spins_group.setVisible(custom)
         for index, spin in enumerate(self.band_spins):
             spin.blockSignals(True)
             spin.setRange(1, max(1, count))
@@ -1733,6 +1804,7 @@ class MainWindow(QMainWindow):
         bands = self._bands_from_data(self.bands_combo.itemData(index))
         custom = bands is None
         count = entry.metadata.band_count if entry.metadata else 1
+        self.band_spins_group.setVisible(custom)
         for spin_index, spin in enumerate(self.band_spins):
             spin.setVisible(custom and (count >= 3 or spin_index == 0))
         if custom:
@@ -2273,6 +2345,7 @@ class MainWindow(QMainWindow):
         self.bands_combo.clear()
         self.bands_combo.addItem("—", "empty")
         self.bands_combo.blockSignals(False)
+        self.band_spins_group.setVisible(False)
         for spin in self.band_spins:
             spin.setVisible(False)
         self._set_preview_controls_enabled(False)

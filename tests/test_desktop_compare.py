@@ -166,6 +166,9 @@ def test_window_toolbar_switches_compare_mode(tmp_path: Path, qapp: object) -> N
         assert window.preview_stack.currentWidget() is window.compare_view
         assert window.compare_view.mode == ComparisonView.MODE_SPLIT
         assert window.compare_mode_combo.isEnabled()
+        assert window.compare_button.parent() is window.compare_group
+        assert window.compare_mode_combo.parent() is window.compare_group
+        assert window.compare_group.objectName() == "ToolbarCompareGroup"
 
         window.compare_mode_combo.setCurrentIndex(
             window.compare_mode_combo.findData(ComparisonView.MODE_SWIPE)
