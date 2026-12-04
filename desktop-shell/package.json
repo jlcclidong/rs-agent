@@ -7,8 +7,12 @@
   "scripts": {
     "start": "node src/launch.js",
     "dev": "node src/launch.js",
+    "start:empty": "node src/launch.js --state=empty",
+    "start:nomodel": "node src/launch.js --state=nomodel",
     "start:plan": "node src/launch.js --state=plan",
+    "start:plan-bands": "node src/launch.js --state=plan-bands",
     "start:result": "node src/launch.js --state=result",
+    "start:compare": "node src/launch.js --state=compare",
     "test": "node --test test/*.test.js",
     "smoke": "node --test test/*.test.js",
     "smoke:window": "node src/launch.js --smoke-test"

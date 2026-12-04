@@ -146,83 +146,160 @@ test('健康检查在服务未启动时返回失败而不是抛异常', async ()
   assert.ok(result.error);
 });
 
-test('主界面 HTML 同时包含 plan 与 result 两个状态的关键文案', () => {
+test('六个评审状态由同一份清单提供，默认空态', () => {
+  const states = require('../renderer/states');
+  assert.deepEqual(states.STATES, [
+    'empty',
+    'nomodel',
+    'plan',
+    'plan-bands',
+    'result',
+    'compare',
+  ]);
+  assert.equal(states.DEFAULT_STATE, 'empty');
+  assert.equal(states.normalizeState('plan-bands'), 'plan-bands');
+  assert.equal(states.normalizeState('不存在'), 'empty');
+  assert.equal(states.stateMatches('scene', 'result'), true);
+  assert.equal(states.stateMatches('resultlike', 'plan'), false);
+  assert.equal(states.stateMatches('compare', 'compare'), true);
+  assert.equal(states.LABELS.compare, '分屏核对');
+});
+
+test('主界面按第二版结构组织，菜单只有文件、编辑、视图、帮助', () => {
   const html = fs.readFileSync(path.join(ROOT, 'renderer', 'index.html'), 'utf8');
+  const menuLabels = [...html.matchAll(/<button class="menu-trigger"[^>]*>([^<]+)<\/button>/g)]
+    .map((match) => match[1]);
+  assert.deepEqual(menuLabels, ['文件', '编辑', '视图', '帮助']);
+  assert.equal(html.includes('data-menu="indices"'), false, '不应再有「指数」菜单');
+  assert.equal(html.includes('data-command="index-savi"'), false, '不应有「改用 SAVI」按钮');
+  assert.equal(html.includes('data-command="index-evi"'), false, '不应有「改用 EVI」按钮');
+  assert.equal(html.includes('>查看图层<'), false, '结果卡不应有「查看图层」');
+  assert.equal(html.includes('>改用 SAVI<'), false, '方案卡不应有并列的「改用 SAVI」按钮');
+  assert.equal(html.includes('>改用 EVI<'), false, '方案卡不应有并列的「改用 EVI」按钮');
+  assert.equal(html.includes('与真彩分屏'), false, '结果态不应多出第二行分屏按钮');
+
   const required = [
-    'rs-agent',
-    '长春 · Sentinel-2 L2A',
-    '文件',
-    '编辑',
-    '视图',
-    '指数',
-    '帮助',
+    '<title>rs-agent</title>',
+    '模型已就绪，计算在本地完成',
+    '未配置模型，可用离线指令',
+    '计算在本地完成，不上传影像',
+    '打开一景影像，开始核对',
+    '打开 GeoTIFF',
+    '也可以先问我能做什么',
+    '询问这景影像，或 @ 引用图层',
+    '打开影像后，这里用来预览画面、核对计算结果。',
+    '还没有图层。打开 GeoTIFF 后会出现在这里。',
+    '还没有对话。打开一景影像，或先在下面问我能做什么。',
     '长春植被情况',
     '净月潭水体范围',
     '秋季两期绿度对比',
     '伊通河岸带',
-    '模型已就绪 · 本地计算',
-    '看看植被情况',
+    '当前画布上已打开这景 Sentinel-2 L2A',
+    'S2L2A_20260918_Changchun.tif，当前画布上的这一景',
+    'NDVI，看绿度',
+    '红光 B4（665 nm），近红外 B8（842 nm）',
+    '本次不做云掩膜',
+    '计算细节',
+    'QUANTIFICATION_VALUE',
+    'NoData = −9999',
+    'results/NDVI_S2L2A_20260918_Changchun.tif',
+    '可以先按 NDVI 开始吗？',
     '按 NDVI 开算',
-    '改用 SAVI',
     '调整波段',
-    'NDVI = (NIR − Red) / (NIR + Red)',
+    '若要换一种算法，直接在下面说即可。',
+    '看看植被情况',
+    '看看水体',
     'NDVI',
-    '(NIR − Red) / (NIR + Red)',
+    '2026-12-04 14:32，本地',
+    '已按确认的方案算完 NDVI，结果已写入右侧核对画布，并可生成报告。',
     '13,247,891',
-    '95.8%',
-    '−0.184',
-    '0.863',
+    '（95.8%）',
+    '−0.184 / 0.863',
     '0.218',
     '0.146',
-    '未做云掩膜',
-    '这次用了什么',
-    '查看图层',
+    '未做云掩膜。无效像元 4.2%',
+    '不能当作植被覆盖度百分比',
     '与来源对比',
     '生成报告',
-    'NDVI 是绿度代理，不能当作植被覆盖度百分比',
-    'EPSG:32651 · 10 m · 4096 × 3472',
-    '缩放 100%',
-    '继续询问这景影像，或输入 @ 引用图层',
-    '指数计算在本地完成，不上传影像',
-    '真彩 · 源影像',
+    '这次用了什么',
+    '首版支持 NDVI / NDWI / EVI / SAVI',
+    '核对画布',
+    '拖曳边缘可调宽',
+    '快视图 <span id="zoomLabel">100</span>% · 10 m',
+    '拉伸 · 线性 2-98%',
+    '真彩 · B4/B3/B2',
+    '伪彩色 · NDVI',
     'NDVI · 结果图层',
-    'S2L2A_20260918_Changchun.tif',
-    'NDVI_S2L2A_20260918_Changchun.tif',
-    '拉伸 · 线性 2–98%',
+    '真彩 · 源影像',
+    'EPSG:32651',
+    '4096 × 3472',
   ];
   for (const text of required) {
     assert.ok(html.includes(text), `缺少关键文案：${text}`);
   }
-  assert.equal(html.includes('平移'), false, '工具栏不应出现「平移」按钮');
-  assert.ok(html.includes('state-plan'));
-  assert.ok(html.includes('state-result'));
-  assert.ok(html.includes('data-command="state-plan"'));
-  assert.ok(html.includes('data-command="state-result"'));
+
+  // 模型状态只在窗底出现一次，标题栏和侧栏不再重复绿点。
+  assert.equal((html.match(/模型已就绪/g) || []).length, 1);
+  assert.equal(html.includes('model-pill'), false);
+  assert.equal(html.includes('sidecarDot'), false);
+  assert.equal(html.includes('sidecarText'), false);
+  assert.equal(html.includes('长春 · Sentinel-2 L2A</title>'), false, '窗口标题应只是 rs-agent');
+
+  // 产品窗口内部不应出现审阅切换栏。
+  for (const forbidden of ['审阅切换', 'review-dock', 'review-list', '此栏只给评审切换状态']) {
+    assert.equal(html.includes(forbidden), false, `产品界面不应包含 ${forbidden}`);
+  }
 });
 
-test('温润留白色板、示意静帧与独立入口都已落地', () => {
+test('画布顶栏是单行紧凑芯片，缩放百分比只在画井里', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'renderer', 'index.html'), 'utf8');
+  const start = html.indexOf('<div class="toolbar"');
+  const end = html.indexOf('<div class="well"');
+  assert.ok(start > 0 && end > start, '应能定位画布工具栏');
+  const toolbar = html.slice(start, end);
+
+  assert.ok(toolbar.includes('id="zoomOut"'));
+  assert.ok(toolbar.includes('id="zoomIn"'));
+  assert.ok(toolbar.includes('id="fitBtn"'));
+  assert.ok(toolbar.includes('拉伸 · 线性 2-98%'));
+  assert.ok(toolbar.includes('真彩 · B4/B3/B2'));
+  assert.ok(toolbar.includes('伪彩色 · NDVI'));
+  assert.ok(toolbar.includes('id="compareBtn"'));
+  assert.ok(toolbar.includes('id="splitBtn"'));
+  assert.equal(toolbar.includes('100%'), false, '缩放百分比不应夹在缩放按钮中间');
+  assert.ok(html.includes('快视图 <span id="zoomLabel">100</span>% · 10 m'));
+  assert.ok(html.includes('显示拉伸不影响数据值'));
+
+  const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
+  assert.ok(app.includes("'退出分屏'"));
+  assert.ok(app.includes('is-split'));
+  assert.ok(app.includes('data-states'));
+});
+
+test('温润留白色板、紧凑芯片与示意静帧都已落地', () => {
   const css = fs.readFileSync(path.join(ROOT, 'renderer', 'styles.css'), 'utf8').toLowerCase();
   for (const color of [
-    '#e4ded2',
-    '#ede8de',
+    '#e5dfd3',
     '#f6f3ec',
     '#fffcf7',
+    '#f0ebe3',
     '#efeae1',
-    '#e4ddd2',
-    '#d5cec2',
     '#1c1a16',
-    '#5c574f',
-    '#8a847a',
     '#c45e3e',
-    '#a44c32',
+    '#2a2722',
+    '#c9c0b3',
     '#ebe4d6',
     '#f4e6cf',
-    '#7a5a20',
-    '#c4584a',
-    '#3f6b4a',
+    '#5a3e22',
+    '#eadcd0',
   ]) {
     assert.ok(css.includes(color), `色板缺少 ${color}`);
   }
+  assert.ok(css.includes('--canvas-w: 34rem'), '默认画布列宽应为 34rem');
+  assert.ok(css.includes('--rail-w: 13.5rem'));
+  assert.ok(css.includes('--color-well: #2a2722'));
+  assert.ok(css.includes('height: 1.5rem'), '芯片高度应为 24px（1.5rem）');
+  assert.ok(css.includes('"noto sans cjk sc"'), '字体应优先 Noto Sans CJK SC');
 
   for (const name of [
     'scene-truecolor.png',
@@ -250,7 +327,7 @@ test('温润留白色板、示意静帧与独立入口都已落地', () => {
 });
 
 test('Electron 主进程、preload 与渲染脚本语法正确', () => {
-  for (const file of ['src/main.js', 'src/preload.js', 'src/sidecar.js', 'renderer/app.js']) {
+  for (const file of ['src/main.js', 'src/preload.js', 'src/sidecar.js', 'renderer/states.js', 'renderer/app.js']) {
     const result = spawnSync(process.execPath, ['--check', path.join(ROOT, file)], {
       encoding: 'utf8',
     });

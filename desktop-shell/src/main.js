@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { app, BrowserWindow, Menu, ipcMain } = require('electron');
 const { createSidecar } = require('./sidecar');
+const { STATES, DEFAULT_STATE } = require('../renderer/states');
 
 const INDEX_HTML = path.join(__dirname, '..', 'renderer', 'index.html');
 const PRELOAD_JS = path.join(__dirname, 'preload.js');
@@ -36,24 +37,24 @@ function resolvePython() {
 
 function readInitialState() {
   const envState = process.env.RS_AGENT_SHELL_STATE;
-  if (envState === 'plan' || envState === 'result') {
+  if (STATES.includes(envState)) {
     return envState;
   }
   const inline = process.argv.find((arg) => arg.startsWith('--state='));
   if (inline) {
     const value = inline.slice('--state='.length);
-    if (value === 'plan' || value === 'result') {
+    if (STATES.includes(value)) {
       return value;
     }
   }
   const index = process.argv.indexOf('--state');
   if (index >= 0) {
     const value = process.argv[index + 1];
-    if (value === 'plan' || value === 'result') {
+    if (STATES.includes(value)) {
       return value;
     }
   }
-  return 'plan';
+  return DEFAULT_STATE;
 }
 
 function broadcastSidecarStatus(status) {
@@ -110,8 +111,8 @@ function createWindow() {
     minHeight: 700,
     show: false,
     frame: false,
-    backgroundColor: '#E4DED2',
-    title: 'rs-agent  长春 · Sentinel-2 L2A',
+    backgroundColor: '#E5DFD3',
+    title: 'rs-agent',
     webPreferences: {
       preload: PRELOAD_JS,
       contextIsolation: true,

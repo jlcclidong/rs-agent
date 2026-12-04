@@ -2,25 +2,29 @@
 
 (() => {
   const bridge = window.rsAgent || null;
+  const stateApi = window.rsAgentStates;
+  const STATES = stateApi.STATES;
+  const LABELS = stateApi.LABELS;
+
   const body = document.body;
   const inspect = document.getElementById('inspect');
   const resizer = document.getElementById('resizer');
+  const viewport = document.getElementById('viewport');
   const toastEl = document.getElementById('toast');
   const composerInput = document.getElementById('composerInput');
-  const statusZoom = document.getElementById('statusZoom');
+  const homeTitle = document.getElementById('homeTitle');
+  const statusbar = document.getElementById('statusbar');
+  const zoomLabel = document.getElementById('zoomLabel');
   const scenePlan = document.getElementById('scenePlan');
   const sceneResult = document.getElementById('sceneResult');
-  const sidecarText = document.getElementById('sidecarText');
-  const sidecarDot = document.getElementById('sidecarDot');
-  const sidecarFoot = document.getElementById('sidecarFoot');
-  const modelPill = document.getElementById('modelPill');
-  const modelPillText = document.getElementById('modelPillText');
+  const splitBtn = document.getElementById('splitBtn');
+  const compareBtn = document.getElementById('compareBtn');
   const aboutModal = document.getElementById('aboutModal');
   const aboutSidecar = document.getElementById('aboutSidecar');
   const aboutState = document.getElementById('aboutState');
   const aboutEnv = document.getElementById('aboutEnv');
 
-  let currentState = 'plan';
+  let currentState = stateApi.DEFAULT_STATE;
   let zoom = 100;
   let toastTimer = null;
   let sidecarStatus = null;
@@ -33,25 +37,50 @@
   function readInitialState() {
     const query = new URLSearchParams(window.location.search);
     const queryState = query.get('state');
-    if (queryState === 'plan' || queryState === 'result') {
+    if (STATES.includes(queryState)) {
       return queryState;
     }
-    const hashState = window.location.hash.replace(/^#/, '');
-    if (hashState === 'plan' || hashState === 'result') {
-      return hashState;
+    const rawHash = window.location.hash.replace(/^#/, '');
+    if (rawHash.startsWith('state=')) {
+      const hashState = new URLSearchParams(rawHash).get('state');
+      if (STATES.includes(hashState)) {
+        return hashState;
+      }
+    } else if (STATES.includes(rawHash)) {
+      return rawHash;
     }
-    return 'plan';
+    return stateApi.DEFAULT_STATE;
+  }
+
+  function matchesState(node) {
+    return stateApi.stateMatches(node.dataset.states, currentState);
+  }
+
+  function applyStateVisibility() {
+    document.querySelectorAll('[data-states]').forEach((node) => {
+      node.hidden = !matchesState(node);
+    });
   }
 
   function setState(next, options = {}) {
-    currentState = next === 'result' ? 'result' : 'plan';
-    body.classList.toggle('state-plan', currentState === 'plan');
-    body.classList.toggle('state-result', currentState === 'result');
+    currentState = stateApi.normalizeState(next);
+    for (const state of STATES) {
+      body.classList.toggle(`state-${state}`, state === currentState);
+    }
 
-    document.querySelectorAll('[data-check]').forEach((node) => {
-      node.textContent = node.dataset.check === currentState ? '✓' : '';
-    });
-    aboutState.textContent = currentState === 'plan' ? '开算前方案' : '算完结果';
+    applyStateVisibility();
+
+    const isScene = currentState !== 'empty';
+    const isCompare = currentState === 'compare';
+    homeTitle.textContent = isScene ? '长春植被情况' : '新对话';
+    composerInput.placeholder = isScene
+      ? composerInput.dataset.scenePlaceholder
+      : '也可以先问我能做什么';
+    aboutState.textContent = LABELS[currentState];
+    viewport.classList.toggle('is-split', isCompare);
+    splitBtn.textContent = isCompare ? '退出分屏' : '分屏';
+    splitBtn.setAttribute('aria-pressed', String(isCompare));
+    compareBtn.setAttribute('aria-pressed', String(isCompare));
 
     if (options.updateUrl !== false) {
       try {
@@ -64,7 +93,7 @@
       }
     }
     if (options.announce) {
-      showToast(currentState === 'result' ? '已切换到算完结果' : '已切换到开算前方案');
+      showToast(`已切换到${LABELS[currentState]}（评审用状态，不是产品入口）`);
     }
   }
 
@@ -90,39 +119,18 @@
     return false;
   }
 
-  function setSidecarDot(mode) {
-    if (!sidecarDot) {
-      return;
-    }
-    sidecarDot.classList.toggle('warn', mode === 'warn');
-    sidecarDot.classList.toggle('bad', mode === 'bad');
-  }
-
   function renderSidecar(status) {
     sidecarStatus = status || null;
     const ready = Boolean(status?.ok);
     const starting = status?.state === 'starting' || status?.state === 'idle';
-    const failed = status?.state === 'failed' || status?.state === 'stopped';
     const detail = status?.detail || '本地计算服务状态未知';
+    const summary = ready ? '已连接' : starting ? '启动中' : '未就绪';
 
-    if (ready) {
-      sidecarText.textContent = '模型已就绪 · 本地计算';
-      modelPillText.textContent = '模型已就绪';
-      setSidecarDot('ok');
-    } else if (starting) {
-      sidecarText.textContent = '本地计算连接中 · 静态预览';
-      modelPillText.textContent = '连接本地计算…';
-      setSidecarDot('warn');
-    } else {
-      sidecarText.textContent = '本地计算未就绪 · 静态预览';
-      modelPillText.textContent = '模型未就绪';
-      setSidecarDot(failed ? 'bad' : 'warn');
+    if (statusbar) {
+      statusbar.title = `本地计算服务：${summary} — ${detail}`;
     }
-
-    sidecarFoot.title = detail;
-    modelPill.title = detail;
     if (aboutSidecar) {
-      aboutSidecar.textContent = `${ready ? '已连接' : starting ? '启动中' : '未就绪'} — ${detail}`;
+      aboutSidecar.textContent = `${summary} — ${detail}`;
     }
   }
 
@@ -134,14 +142,8 @@
         image.style.transform = `scale(${scale})`;
       }
     }
-    statusZoom.textContent = `缩放 ${zoom}%`;
-    const planMeta = document.querySelector('[data-meta="plan"]');
-    const resultMeta = document.querySelector('[data-meta="result"]');
-    if (planMeta) {
-      planMeta.textContent = `快视图 ${zoom}% · 10 m`;
-    }
-    if (resultMeta) {
-      resultMeta.textContent = `快视图 ${zoom}% · 10 m · 显示拉伸不影响数据值`;
+    if (zoomLabel) {
+      zoomLabel.textContent = String(zoom);
     }
   }
 
@@ -154,7 +156,7 @@
 
   function openAbout() {
     aboutModal.hidden = false;
-    aboutState.textContent = currentState === 'plan' ? '开算前方案' : '算完结果';
+    aboutState.textContent = LABELS[currentState];
     renderSidecar(sidecarStatus);
     if (bridge) {
       bridge
@@ -177,36 +179,43 @@
     aboutModal.hidden = true;
   }
 
+  function loadSampleScene(message) {
+    if (currentState === 'empty' || currentState === 'nomodel') {
+      setState('plan');
+    }
+    showToast(message || '已载入示意影像 S2L2A_20260918_Changchun.tif；真实文件解析将在接入后启用');
+  }
+
   function runCommand(command) {
     switch (command) {
-      case 'state-plan':
-        setState('plan', { announce: true });
-        break;
-      case 'state-result':
-        setState('result', { announce: true });
-        break;
       case 'run-ndvi':
         setState('result', { announce: true });
         showToast('已按 NDVI 展示算完结果；本步为示意数据，尚未执行真实计算');
         break;
-      case 'show-layer':
-        setState('result');
-        showToast('NDVI 结果层已显示在核对画布');
+      case 'adjust-bands':
+        setState('plan-bands', { announce: true });
         break;
       case 'compare-source':
-        document.getElementById('compareBtn')?.classList.add('active');
-        showToast('对比视图将在接入真实图层后启用；当前仍展示 NDVI 示意结果');
+      case 'compare':
+        setState('compare', { announce: true });
         break;
       case 'make-report':
-        showToast('本步只展示结果卡片，报告生成将在接入真实计算后启用');
+        showToast('本步只在对话里说明结果，报告生成将在接入真实计算后启用');
         break;
-      case 'index-savi':
-      case 'index-evi':
-      case 'index-ndvi':
-        showToast('指数方案为静态占位，本步不执行真实计算');
+      case 'select-layer':
+        if (currentState === 'result' || currentState === 'compare') {
+          setState('result');
+          showToast('已回到 NDVI 结果图层');
+        } else {
+          showToast('已选中的是来源影像；本步保持当前示意预览');
+        }
         break;
-      case 'adjust-bands':
-        showToast('波段调整将在接入真实影像后启用');
+      case 'intent-vegetation':
+        setState('plan', { announce: true });
+        break;
+      case 'intent-water':
+        setState('plan', { announce: true });
+        showToast('水体方案将在接入 NDWI 后启用；当前先展示同一景的方案示意');
         break;
       case 'mention':
         composerInput.focus();
@@ -215,15 +224,20 @@
         }
         break;
       case 'new-chat':
-        showToast('新建对话将在接入会话存储后启用');
+        composerInput.value = '';
+        setState('empty', { announce: true });
         break;
       case 'open-image':
-        showToast('本步为静态示意，不读取真实影像');
+        loadSampleScene('已载入示意影像 S2L2A_20260918_Changchun.tif；真实文件解析将在接入后启用');
+        break;
+      case 'fit':
+        setZoom(100);
+        showToast('已适应画布');
         break;
       case 'reset-width':
-        document.documentElement.style.removeProperty('--inspect-width');
+        document.documentElement.style.removeProperty('--canvas-w');
         try {
-          window.localStorage.removeItem('rs-agent.inspect-width');
+          window.localStorage.removeItem('rs-agent.canvas-width');
         } catch {
           // 忽略不可用的本地存储。
         }
@@ -253,11 +267,17 @@
       return;
     }
     composerInput.value = '';
-    showToast('本步为静态壳，消息未发送；可用「按 NDVI 开算」查看算完状态');
+    if (currentState === 'empty') {
+      setState('plan', { announce: false });
+      showToast('已先给出方案；本步为静态壳，确认后再接真实计算');
+    } else {
+      showToast('本步为静态壳，消息未发送；可用「按 NDVI 开算」查看结果状态');
+    }
   }
 
   // ---------- 初始化状态 ----------
   setState(readInitialState(), { updateUrl: false });
+  setZoom(100);
 
   // ---------- 窗口控制 ----------
   const winMin = document.getElementById('winMin');
@@ -335,27 +355,33 @@
     setZoom(100);
     showToast('已适应画布');
   });
-  document.getElementById('compareBtn')?.addEventListener('click', (event) => {
-    event.currentTarget.classList.toggle('active');
-    showToast('对比视图将在接入真实图层后启用');
+  compareBtn?.addEventListener('click', () => {
+    if (currentState === 'result' || currentState === 'compare') {
+      setState(currentState === 'compare' ? 'result' : 'compare');
+    } else {
+      showToast('开算之后可以在这里与来源影像对比');
+    }
   });
-  document.getElementById('splitBtn')?.addEventListener('click', (event) => {
-    event.currentTarget.classList.toggle('active');
-    showToast('分屏视图将在接入真实图层后启用');
+  splitBtn?.addEventListener('click', () => {
+    if (currentState === 'result' || currentState === 'compare') {
+      setState(currentState === 'compare' ? 'result' : 'compare');
+      showToast(currentState === 'compare' ? '已进入分屏核对' : '已退出分屏');
+    } else {
+      showToast('开算之后可以分屏核对来源与结果');
+    }
   });
 
-  document.querySelectorAll('.ly[data-layer]').forEach((layer) => {
-    layer.addEventListener('click', () => {
-      const name = layer.dataset.layer === 'ndvi' ? 'NDVI 结果层' : '来源影像';
-      showToast(`已选中的是${name}；本步保持当前示意预览`);
+  for (const select of [document.getElementById('bandRed'), document.getElementById('bandNir')]) {
+    select?.addEventListener('change', () => {
+      showToast('波段选择已记录为示意；真实重算将在接入影像后启用');
     });
-  });
+  }
 
   // ---------- 核对画布宽度拖曳 ----------
   try {
-    const savedWidth = Number(window.localStorage.getItem('rs-agent.inspect-width'));
+    const savedWidth = Number(window.localStorage.getItem('rs-agent.canvas-width'));
     if (Number.isFinite(savedWidth) && savedWidth >= 380 && savedWidth <= 760) {
-      document.documentElement.style.setProperty('--inspect-width', `${savedWidth}px`);
+      document.documentElement.style.setProperty('--canvas-w', `${savedWidth}px`);
     }
   } catch {
     // 忽略不可用的本地存储。
@@ -379,7 +405,7 @@
     const delta = dragStart.x - event.clientX;
     const maxWidth = Math.min(760, Math.max(460, window.innerWidth * 0.6));
     const next = clamp(dragStart.width + delta, 380, maxWidth);
-    document.documentElement.style.setProperty('--inspect-width', `${Math.round(next)}px`);
+    document.documentElement.style.setProperty('--canvas-w', `${Math.round(next)}px`);
   });
 
   function endResize(event) {
@@ -392,7 +418,7 @@
     resizer.releasePointerCapture?.(event.pointerId);
     const width = Math.round(inspect.getBoundingClientRect().width);
     try {
-      window.localStorage.setItem('rs-agent.inspect-width', String(width));
+      window.localStorage.setItem('rs-agent.canvas-width', String(width));
     } catch {
       // 忽略不可用的本地存储。
     }
@@ -401,13 +427,28 @@
   resizer?.addEventListener('pointerup', endResize);
   resizer?.addEventListener('pointercancel', endResize);
 
-  // ---------- 作曲框 ----------
+  // ---------- 作曲框：始终可用 ----------
   document.getElementById('sendBtn')?.addEventListener('click', sendComposer);
   composerInput?.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       sendComposer();
     }
+  });
+
+  // ---------- 拖放：暂以长春示意静帧代替真实文件解析 ----------
+  window.addEventListener('dragover', (event) => {
+    event.preventDefault();
+  });
+  window.addEventListener('drop', (event) => {
+    event.preventDefault();
+    const files = event.dataTransfer?.files;
+    const name = files && files.length ? files[0].name : '';
+    loadSampleScene(
+      name
+        ? `已收到 ${name}；本步先载入长春示意影像，真实文件解析将在接入后启用`
+        : '已载入示意影像 S2L2A_20260918_Changchun.tif',
+    );
   });
 
   // ---------- 弹窗 ----------
@@ -423,19 +464,20 @@
       closeMenus();
       closeAbout();
     }
-    if ((event.ctrlKey || event.metaKey) && event.key === '1') {
+    // 评审用快捷键，不在产品界面显示切换栏。
+    if ((event.ctrlKey || event.metaKey) && /^[1-6]$/.test(event.key)) {
       event.preventDefault();
-      setState('plan', { announce: true });
-    }
-    if ((event.ctrlKey || event.metaKey) && event.key === '2') {
-      event.preventDefault();
-      setState('result', { announce: true });
+      const index = Number(event.key) - 1;
+      setState(STATES[index], { announce: true });
     }
   });
 
   window.addEventListener('hashchange', () => {
-    const hashState = window.location.hash.replace(/^#/, '');
-    if (hashState === 'plan' || hashState === 'result') {
+    const rawHash = window.location.hash.replace(/^#/, '');
+    const hashState = rawHash.startsWith('state=')
+      ? new URLSearchParams(rawHash).get('state')
+      : rawHash;
+    if (STATES.includes(hashState)) {
       setState(hashState, { updateUrl: false });
     }
   });

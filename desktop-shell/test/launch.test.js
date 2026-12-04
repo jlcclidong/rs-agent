@@ -207,14 +207,27 @@ test('软件渲染重试环境会开启 Mesa 软件渲染', () => {
 
 test('npm 启动脚本全部经过启动器而不是裸 electron .', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-  for (const name of ['start', 'dev', 'start:plan', 'start:result']) {
+  for (const name of [
+    'start',
+    'dev',
+    'start:empty',
+    'start:nomodel',
+    'start:plan',
+    'start:plan-bands',
+    'start:result',
+    'start:compare',
+  ]) {
     assert.match(pkg.scripts[name], /node src\/launch\.js/);
     assert.equal(pkg.scripts[name].startsWith('electron '), false);
   }
+  assert.match(pkg.scripts['start:empty'], /--state=empty/);
+  assert.match(pkg.scripts['start:nomodel'], /--state=nomodel/);
+  assert.match(pkg.scripts['start:plan-bands'], /--state=plan-bands/);
+  assert.match(pkg.scripts['start:compare'], /--state=compare/);
   assert.match(pkg.scripts['smoke:window'], /--smoke-test/);
 });
 
-test('README 写清开发 / 打包沙箱区别与软件渲染降级', () => {
+test('README 写清开发 / 打包沙箱区别、软件渲染降级与六个评审状态', () => {
   const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
   for (const text of [
     'chrome-sandbox',
@@ -226,6 +239,16 @@ test('README 写清开发 / 打包沙箱区别与软件渲染降级', () => {
     'RS_AGENT_SHELL_DISABLE_RETRY',
     '--smoke-test',
     'sudo',
+    'npm run start:empty',
+    'npm run start:nomodel',
+    'npm run start:plan',
+    'npm run start:plan-bands',
+    'npm run start:result',
+    'npm run start:compare',
+    '?state=',
+    '#state=',
+    '--state=',
+    '不是产品界面',
   ]) {
     assert.ok(readme.includes(text), `README 缺少说明：${text}`);
   }
