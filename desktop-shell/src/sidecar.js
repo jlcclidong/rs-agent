@@ -7,13 +7,29 @@
  * 也可以在没有窗口的环境里验证健康检查与失败容错。
  */
 
+const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 const DEFAULT_SCRIPT = path.join(__dirname, '..', 'sidecar', 'server.py');
+const VENV_PYTHON = path.resolve(__dirname, '..', '..', '.venv', 'bin', 'python');
 const START_TIMEOUT_MS = 6000;
 const HEALTH_ATTEMPTS = 24;
+
+function defaultPythonPath() {
+  if (process.env.RS_AGENT_PYTHON) {
+    return process.env.RS_AGENT_PYTHON;
+  }
+  try {
+    if (fs.existsSync(VENV_PYTHON)) {
+      return VENV_PYTHON;
+    }
+  } catch {
+    // 忽略不可访问的路径，回退到 PATH 里的 python3。
+  }
+  return 'python3';
+}
 
 function probeHealth(port, options = {}) {
   const timeout = options.timeout ?? 800;
@@ -71,7 +87,7 @@ function createSidecar(options = {}) {
   const spawnImpl = options.spawnImpl || spawn;
   const probe = options.probe || probeHealth;
   const logger = options.logger || console;
-  const pythonPath = options.pythonPath || process.env.RS_AGENT_PYTHON || 'python3';
+  const pythonPath = options.pythonPath || defaultPythonPath();
   const scriptPath = options.scriptPath || DEFAULT_SCRIPT;
 
   let child = null;

@@ -1,6 +1,6 @@
 # rs-agent 新桌面壳（第二版 · 实验）
 
-这是「温润留白」桌面壳的第二版，按李东 2026-12-04 确认的六张效果图实现。它只用 Electron 承载静态界面，并拉起一个只依赖 Python 标准库的本地 sidecar 做健康检查；现有 PySide6 桌面入口保持不变。
+这是「温润留白」桌面壳的第二版，按李东 2026-12-04 确认的六张效果图实现。Electron 仍承载静态界面，但本地 sidecar 已升级为可被前端调用的本地计算服务：健康检查、打开/检查一景、经 `IndexService` 计算 NDVI / NDWI / EVI / SAVI，以及从真实影像生成预览。现有 PySide6 桌面入口保持不变；本切片尚未把计算接口接到渲染进程。
 
 本版包含：
 
@@ -14,13 +14,13 @@
 - 空态不放假历史，作曲框始终可用；
 - 离线状态提供「看看植被情况」「看看水体」两个意图式快捷入口。
 
-本步**不**读取真实影像，**不**执行真实指数计算，**不**实现 IndexService / WebGL 分块画布，也**不**实现「复制可重复命令」。画布与统计值都是第二版效果图里的长春示意数据。
+界面仍使用第二版效果图里的长春示意数据，**不**读取真实影像、**不**把计算结果画进画布，也**不**实现 WebGL 分块画布或「复制可重复命令」。真实计算只存在于 sidecar 的 HTTP 接口里，渲染进程接线留到下一片。
 
 ## 环境
 
 - Node.js 22.12 或更高版本（Electron 45 的要求；本机 Node v26.13.1 可用）
 - npm 10 或更高版本
-- Python 3.11 或更高版本。sidecar 只用标准库，不需要安装 `rasterio`、`PySide6` 或本仓库的运行时依赖
+- Python 3.11 或更高版本，并使用仓库根目录已执行过 `pip install -e .` 的 `.venv`。sidecar 需要其中的 `rasterio`、`numpy` 和 editable 安装的 `rs_agent`；不要再为 sidecar 另建虚拟环境或在运行时 pip install。sidecar 本身不依赖 PySide6，也不会导入 Qt 窗口入口
 - Linux 桌面环境；窗口控制按钮（最小化 / 最大化 / 关闭）通过 Electron IPC 工作
 
 ## 安装与启动
@@ -153,6 +153,12 @@ npm run smoke:window
 
 ## 本地 sidecar
 
+sidecar 只监听 `127.0.0.1`，启动后先在 **stdout** 打印一行握手 JSON，之后才惰性导入 rasterio / numpy / `rs_agent`，访问日志仍走 stderr：
+
+```json
+{"event":"listening","host":"127.0.0.1","port":43127}
+```
+
 Electron 主进程会自动完成这些事：
 
 1. 优先使用环境变量 `RS_AGENT_PYTHON` 指定的 Python；
@@ -162,7 +168,11 @@ Electron 主进程会自动完成这些事：
 5. 从 sidecar 的 stdout 读取 `{"event":"listening","port":...}`，再轮询 `/health`；
 6. 把结果通过 IPC 推给界面。窗底状态栏的 tooltip 和「帮助 → 本地服务状态」会显示已连接或未就绪。
 
-手动验证健康检查：
+spawn 不加载、也不回写仓库 `.env`，不引入 python-dotenv；sidecar 自己也不读 `.env`。计算路径只使用传入的绝对路径和仓库 `.venv`。
+
+### HTTP 接口
+
+所有接口请求与响应都是 JSON。手动验证：
 
 ```bash
 # 终端一：从仓库根目录启动，端口固定为 43127
@@ -170,8 +180,89 @@ Electron 主进程会自动完成这些事：
 
 # 终端二
 curl http://127.0.0.1:43127/health
-# {"ok": true, "service": "rs-agent-sidecar", "mode": "static-smoke", ...}
+# {"ok":true,"service":"rs-agent-sidecar","mode":"index-service","pid":...,"time":...}
 ```
+
+`mode` 已从旧的 `static-smoke` 改为 `index-service`。
+
+#### `POST /scene/open`
+
+打开并检查一景。`path` 用于单文件；`bands` 用于按角色检查单文件或多文件，只读文件头，不读整幅像元。
+
+```json
+{
+  "path": "/abs/scene.tif"
+}
+```
+
+或：
+
+```json
+{
+  "bands": {
+    "red": {"path": "/abs/scene.tif", "band": 3},
+    "nir": {"path": "/abs/scene.tif", "band": 4}
+  }
+}
+```
+
+成功时返回 `scene.files[].metadata`（尺寸、CRS、dtype、波段数、NoData、transform、标签等）、`scene.bands[]`，以及按已提供角色判断的 `available_indices`。文件里真正写了的 scale/offset 才以数字返回；未写时 rasterio 的 `1.0/0.0` 按“没有标签”处理，`scale` / `offset` 为 `null`，`scale_offset_present` 为 `false`。坏路径返回 HTTP 400 和 `{"ok":false,"error":"raster_unreadable",...}`。
+
+#### `POST /index/compute`
+
+薄封装 `IndexService.compute`，不另写公式。请求字段：
+
+```json
+{
+  "index": "evi",
+  "bands": {
+    "blue": {"path": "/abs/B02.tif", "band": 1},
+    "red": {"path": "/abs/B04.tif", "band": 1},
+    "nir": {"path": "/abs/B08.tif", "band": 1}
+  },
+  "roles_confirmed": true,
+  "calibration_confirmed": false,
+  "metadata": {"product": "sentinel2_l2a", "sentinel_xml": "/abs/MTD_MSIL2A.xml"},
+  "output_path": "/abs/results/evi.tif",
+  "results_dir": "/abs/results",
+  "params": {"g": 2.5, "c1": 6, "c2": 7.5, "soil_l": 1},
+  "chunk_size": 512,
+  "max_pixels": 250000000
+}
+```
+
+`bands` 里的每一项还可带 `scale`、`offset`、`product`、`metadata_path`、`metadata_band`。省略 `output_path` 时沿用 `IndexService` 的默认行为，写到 `results/` 下带时间戳和随机后缀的新文件；显式输出与任一输入 `resolve()` 相同会停问，不覆盖输入。默认输出 Float32、NoData `-9999`；EVI 2.5/6/7.5/1、SAVI L=0.5、NDWI 仍为 McFeeters。
+
+成功时返回 `{"ok":true, ...IndexResult.to_dict()}` 并写出真实 GeoTIFF。需要确认时保留 Service 的完整结构：
+
+```json
+{
+  "ok": false,
+  "needs_input": true,
+  "reason": "evi_missing_blue",
+  "message": "EVI 需要蓝光波段；缺少蓝光时停止询问，不会暗降为 NDVI。",
+  "missing": ["blue"],
+  "known": {"index": "evi", "provided_roles": ["nir", "red"]}
+}
+```
+
+波段角色未确认、EVI 缺蓝光、`max_pixels` 超限、整数 DN 缺少定标等都由 `IndexService` 返回 `NeedsInput`，sidecar 不会自行推进或暗降为 NDVI。
+
+#### `POST /preview`
+
+直接调用无 Qt 依赖的 `rs_agent.desktop.preview.build_preview`，从真实影像或本次计算结果按目标尺寸降采样，再用 `write_preview_geotiff` 另存新 GeoTIFF。
+
+```json
+{
+  "source_path": "/abs/results/evi.tif",
+  "max_size": 1024,
+  "bands": [1],
+  "percentiles": [2, 98],
+  "results_dir": "/abs/previews"
+}
+```
+
+`path` 可作为 `source_path` 的别名。省略 `output_path` 时在 `results_dir`（或当前目录 `results/`）下生成唯一文件名；显式 `output_path` 已存在或等于源影像时拒绝覆盖。成功返回 `source_path`、`preview_path`、源尺寸、预览尺寸、波段、拉伸区间等，便于核对预览确实来自该景或该次计算结果。
 
 sidecar 起不来、健康检查超时或中途退出时，Electron 窗口不会崩溃，静态界面仍可继续显示。
 
@@ -184,9 +275,19 @@ cd desktop-shell
 npm test
 ```
 
+sidecar 的计算接口测试在仓库根目录用 pytest 运行：
+
+```bash
+QT_QPA_PLATFORM=offscreen ./.venv/bin/pytest -q tests/test_sidecar_service.py
+```
+
 测试覆盖：
 
-- 实际拉起 `sidecar/server.py` 并访问 `/health`；
+- 实际拉起 `sidecar/server.py` 并访问 `/health`，断言 `mode === 'index-service'`；
+- 打开/检查真实小夹具 GeoTIFF，坏路径明确失败；
+- 四个指数经 `/index/compute` 写出真实 GeoTIFF，不覆盖输入，默认结果路径唯一；
+- 波段角色未确认、EVI 缺蓝光不暗降、`max_pixels` 超限都返回结构化 `needs_input`；
+- `/preview` 从真实景或本次计算结果生成预览，不覆盖源文件；
 - sidecar 管理器的启动、就绪与停止；
 - sidecar 启动失败时不抛异常、不打崩调用方；
 - 服务未启动时健康检查返回失败而不是崩溃；
@@ -221,7 +322,7 @@ desktop-shell/
 ├── package-lock.json         # 锁定 Electron 版本
 ├── README.md
 ├── sidecar/
-│   └── server.py             # 标准库 HTTP 健康检查，不导入 rasterio
+│   └── server.py             # 本地计算服务：health / scene / index / preview
 ├── src/
 │   ├── main.js               # Electron 主进程、窗口、IPC、sidecar 生命周期
 │   ├── launch.js             # 启动器：沙箱检测、软件渲染重试、退出码透传
@@ -258,3 +359,4 @@ python -m rs_agent.desktop
 - 对比 / 分屏只在结果与分屏状态之间切换，不产生真实像素对比；
 - 拖宽核对画布是可用交互，宽度会记在本机 `localStorage`；「视图 → 重置核对画布宽度」可恢复；
 - 首版功能仍是 NDVI / NDWI / EVI / SAVI 四个指数，但本切片不把它们做成常驻菜单入口；「帮助」里只做说明。
+- sidecar 已能打开、计算和生成预览，但渲染进程还没有 preload / IPC 接线；界面上的按钮和示意静帧仍是下一片的工作。

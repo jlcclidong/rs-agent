@@ -90,7 +90,7 @@ test('sidecar 健康检查端点可在无显示环境下访问', async (t) => {
   const result = await probeHealth(listening.port, { timeout: 2000 });
   assert.equal(result.ok, true);
   assert.equal(result.payload.service, 'rs-agent-sidecar');
-  assert.equal(result.payload.mode, 'static-smoke');
+  assert.equal(result.payload.mode, 'index-service');
   assert.equal(result.payload.ok, true);
 });
 

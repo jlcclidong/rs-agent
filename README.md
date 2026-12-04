@@ -336,7 +336,7 @@ pytest
 
 ## 新桌面壳（实验）
 
-仓库里新增了独立的 Electron 桌面壳 `desktop-shell/`，用「温润留白」主界面展示开算前方案与算完结果两个静态状态，并带一个只用 Python 标准库的本地 sidecar 健康检查。它不替换上面的 PySide6 桌面入口。
+仓库里新增了独立的 Electron 桌面壳 `desktop-shell/`，用「温润留白」主界面展示开算前方案与算完结果两个静态状态。它的本地 sidecar 已提供健康检查、打开检查、经 `IndexService` 计算四指数和真实预览接口，但渲染界面尚未接线。它不替换上面的 PySide6 桌面入口。
 
 ```bash
 cd desktop-shell
