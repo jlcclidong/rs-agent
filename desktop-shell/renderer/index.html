@@ -119,6 +119,8 @@
                 <p class="hint">也可以把文件拖放到对话或核对画布。</p>
               </section>
 
+              <div id="liveTranscript" class="live-transcript" data-states="empty opened" aria-live="polite"></div>
+
               <article class="turn" data-states="nomodel">
                 <p class="who">助手</p>
                 <p class="prose">已打开 S2L2A_20260918_Changchun.tif（Sentinel-2 L2A，长春，<span class="nowrap">2026-09-18</span>）。当前未配置对话模型，作曲框仍可输入。可以用下面的离线指令说明你想看什么，仍会先给出方案，确认再开算。</p>
@@ -315,6 +317,7 @@
                 <span data-states="nomodel plan plan-bands opened" id="instrLayerSource">真彩 · 源影像</span>
                 <span data-states="result">NDVI · 结果图层</span>
                 <span data-states="compare">真彩 · NDVI</span>
+                <span id="liveLayerLabel" hidden></span>
                 <span class="review-flag" data-states="resultlike">评审示意 · 不是真实结果</span>
               </p>
             </div>
@@ -331,6 +334,7 @@
               <span class="chip">拉伸 · 线性 2-98%</span>
               <span class="chip" data-states="nomodel plan plan-bands opened" id="displayChip">真彩 · B4/B3/B2</span>
               <span class="chip" data-states="resultlike">伪彩色 · NDVI</span>
+              <span class="chip" id="liveDisplayChip" hidden></span>
             </div>
             <div class="tool-check" data-states="scene">
               <button class="tool-text" id="compareBtn" type="button">对比</button>
@@ -351,8 +355,9 @@
                   <img class="scene" id="scenePlan" src="assets/scene-truecolor.png" alt="长春 Sentinel-2 真彩预览" />
                 </div>
               </div>
-              <div class="pane" data-states="result compare">
-                <p class="pane-name" data-states="compare">NDVI</p>
+              <div class="pane" id="resultPane" data-states="result compare">
+                <p class="pane-name" id="resultPaneName" data-states="compare">NDVI</p>
+                <p class="pane-name" id="liveResultPaneName" hidden></p>
                 <div class="raster-hold">
                   <img class="scene" id="sceneResult" src="assets/scene-ndvi.png" alt="长春 NDVI 伪彩色预览" />
                 </div>
@@ -377,11 +382,16 @@
                 <img src="assets/ndvi-colorbar.png" alt="NDVI 色带" />
                 <div class="ramp-ticks"><span>−0.2</span><span>0</span><span>0.4</span><span>0.8</span></div>
               </div>
+              <div class="ramp" id="liveRamp" hidden>
+                <img id="liveRampImg" src="assets/ndvi-colorbar.png" alt="指数色带" />
+                <div class="ramp-ticks" id="liveRampTicks"><span>—</span><span>—</span><span>—</span><span>—</span></div>
+              </div>
             </div>
 
             <div class="overview" data-states="scene opened">
-              <div data-states="nomodel plan plan-bands opened"><img id="overviewSourceImg" src="assets/overview-truecolor.png" alt="真彩总览" /></div>
+              <div id="overviewSourceBox" data-states="nomodel plan plan-bands opened"><img id="overviewSourceImg" src="assets/overview-truecolor.png" alt="真彩总览" /></div>
               <div data-states="resultlike"><img src="assets/overview-ndvi.png" alt="NDVI 总览" /></div>
+              <div id="liveOverviewResult" hidden><img id="liveOverviewResultImg" alt="计算结果总览" /></div>
               <div class="box"></div>
             </div>
           </div>
@@ -419,6 +429,16 @@
                   </span>
                 </button>
               </li>
+              <li id="liveResultShelf" hidden>
+                <button class="layer" type="button" data-command="select-layer" data-layer="live-result">
+                  <img class="layer-thumb" id="liveResultThumb" alt="" />
+                  <span class="layer-copy">
+                    <span class="layer-name" id="liveResultName">计算结果</span>
+                    <span class="layer-desc" id="liveResultDesc">本地计算输出</span>
+                  </span>
+                  <span class="layer-state">结果</span>
+                </button>
+              </li>
             </ul>
           </div>
         </section>
@@ -448,7 +468,7 @@
       </div>
       <div class="modal-body">
         <p class="about-lead">rs-agent 桌面壳（实验）</p>
-        <p>第二版工作台界面。静态预览使用示意切图，本步不读取真实影像，也不执行指数计算。</p>
+        <p>第二版工作台界面。已经可以打开真实影像，并在用户确认方案后于本地计算 NDVI / NDWI / EVI / SAVI；计算在本地完成，不上传影像。仅 <code>start:result</code> / <code>start:compare</code> 等评审示意态仍使用打包静帧。</p>
         <dl class="about-grid">
           <dt>本地计算</dt><dd id="aboutSidecar">正在检查…</dd>
           <dt>界面状态</dt><dd id="aboutState">空态</dd>
@@ -461,6 +481,7 @@
   </div>
 
   <script src="states.js"></script>
+  <script src="intent.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

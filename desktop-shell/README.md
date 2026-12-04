@@ -1,6 +1,6 @@
 # rs-agent 新桌面壳（第二版 · 实验）
 
-这是「温润留白」桌面壳的第二版，按李东 2026-12-04 确认的六张效果图实现。Electron 仍承载静态界面，但本地 sidecar 已升级为可被前端调用的本地计算服务：健康检查、打开/检查一景、经 `IndexService` 计算 NDVI / NDWI / EVI / SAVI，以及从真实影像生成预览。现有 PySide6 桌面入口保持不变。切片 5 已把「打开文件 → 真实快视图」接到主进程和画布，但**不在打开后自动开算**，也不把对话确认接到计算。
+这是「温润留白」桌面壳的第二版，按李东 2026-12-04 确认的六张效果图实现。Electron 承载界面，本地 sidecar 提供可被前端调用的本地计算服务：健康检查、打开/检查一景、经 `IndexService` 计算 NDVI / NDWI / EVI / SAVI，以及从真实影像或计算结果生成预览。现有 PySide6 桌面入口保持不变。切片 5 已把「打开文件 → 真实快视图」接到主进程和画布；切片 6 又把「看看植被/水体」等对话意图接到方案卡，**只有用户确认后才真正开算**，打开流程仍然不会自动计算。
 
 本版包含：
 
@@ -16,7 +16,7 @@
 
 从「文件 → 打开影像…」、空态「打开 GeoTIFF」或拖放打开真实栅格后，主进程先 `POST /scene/open` 检查可读性，再 `POST /preview` 生成新预览；画布显示这次 sidecar 返回的 PNG，而不是 `assets/scene-truecolor.png` 等长春示意静帧。打开失败会显示明确的失败态，不会拿示意静帧冒充刚打开的文件。
 
-仍保留六张效果图对应的评审示意态（`start:result` / `start:compare` 等），它们使用打包示意静帧，不代表已打开用户文件或已算完真实结果。本片**不**调用 `/index/compute`、不设置 `roles_confirmed`，也不实现 WebGL 分块画布或「复制可重复命令」。
+仍保留六张效果图对应的评审示意态（`start:result` / `start:compare` 等），它们使用打包示意静帧，并明确标注「评审示意 · 不是真实结果」，不代表已打开用户文件或已算完真实结果。真实打开后的方案/结果使用单独的实况卡片，不会和示意态混成同一种状态。本片不实现 WebGL 分块画布、「复制可重复命令」或推送。
 
 ## 环境
 
@@ -52,6 +52,23 @@ npm start
 这一步只预览，不调用 `/index/compute`，也不发送 `roles_confirmed`。打开失败（路径不存在、`raster_unreadable`、sidecar 未就绪或预览失败）时，画布显示「未能打开影像」并给出原因，不会回退成长春示意静帧。
 
 隐藏窗验收钩子：preload 暴露 `window.rsAgent.openRaster(absolutePath)`，跳过系统对话框但走完全相同的 IPC → `/scene/open` → `/preview` 路径。主进程还支持 `node src/launch.js --open-probe=/abs/foo.tif`：以 `show: false` 创建 1480×900 窗口，调用上面的钩子并打印一行 `OPEN_RESULT`，不向 DISPLAY 发送键鼠。拖放使用 `window.rsAgent.getPathForFile(file)`。
+
+## 对话确认后真算（切片 6）
+
+打开真实影像后，用「看看植被情况」「看看水体」快捷按钮，或直接在作曲框里输入同样的说法，都会经过 `renderer/intent.js` 的**同一套关键词规则**：植被/NDVI → NDVI，水体/NDWI → NDWI，输入 EVI 或 SAVI 也会出对应方案卡。这里没有接大模型，也不调用旧 Agent 工具路径。
+
+流程固定为：
+
+1. 先把用户气泡和方案卡写进对话；方案卡先列数据、指数、波段角色、云掩膜，公式与还原细节收在「计算细节」折叠里；
+2. 主按钮写「按 NDVI 开算」（或 NDWI / EVI / SAVI），旁边是弱文本「调整波段」；
+3. 只有用户点主按钮时，渲染进程才通过 `rsAgent.computeIndex()` 请求主进程，主进程再 `POST /index/compute`；
+4. 主进程显式把 `roles_confirmed` 设为 JSON 布尔 `true`，并使用已打开影像的绝对路径和用户确认的波段号；
+5. 计算与结果预览都显式传入本轮唯一的 `results_dir`（`userData/previews/<会话ID>/compute-<序号>-<时间戳>/`），输出新 GeoTIFF，不覆盖源影像；
+6. 成功后，结果卡的有效像元、最小/最大、均值、标准差和输出路径都来自这次计算结果；画布、总览和数据架改用本次结果经 `POST /preview`（`png: true`）生成的真实 PNG。
+
+没有点确认、或还没有打开真实影像时，主进程只返回停问，不访问 sidecar。整数 DN 缺少已确认的 `scale`/`offset`、不同 CRS、缺蓝光的 EVI 等 `NeedsInput` 会直接在对话里展示，不会暗降为 NDVI，也不会写出假结果。NDVI 结果卡使用「绿度代理」措辞，不把它说成植被覆盖度百分比。
+
+「与来源对比」使用本次真实源预览和本次真实结果图；「生成报告」入口保留，但本片不生成报告，也不会提示已经生成。
 
 ## 六个评审状态怎么切
 
@@ -309,6 +326,8 @@ QT_QPA_PLATFORM=offscreen ./.venv/bin/pytest -q tests/test_sidecar_service.py
 - `/preview` 从真实景或本次计算结果生成预览，不覆盖源文件；`png: true` 额外写出可显示 PNG；
 - 隐藏 Electron 窗口用 `rsAgent.openRaster()` 打开临时夹具 GeoTIFF，断言画布用 sidecar PNG、数据架用真实文件名，且不是示意静帧；
 - 隐藏 Electron 窗口打开不存在的路径，断言出现明确失败态且不把示意静帧当作已打开文件；
+- 隐藏 Electron 窗口打开临时浮点反射率夹具，提交 NDVI / NDWI / EVI / SAVI 意图，断言先出方案卡、确认后才计算、结果卡与画布使用本次输出；
+- EVI 缺蓝光时确认后停问，未确认直接请求计算返回 `band_roles_unconfirmed`，未打开影像时不会拿示意数据开算；
 - sidecar 管理器的启动、就绪与停止；
 - sidecar 启动失败时不抛异常、不打崩调用方；
 - 服务未启动时健康检查返回失败而不是崩溃；
@@ -354,16 +373,18 @@ desktop-shell/
 ├── renderer/
 │   ├── index.html            # 第二版静态结构与六态共用 DOM
 │   ├── states.js             # 六个评审状态的唯一清单
+│   ├── intent.js             # 关键词意图与波段角色的同一套规则
 │   ├── styles.css            # 窗纸色板、三栏布局、24px 芯片与画井
-│   ├── app.js                # 状态切换、菜单、拖宽、真实打开与预览渲染
+│   ├── app.js                # 状态切换、菜单、拖宽、真实打开、方案确认与结果渲染
 │   └── assets/               # 仅用于评审示意态的静帧
 └── test/
     ├── smoke.test.js         # 第二版结构/文案与 sidecar 冒烟测试
     ├── launch.test.js        # 沙箱降级、软件渲染重试与启动脚本测试
     ├── scene-open.test.js    # /scene/open + /preview（含 PNG）纯 Node 测试
+    ├── live-index.test.js    # 隐藏窗意图 → 方案卡 → /index/compute 真算测试
     ├── open-raster.test.js   # 隐藏窗 IPC 打开真实夹具/失败态测试
     ├── layout-probe.js       # 隐藏窗布局探测脚本
-    └── fixture-raster.js     # 测试用临时 GeoTIFF 生成器
+    └── fixture-raster.js     # 测试用临时 GeoTIFF 生成器（含浮点反射率夹具）
 ```
 
 ## 与现有桌面入口的关系
@@ -379,9 +400,9 @@ python -m rs_agent.desktop
 
 ## 已知边界
 
-- 评审态里的对话、方案、统计值仍是效果图里的静态示意数据，和刚打开的真实文件无关；
+- 评审态里的对话、方案、统计值仍是效果图里的静态示意数据，和刚打开的真实文件无关，并保留「评审示意」标记；
 - 打开真实影像后只展示 sidecar 快视图，不在打开流程里计算指数，也不设置 `roles_confirmed`；
-- 「调整波段」「生成报告」等后续动作、对话确认后真算和结果卡仍留给切片 6；
+- 对话意图只做关键词/规则识别，不接大模型；生成报告、WebGL 分块画布和推送仍不在本片范围；
 - 核对画布的缩放只是对预览图做 CSS 缩放，不代表真实地图引擎；
 - 对比 / 分屏只在结果与分屏状态之间切换，不产生真实像素对比；
 - 拖宽核对画布是可用交互，宽度会记在本机 `localStorage`；「视图 → 重置核对画布宽度」可恢复；

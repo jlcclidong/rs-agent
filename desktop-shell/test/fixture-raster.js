@@ -47,6 +47,62 @@ with rasterio.open(path, "w", **profile) as dataset:
 print(path)
 `;
 
+const REFLECTANCE_SCRIPT = `
+import json
+import sys
+import numpy as np
+import rasterio
+from rasterio.transform import from_origin
+
+path = sys.argv[1]
+roles = json.loads(sys.argv[2])
+height, width = 48, 64
+base = {"blue": 0.08, "green": 0.18, "red": 0.24, "nir": 0.55}
+rows = np.linspace(0.0, 1.0, height, dtype=np.float64)[:, None]
+cols = np.linspace(0.0, 1.0, width, dtype=np.float64)[None, :]
+planes = []
+for index, role in enumerate(roles):
+    value = base[role] + 0.10 * cols + 0.05 * rows + 0.01 * index
+    planes.append(np.clip(np.broadcast_to(value, (height, width)), 0.0, 1.0))
+data = np.stack(planes).astype(np.float32)
+profile = {
+    "driver": "GTiff",
+    "height": height,
+    "width": width,
+    "count": len(roles),
+    "dtype": "float32",
+    "crs": "EPSG:32651",
+    "transform": from_origin(500000, 5000000, 10, 10),
+}
+with rasterio.open(path, "w", **profile) as dataset:
+    dataset.write(data)
+    for index, role in enumerate(roles, start=1):
+        dataset.set_band_description(index, role)
+        dataset.update_tags(index, ROLE=role)
+print(path)
+`;
+
+/**
+ * 现场生成浮点反射率夹具（0–1），并写入波段描述与 ROLE 标签。
+ *
+ * @param {string} destination 目标路径
+ * @param {{roles?: string[]}} [options] 默认蓝/绿/红/近红外四波段；
+ *   缺少 blue 的三波段夹具可用于验证 EVI 停问。
+ */
+function createReflectanceFixture(destination, options = {}) {
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  const roles = options.roles || ['blue', 'green', 'red', 'nir'];
+  const result = spawnSync(
+    pythonPath(),
+    ['-c', REFLECTANCE_SCRIPT, destination, JSON.stringify(roles)],
+    { encoding: 'utf8' },
+  );
+  if (result.status !== 0) {
+    throw new Error(`生成反射率夹具失败：${result.stderr || result.stdout}`);
+  }
+  return destination;
+}
+
 function createFixtureGeoTiff(destination) {
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   const result = spawnSync(pythonPath(), ['-c', SCRIPT, destination], {
@@ -58,4 +114,8 @@ function createFixtureGeoTiff(destination) {
   return destination;
 }
 
-module.exports = { createFixtureGeoTiff, pythonPath };
+module.exports = {
+  createFixtureGeoTiff,
+  createReflectanceFixture,
+  pythonPath,
+};

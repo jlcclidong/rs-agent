@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('rsAgent', {
   // 打开真实影像：菜单走系统对话框；openRaster 供拖放与隐藏窗测试跳过对话框。
   openRasterDialog: () => ipcRenderer.invoke('scene:open-dialog'),
   openRaster: (absolutePath) => ipcRenderer.invoke('scene:open-raster', absolutePath),
+  // 方案卡确认后由渲染进程调用；主进程会再次检查影像已打开和 confirmed 标记。
+  computeIndex: (request) => ipcRenderer.invoke('index:compute', request),
   getPathForFile: (file) => webUtils.getPathForFile(file),
   onSceneOpened: (callback) => subscribe('scene:opened', callback),
   onSceneOpenFailed: (callback) => subscribe('scene:open-failed', callback),

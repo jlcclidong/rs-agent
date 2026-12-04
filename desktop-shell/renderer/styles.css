@@ -460,6 +460,19 @@ body.window-maximized .window {
   flex-direction: column;
 }
 
+.live-transcript {
+  display: flex;
+  flex-direction: column;
+}
+
+.live-transcript[hidden] {
+  display: none;
+}
+
+.live-stats {
+  font-variant-numeric: tabular-nums;
+}
+
 .turn {
   margin: 0 0 14px;
 }

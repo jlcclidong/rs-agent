@@ -442,6 +442,63 @@ def _inspect_scene(payload: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _result_statistics(path: Path, nodata: float | None) -> dict[str, Any]:
+    """分块读取本次写出的结果，给出真实像元统计（不是示意数字）。"""
+    import numpy as np  # noqa: PLC0415
+    import rasterio  # noqa: PLC0415
+    from rasterio.windows import Window  # noqa: PLC0415
+
+    total = 0
+    count = 0
+    minimum = math.inf
+    maximum = -math.inf
+    value_sum = 0.0
+    square_sum = 0.0
+    with rasterio.open(path) as dataset:
+        total = int(dataset.width) * int(dataset.height)
+        for row in range(0, dataset.height, 1024):
+            for column in range(0, dataset.width, 1024):
+                window = Window(
+                    column,
+                    row,
+                    min(1024, dataset.width - column),
+                    min(1024, dataset.height - row),
+                )
+                values = dataset.read(1, window=window)
+                valid = np.isfinite(values)
+                if nodata is not None and math.isfinite(float(nodata)):
+                    valid &= values != float(nodata)
+                selected = values[valid]
+                if selected.size == 0:
+                    continue
+                count += int(selected.size)
+                minimum = min(minimum, float(np.min(selected)))
+                maximum = max(maximum, float(np.max(selected)))
+                value_sum += float(np.sum(selected, dtype=np.float64))
+                square_sum += float(np.sum(np.square(selected, dtype=np.float64)))
+    if count == 0:
+        return {
+            "valid_pixels": 0,
+            "total_pixels": total,
+            "valid_ratio": 0.0,
+            "min": None,
+            "max": None,
+            "mean": None,
+            "std": None,
+        }
+    mean = value_sum / count
+    variance = max(0.0, square_sum / count - mean * mean)
+    return {
+        "valid_pixels": count,
+        "total_pixels": total,
+        "valid_ratio": count / total if total else 0.0,
+        "min": minimum,
+        "max": maximum,
+        "mean": mean,
+        "std": math.sqrt(variance),
+    }
+
+
 def _compute_index(payload: Mapping[str, Any]) -> dict[str, Any]:
     index = payload.get("index")
     if not isinstance(index, str) or not index.strip():
@@ -510,7 +567,11 @@ def _compute_index(payload: Mapping[str, Any]) -> dict[str, Any]:
     outcome = service.compute(index, band_inputs, **compute_kwargs)
     if isinstance(outcome, modules["NeedsInput"]):
         return {"ok": False, **outcome.to_dict()}
-    return {"ok": True, **outcome.to_dict()}
+    result = outcome.to_dict()
+    result["statistics"] = _result_statistics(
+        Path(outcome.output_path), outcome.output_nodata
+    )
+    return {"ok": True, **result}
 
 
 def _png_chunk(tag: bytes, data: bytes) -> bytes:

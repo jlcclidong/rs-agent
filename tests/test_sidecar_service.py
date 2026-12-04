@@ -366,6 +366,29 @@ def test_four_indices_write_real_geotiffs_matching_kernels(
         assert Path(path).read_bytes() == inputs[role], f"{role} 输入被覆盖"
 
 
+def test_index_compute_returns_statistics_from_written_result(
+    sidecar: dict[str, Any], float_bands: dict[str, str], tmp_path: Path
+) -> None:
+    output = tmp_path / "ndvi-with-stats.tif"
+    status, payload = _compute(
+        sidecar,
+        "ndvi",
+        _bands("red", "nir", paths=float_bands),
+        output_path=str(output),
+    )
+    assert status == 200 and payload["ok"] is True
+    with rasterio.open(output) as dataset:
+        values = dataset.read(1)
+    stats = payload["statistics"]
+    assert stats["valid_pixels"] == values.size
+    assert stats["total_pixels"] == values.size
+    assert stats["valid_ratio"] == pytest.approx(1.0)
+    assert stats["min"] == pytest.approx(float(np.min(values)))
+    assert stats["max"] == pytest.approx(float(np.max(values)))
+    assert stats["mean"] == pytest.approx(float(np.mean(values)))
+    assert stats["std"] == pytest.approx(float(np.std(values)))
+
+
 def test_default_results_are_unique_and_not_inputs(
     sidecar: dict[str, Any], float_bands: dict[str, str], tmp_path: Path
 ) -> None:

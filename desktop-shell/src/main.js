@@ -12,8 +12,11 @@ const INDEX_HTML = path.join(__dirname, '..', 'renderer', 'index.html');
 const PRELOAD_JS = path.join(__dirname, 'preload.js');
 const SMOKE_TEST = process.argv.includes('--smoke-test');
 const OPEN_PROBE_PATH = readArgValue('--open-probe');
+const WORKSPACE_PROBE_PATH = readArgValue('--workspace-probe');
 const SIDECAR_READY_TIMEOUT_MS = 8000;
 const PREVIEW_TIMEOUT_MS = 30000;
+const INDEX_TIMEOUT_MS = 120000;
+const INDEX_KEYS = new Set(['ndvi', 'ndwi', 'evi', 'savi']);
 // 每次应用启动使用一个新会话目录，打开文件时再在其下建唯一 results_dir。
 const SESSION_ID = `${Date.now()}-${randomUUID().slice(0, 8)}`;
 
@@ -21,7 +24,13 @@ let mainWindow = null;
 let sidecar = null;
 let smokeTimer = null;
 let openCounter = 0;
+let computeCounter = 0;
 let probeRunning = false;
+let workspaceProbeRunning = false;
+// 只有成功打开真实影像后才记录；计算请求必须与这景影像匹配。
+let openedRaster = null;
+// 验收钩子用：记录每次 /index/compute 请求的确认状态，便于断言。
+const computeRequests = [];
 
 function readArgValue(prefix) {
   const inline = process.argv.find((arg) => arg.startsWith(`${prefix}=`));
@@ -142,6 +151,18 @@ function createResultsDir() {
   return directory;
 }
 
+function createComputeResultsDir() {
+  computeCounter += 1;
+  const directory = path.join(
+    app.getPath('userData'),
+    'previews',
+    SESSION_ID,
+    `compute-${computeCounter}-${Date.now()}`,
+  );
+  fs.mkdirSync(directory, { recursive: true });
+  return directory;
+}
+
 function describeFailure(error) {
   const message = error instanceof Error ? error.message : String(error);
   return message || '打开影像失败';
@@ -222,9 +243,11 @@ async function handleOpenRaster(inputPath) {
   const sourcePath = typeof inputPath === 'string' ? inputPath : '';
   try {
     const result = await openRasterPath(inputPath);
+    openedRaster = result;
     broadcastSceneOpened(result);
     return result;
   } catch (error) {
+    openedRaster = null;
     const failure = {
       ok: false,
       canceled: false,
@@ -233,6 +256,171 @@ async function handleOpenRaster(inputPath) {
     };
     broadcastSceneOpenFailed(failure);
     return failure;
+  }
+}
+
+function needsInput(reason, message, extra = {}) {
+  return {
+    ok: false,
+    needs_input: true,
+    reason,
+    message,
+    ...extra,
+  };
+}
+
+function normalizeBands(rawBands) {
+  if (!rawBands || typeof rawBands !== 'object' || Array.isArray(rawBands)) {
+    return { error: '计算请求缺少波段角色' };
+  }
+  const bands = {};
+  for (const [role, raw] of Object.entries(rawBands)) {
+    const band = Number(raw && typeof raw === 'object' ? raw.band : raw);
+    if (!Number.isInteger(band) || band < 1) {
+      return { error: `波段 ${role} 的波段号无效` };
+    }
+    bands[role] = { band };
+  }
+  if (!Object.keys(bands).length) {
+    return { error: '计算请求缺少波段角色' };
+  }
+  return { bands };
+}
+
+/**
+ * 用户确认方案后的唯一计算入口：薄封装 sidecar `POST /index/compute`。
+ *
+ * 未显式确认（confirmed !== true）或还没有打开真实影像时，只返回停问，
+ * 不访问 sidecar，也不会把 roles_confirmed 提前设为 true。
+ */
+async function handleComputeIndex(request = {}) {
+  const indexKey = typeof request.index === 'string' ? request.index.trim().toLowerCase() : '';
+  const sourcePath = typeof request.sourcePath === 'string' ? path.resolve(request.sourcePath) : '';
+  const confirmed = request.confirmed === true;
+  const normalized = normalizeBands(request.bands);
+  const requestRecord = {
+    index: indexKey,
+    sourcePath,
+    confirmed,
+    roles_confirmed: confirmed,
+    results_dir: null,
+  };
+  computeRequests.push(requestRecord);
+
+  if (!INDEX_KEYS.has(indexKey)) {
+    return needsInput('unknown_index', `不支持的指数：${request.index || '（空）'}`);
+  }
+  if (!openedRaster || !sourcePath || openedRaster.sourcePath !== sourcePath) {
+    return needsInput(
+      'raster_not_opened',
+      '还没有打开这景真实影像；请先打开 GeoTIFF，确认方案后再开算。',
+    );
+  }
+  if (!confirmed) {
+    return needsInput(
+      'band_roles_unconfirmed',
+      '波段角色尚未确认；请先在方案卡上点「按指数开算」，再发起计算。',
+      { missing: Object.keys(normalized.bands || {}) },
+    );
+  }
+  if (normalized.error) {
+    return needsInput('invalid_bands', normalized.error);
+  }
+
+  let resultsDir = null;
+  try {
+    const ready = await waitForSidecarReady();
+    resultsDir = createComputeResultsDir();
+    requestRecord.results_dir = resultsDir;
+    const bands = {};
+    for (const [role, item] of Object.entries(normalized.bands)) {
+      bands[role] = { path: openedRaster.sourcePath, band: item.band };
+    }
+    const computeResponse = await postJson(
+      ready.port,
+      '/index/compute',
+      {
+        index: indexKey,
+        bands,
+        roles_confirmed: true,
+        calibration_confirmed: request.calibrationConfirmed === true,
+        results_dir: resultsDir,
+      },
+      { timeout: INDEX_TIMEOUT_MS },
+    );
+    const body = computeResponse.body || {};
+    if (!body.ok) {
+      return {
+        ...body,
+        ok: false,
+        indexKey,
+        roles_confirmed: true,
+        results_dir: resultsDir,
+        compute_requests: computeRequests.length,
+      };
+    }
+
+    const previewResponse = await postJson(
+      ready.port,
+      '/preview',
+      {
+        source_path: body.output_path,
+        results_dir: resultsDir,
+        png: true,
+      },
+      { timeout: PREVIEW_TIMEOUT_MS },
+    );
+    const preview = previewResponse.body || {};
+    if (!preview.ok) {
+      return needsInput(
+        'preview_failed',
+        preview.message || '指数结果已写出，但生成结果快视图失败。',
+        { output_path: body.output_path, results_dir: resultsDir },
+      );
+    }
+    const pngPath = preview.preview_png_path;
+    if (!pngPath || !fs.existsSync(pngPath)) {
+      return needsInput(
+        'preview_failed',
+        '本地计算服务未返回可显示的结果 PNG。',
+        { output_path: body.output_path, results_dir: resultsDir },
+      );
+    }
+    const previewDataUrl = `data:image/png;base64,${fs.readFileSync(pngPath).toString('base64')}`;
+    return {
+      ok: true,
+      index: body.index,
+      indexKey,
+      roles_confirmed: true,
+      results_dir: resultsDir,
+      completedAt: new Date().toISOString(),
+      result: body,
+      statistics: body.statistics ?? null,
+      outputPath: body.output_path,
+      preview: {
+        previewPath: preview.preview_path,
+        previewPngPath: pngPath,
+        sourceWidth: preview.source_width,
+        sourceHeight: preview.source_height,
+        width: preview.width,
+        height: preview.height,
+        bands: preview.bands,
+        mode: preview.mode,
+        percentiles: preview.percentiles,
+        stretchLimits: preview.stretch_limits,
+      },
+      previewDataUrl,
+    };
+  } catch (error) {
+    if (!resultsDir) {
+      resultsDir = createComputeResultsDir();
+      requestRecord.results_dir = resultsDir;
+    }
+    return needsInput(
+      'compute_failed',
+      describeFailure(error),
+      { results_dir: resultsDir },
+    );
   }
 }
 
@@ -275,6 +463,8 @@ function registerIpc() {
   ipcMain.handle('sidecar:status', () => sidecar?.getStatus() ?? null);
   // 测试钩子：跳过系统对话框，直接走与菜单相同的 /scene/open + /preview 路径。
   ipcMain.handle('scene:open-raster', (_event, absolutePath) => handleOpenRaster(absolutePath));
+  // 只有渲染进程在用户确认方案卡后才会带 confirmed: true 调到这里。
+  ipcMain.handle('index:compute', (_event, request) => handleComputeIndex(request || {}));
   ipcMain.handle('scene:open-dialog', async () => {
     const options = {
       title: '打开影像',
@@ -365,6 +555,153 @@ async function runOpenProbe() {
   app.quit();
 }
 
+const PROBE_SNAPSHOT_JS = `(() => {
+  const visible = (node) => Boolean(node)
+    && node.getClientRects().length > 0
+    && !node.closest('[hidden]');
+  const srcKind = (src) => {
+    if (!src) return 'none';
+    if (src.startsWith('data:image/')) return 'data-url';
+    if (/assets\\/(scene-truecolor|scene-ndvi|overview-truecolor|overview-ndvi)\\.png/.test(src)) return 'sample';
+    return 'other';
+  };
+  const plans = [...document.querySelectorAll('[data-live-plan]')].filter(visible);
+  const results = [...document.querySelectorAll('[data-live-result]')].filter(visible);
+  const needs = [...document.querySelectorAll('[data-live-needs]')].filter(visible);
+  const plan = plans[plans.length - 1] || null;
+  const result = results[results.length - 1] || null;
+  const need = needs[needs.length - 1] || null;
+  const reviewFlag = document.querySelector('.review-flag');
+  const resultSrc = document.getElementById('sceneResult')?.getAttribute('src') || '';
+  const sceneSrc = document.getElementById('scenePlan')?.getAttribute('src') || '';
+  return {
+    currentState: document.body.className,
+    openState: document.body.dataset.openState || '',
+    hasLiveResult: document.body.classList.contains('has-live-result'),
+    sceneSrcKind: srcKind(sceneSrc),
+    sceneSrcIsSample: srcKind(sceneSrc) === 'sample',
+    resultSrcKind: srcKind(resultSrc),
+    resultSrcIsSample: srcKind(resultSrc) === 'sample',
+    sourcePaneVisible: visible(document.getElementById('sourcePane')),
+    resultPaneVisible: visible(document.getElementById('sceneResult')?.closest('.pane')),
+    emptyVisible: visible(document.querySelector('.well-empty')),
+    failureVisible: visible(document.getElementById('openFailure')),
+    failureText: document.getElementById('openFailureText')?.textContent || '',
+    planVisible: Boolean(plan),
+    planIndex: plan?.dataset.index || '',
+    planText: plan?.textContent || '',
+    planButton: plan?.querySelector('[data-live-confirm]')?.textContent || '',
+    planBands: plan?.querySelector('[data-live-bands]')?.textContent || '',
+    planData: plan?.querySelector('[data-live-data]')?.textContent || '',
+    resultVisible: Boolean(result),
+    resultIndex: result?.dataset.index || '',
+    resultText: result?.textContent || '',
+    resultStatsText: result?.querySelector('[data-live-stats]')?.textContent || '',
+    resultOutputPath: result?.dataset.outputPath || '',
+    needsVisible: Boolean(need),
+    needsReason: need?.dataset.reason || '',
+    needsText: need?.textContent || '',
+    liveText: document.getElementById('liveTranscript')?.textContent || '',
+    reviewFlagVisible: visible(reviewFlag),
+    reviewFlagText: reviewFlag?.textContent || '',
+    liveLayerLabel: document.getElementById('liveLayerLabel')?.textContent || '',
+    liveLayerVisible: visible(document.getElementById('liveLayerLabel')),
+    liveDisplayChip: document.getElementById('liveDisplayChip')?.textContent || '',
+    liveShelfVisible: visible(document.getElementById('liveResultShelf')),
+    liveShelfName: document.getElementById('liveResultName')?.textContent || '',
+    liveOverviewVisible: visible(document.getElementById('liveOverviewResult')),
+    split: document.getElementById('viewport')?.classList.contains('is-split') || false,
+  };
+})()`;
+
+async function probeStep(step) {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return { error: '窗口已关闭' };
+  }
+  const js = mainWindow.webContents;
+  if (step.type === 'open') {
+    return js.executeJavaScript(
+      `(async () => {
+        const value = await window.rsAgent.openRaster(${JSON.stringify(step.path)});
+        await new Promise((resolve) => setTimeout(resolve, 450));
+        return {
+          openResult: {
+            ok: value?.ok === true,
+            fileName: value?.fileName,
+            sourcePath: value?.sourcePath,
+            resultsDir: value?.resultsDir,
+            message: value?.message,
+          },
+          snapshot: ${PROBE_SNAPSHOT_JS},
+        };
+      })()`,
+    );
+  }
+  if (step.type === 'intent') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.submitIntent(${JSON.stringify(step.text || '')})`,
+      ),
+    };
+  }
+  if (step.type === 'confirm') {
+    return {
+      snapshot: await js.executeJavaScript('window.rsAgentProbe.confirmPlan()'),
+    };
+  }
+  if (step.type === 'computeDirect') {
+    return js.executeJavaScript(
+      `window.rsAgentProbe.computeDirect(${JSON.stringify(step.request || {})})`,
+    );
+  }
+  if (step.type === 'review') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.showReview(${JSON.stringify(step.state || 'result')}, ${JSON.stringify(step.index || 'ndvi')})`,
+      ),
+    };
+  }
+  if (step.type === 'command') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.runCommand(${JSON.stringify(step.command || '')})`,
+      ),
+    };
+  }
+  return { error: `未知步骤：${step.type}` };
+}
+
+/**
+ * 隐藏窗口验收钩子：按 JSON 脚本打开真实夹具、提交意图、确认计算并读取
+ * 方案卡/结果卡/画布状态。窗口 show:false，不向 DISPLAY 发送键鼠。
+ */
+async function runWorkspaceProbe() {
+  if (workspaceProbeRunning || !mainWindow || mainWindow.isDestroyed()) {
+    return;
+  }
+  workspaceProbeRunning = true;
+  let output = { steps: [], computeRequests };
+  try {
+    const spec = JSON.parse(fs.readFileSync(WORKSPACE_PROBE_PATH, 'utf8'));
+    const steps = Array.isArray(spec.steps) ? spec.steps : [];
+    const results = [];
+    for (const step of steps) {
+      let value = null;
+      try {
+        value = await probeStep(step);
+      } catch (error) {
+        value = { error: describeFailure(error) };
+      }
+      results.push({ step, ...value });
+    }
+    output = { steps: results, computeRequests };
+  } catch (error) {
+    output = { error: describeFailure(error), computeRequests };
+  }
+  console.log(`WORKSPACE_RESULT ${JSON.stringify(output)}`);
+  app.quit();
+}
+
 function createWindow() {
   const initialState = readInitialState();
   mainWindow = new BrowserWindow({
@@ -393,7 +730,7 @@ function createWindow() {
       app.quit();
       return;
     }
-    if (OPEN_PROBE_PATH) {
+    if (OPEN_PROBE_PATH || WORKSPACE_PROBE_PATH) {
       // 验收钩子保持隐藏窗口，不向 DISPLAY 发送键鼠。
       return;
     }
@@ -425,6 +762,8 @@ function createWindow() {
     sidecar?.start();
     if (OPEN_PROBE_PATH) {
       runOpenProbe();
+    } else if (WORKSPACE_PROBE_PATH) {
+      runWorkspaceProbe();
     }
   });
 

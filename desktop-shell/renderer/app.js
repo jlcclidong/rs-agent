@@ -3,6 +3,7 @@
 (() => {
   const bridge = window.rsAgent || null;
   const stateApi = window.rsAgentStates;
+  const intentApi = window.rsAgentIntent;
   const STATES = stateApi.STATES;
   const LABELS = stateApi.LABELS;
 
@@ -23,6 +24,21 @@
   const aboutSidecar = document.getElementById('aboutSidecar');
   const aboutState = document.getElementById('aboutState');
   const aboutEnv = document.getElementById('aboutEnv');
+  const liveTranscript = document.getElementById('liveTranscript');
+  const sourcePane = document.getElementById('sourcePane');
+  const resultPane = document.getElementById('resultPane');
+  const liveLayerLabel = document.getElementById('liveLayerLabel');
+  const liveDisplayChip = document.getElementById('liveDisplayChip');
+  const liveResultPaneName = document.getElementById('liveResultPaneName');
+  const liveRamp = document.getElementById('liveRamp');
+  const liveRampTicks = document.getElementById('liveRampTicks');
+  const liveOverviewResult = document.getElementById('liveOverviewResult');
+  const liveOverviewResultImg = document.getElementById('liveOverviewResultImg');
+  const overviewSourceBox = document.getElementById('overviewSourceBox');
+  const liveResultShelf = document.getElementById('liveResultShelf');
+  const liveResultThumb = document.getElementById('liveResultThumb');
+  const liveResultName = document.getElementById('liveResultName');
+  const liveResultDesc = document.getElementById('liveResultDesc');
 
   let currentState = stateApi.DEFAULT_STATE;
   // NDVI / NDWI 共用 plan / plan-bands 状态，用指数模式决定展示哪张方案卡。
@@ -34,7 +50,13 @@
   // 刚打开的真实栅格；为空表示仍是评审示意态。打开失败时单独记录原因。
   let openedRaster = null;
   let openFailure = null;
+  // 只有用户确认方案并计算成功后，才记录这次真实结果。
+  let liveResult = null;
+  let liveCompare = false;
+  let planCounter = 0;
+  const pendingPlans = new Map();
   const SAMPLE_SCENE_SRC = 'assets/scene-truecolor.png';
+  const SAMPLE_RESULT_SRC = 'assets/scene-ndvi.png';
   const SAMPLE_OVERVIEW_SRC = 'assets/overview-truecolor.png';
 
   function clamp(value, min, max) {
@@ -99,10 +121,125 @@
     if (failureNode) {
       failureNode.hidden = !showFailure;
     }
+    // 空态提示只应出现在真正的空态；成功打开或已有真实结果时不能重新叠在画布上。
     const emptyNode = document.querySelector('.well-empty');
     if (emptyNode) {
-      emptyNode.hidden = showFailure;
+      emptyNode.hidden = showFailure || isOpenedView() || currentState !== 'empty';
     }
+    updateLiveResultChrome();
+  }
+
+  function clearLiveResult() {
+    liveResult = null;
+    liveCompare = false;
+    document.body.classList.remove('has-live-result');
+    if (liveLayerLabel) {
+      liveLayerLabel.hidden = true;
+      liveLayerLabel.textContent = '';
+    }
+    if (liveDisplayChip) {
+      liveDisplayChip.hidden = true;
+      liveDisplayChip.textContent = '';
+    }
+    if (liveResultPaneName) {
+      liveResultPaneName.hidden = true;
+      liveResultPaneName.textContent = '';
+    }
+    if (liveRamp) {
+      liveRamp.hidden = true;
+    }
+    if (liveOverviewResult) {
+      liveOverviewResult.hidden = true;
+    }
+    if (liveOverviewResultImg) {
+      liveOverviewResultImg.removeAttribute('src');
+    }
+    if (overviewSourceBox) {
+      overviewSourceBox.hidden = false;
+    }
+    if (liveResultShelf) {
+      liveResultShelf.hidden = true;
+    }
+    if (resultPane) {
+      resultPane.hidden = true;
+    }
+    sceneResult.removeAttribute('src');
+    sceneResult.alt = '尚未计算结果';
+    if (liveResultThumb) {
+      liveResultThumb.removeAttribute('src');
+    }
+    document.getElementById('viewport')?.classList.remove('is-split');
+  }
+
+  function updateLiveResultChrome() {
+    const hasLiveResult = Boolean(liveResult) && isOpenedView();
+    document.body.classList.toggle('has-live-result', hasLiveResult);
+    if (!hasLiveResult) {
+      if (liveLayerLabel) {
+        liveLayerLabel.hidden = true;
+      }
+      if (liveDisplayChip) {
+        liveDisplayChip.hidden = true;
+      }
+      if (liveResultShelf) {
+        liveResultShelf.hidden = true;
+      }
+      if (liveRamp) {
+        liveRamp.hidden = true;
+      }
+      if (liveOverviewResult) {
+        liveOverviewResult.hidden = true;
+      }
+      if (liveResultPaneName) {
+        liveResultPaneName.hidden = true;
+      }
+      // 评审态仍由 data-states 决定结果画布和总览，不能被实况清理逻辑覆盖。
+      if (isOpenedView()) {
+        if (resultPane) {
+          resultPane.hidden = true;
+        }
+        if (overviewSourceBox) {
+          overviewSourceBox.hidden = false;
+        }
+        document.getElementById('viewport')?.classList.remove('is-split');
+      }
+      return;
+    }
+
+    const name = liveResult.indexName;
+    if (sourcePane) {
+      sourcePane.hidden = !liveCompare;
+    }
+    if (resultPane) {
+      resultPane.hidden = false;
+    }
+    if (liveLayerLabel) {
+      liveLayerLabel.hidden = false;
+      liveLayerLabel.textContent = liveCompare
+        ? `真彩 · ${name}`
+        : `${name} · 结果图层`;
+    }
+    if (liveDisplayChip) {
+      liveDisplayChip.hidden = false;
+      liveDisplayChip.textContent = `伪彩色 · ${name}`;
+    }
+    if (liveResultPaneName) {
+      liveResultPaneName.hidden = !liveCompare;
+      liveResultPaneName.textContent = name;
+    }
+    if (liveRamp) {
+      liveRamp.hidden = false;
+    }
+    if (liveOverviewResult) {
+      liveOverviewResult.hidden = false;
+    }
+    if (overviewSourceBox) {
+      overviewSourceBox.hidden = true;
+    }
+    if (liveResultShelf) {
+      liveResultShelf.hidden = false;
+    }
+    document.getElementById('viewport')?.classList.toggle('is-split', liveCompare);
   }
 
   function syncCurrentThreadName() {
@@ -140,6 +277,8 @@
     if (!options.keepOpened) {
       openedRaster = null;
       openFailure = null;
+      clearLiveResult();
+      clearLiveConversation();
       document.body.classList.remove('has-opened-raster', 'has-open-failure');
       body.dataset.openState = '';
       restoreSampleAssets();
@@ -271,6 +410,8 @@
   function restoreSampleAssets() {
     scenePlan.src = SAMPLE_SCENE_SRC;
     scenePlan.alt = '长春 Sentinel-2 真彩预览';
+    sceneResult.src = SAMPLE_RESULT_SRC;
+    sceneResult.alt = '长春 NDVI 伪彩色预览';
     const overviewSource = document.getElementById('overviewSourceImg');
     if (overviewSource) {
       overviewSource.src = SAMPLE_OVERVIEW_SRC;
@@ -336,6 +477,525 @@
     };
   }
 
+  function clearLiveConversation() {
+    if (liveTranscript) {
+      liveTranscript.textContent = '';
+    }
+    pendingPlans.clear();
+    planCounter = 0;
+  }
+
+  function makeNode(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) {
+      node.className = className;
+    }
+    if (text !== undefined) {
+      node.textContent = text;
+    }
+    return node;
+  }
+
+  function appendLiveTurn(className) {
+    const turn = makeNode('article', className || 'turn');
+    if (liveTranscript) {
+      liveTranscript.appendChild(turn);
+    }
+    return turn;
+  }
+
+  function appendLiveProse(turn, text) {
+    turn.appendChild(makeNode('p', 'who', '助手'));
+    turn.appendChild(makeNode('p', 'prose', text));
+  }
+
+  function formatCount(value) {
+    if (value === null || value === undefined) {
+      return '—';
+    }
+    return Number(value).toLocaleString('zh-CN');
+  }
+
+  function formatNumber(value, digits = 3) {
+    if (value === null || value === undefined || !Number.isFinite(Number(value))) {
+      return '—';
+    }
+    return Number(value).toFixed(digits);
+  }
+
+  function baseName(filePath) {
+    const parts = String(filePath || '').split(/[\\/]/);
+    return parts[parts.length - 1] || filePath || '';
+  }
+
+  function planBandText(plan) {
+    return intentApi.describeBands(plan);
+  }
+
+  function appendDetailRows(table, rows) {
+    const bodyEl = document.createElement('tbody');
+    for (const [key, value] of rows) {
+      const tr = document.createElement('tr');
+      const th = document.createElement('th');
+      th.textContent = key;
+      const td = document.createElement('td');
+      td.textContent = value;
+      tr.append(th, td);
+      bodyEl.appendChild(tr);
+    }
+    table.appendChild(bodyEl);
+  }
+
+  function appendPlanCard(plan) {
+    const name = plan.definition.name;
+    const turn = appendLiveTurn('turn live-turn');
+    turn.dataset.livePlan = '';
+    turn.dataset.index = plan.index;
+    plan.id = `live-plan-${++planCounter}`;
+    turn.dataset.planId = plan.id;
+    pendingPlans.set(plan.id, plan);
+
+    turn.appendChild(makeNode('p', 'who', '助手'));
+    const lead = makeNode(
+      'p',
+      'prose',
+      `当前画布上已打开 ${openedRaster.fileName}。${plan.definition.summary} 先按 ${name} 给出方案，确认后再在本地开算。`,
+    );
+    turn.appendChild(lead);
+
+    const card = makeNode('div', 'plan');
+    const list = makeNode('dl', 'plan-lead');
+    const addRow = (label, value, dataName) => {
+      const dt = makeNode('dt', '', label);
+      const dd = makeNode('dd', '', value);
+      if (dataName) {
+        dd.dataset[dataName] = '';
+      }
+      list.append(dt, dd);
+    };
+    const bandsHolder = { text: planBandText(plan) };
+    addRow('数据', `${openedRaster.fileName}，当前画布上的这一景`, 'liveData');
+    addRow('指数', `${name}，${plan.definition.short}`);
+    addRow('波段', bandsHolder.text, 'liveBands');
+    addRow('云掩膜', '本次不做云掩膜');
+    card.appendChild(list);
+
+    const details = makeNode('details', 'folds');
+    details.appendChild(makeNode('summary', '', '计算细节'));
+    const table = makeNode('table', 'detail-table');
+    appendDetailRows(table, [
+      ['公式', plan.definition.formula],
+      ['反射率', '使用文件中的浮点反射率；整数 DN 缺少已确认系数时会停问，不自行定标。'],
+      ['波段来源', plan.rolesInferred
+        ? '按波段顺序给出待确认的角色；可在「调整波段」中修改。'
+        : '来自这次打开影像的波段描述或波段标签。'],
+      ['NoData', 'Float32 GeoTIFF，NoData = −9999'],
+      ['输出', '写入本次会话的新 results_dir，不覆盖源影像。'],
+    ]);
+    details.appendChild(table);
+    card.appendChild(details);
+
+    const ask = makeNode('p', 'plan-ask', `可以先按 ${name} 开始吗？`);
+    card.appendChild(ask);
+
+    const actions = makeNode('div', 'actions');
+    const confirm = makeNode('button', 'btn-primary', `按 ${name} 开算`);
+    confirm.type = 'button';
+    confirm.dataset.liveConfirm = '';
+    const adjust = makeNode('button', 'btn-quiet', '调整波段');
+    adjust.type = 'button';
+    adjust.dataset.liveAdjust = '';
+    actions.append(confirm, adjust);
+    card.appendChild(actions);
+    card.appendChild(makeNode('p', 'hint', '若要换一种算法，直接在下面说即可。'));
+    turn.appendChild(card);
+
+    // 记录引用，便于调整波段后更新这一张卡。
+    plan.card = card;
+    plan.bandsHolder = bandsHolder;
+    const bandDd = card.querySelector('[data-live-bands]');
+    if (bandDd) {
+      bandDd.textContent = planBandText(plan);
+    }
+    turn.scrollIntoView?.({ block: 'nearest' });
+    return plan;
+  }
+
+  function appendNeedsCard(response, plan) {
+    const turn = appendLiveTurn('turn live-turn');
+    turn.dataset.liveNeeds = '';
+    turn.dataset.reason = response.reason || 'needs_input';
+    turn.appendChild(makeNode('p', 'who', '助手'));
+    const name = plan?.definition?.name || response.index || '指数';
+    const message = response.message || '这次计算需要先补充确认，已停止，没有写出结果。';
+    turn.appendChild(makeNode(
+      'p',
+      'prose',
+      `按 ${name} 计算时停问：${message}`,
+    ));
+    const missing = Array.isArray(response.missing) ? response.missing : [];
+    if (missing.length) {
+      const roleText = missing
+        .map((role) => intentApi.ROLE_INFO[role]?.label || role)
+        .join('、');
+      turn.appendChild(makeNode('p', 'warn-well', `需要补充：${roleText}。本次没有暗降为其他指数，也没有写出假结果。`));
+    } else {
+      turn.appendChild(makeNode('p', 'warn-well', '本次没有写出结果；请补充确认后再开算。'));
+    }
+    turn.scrollIntoView?.({ block: 'nearest' });
+    return turn;
+  }
+
+  function appendLiveGuidance(text, userText) {
+    if (userText) {
+      const userTurn = appendLiveTurn('turn live-turn');
+      userTurn.appendChild(makeNode('p', 'who', '你'));
+      const bubble = makeNode('div', 'bubble', userText);
+      userTurn.appendChild(bubble);
+    }
+    const turn = appendLiveTurn('turn live-turn');
+    appendLiveProse(turn, text);
+    turn.scrollIntoView?.({ block: 'nearest' });
+    return turn;
+  }
+
+  function appendResultCard(response, plan) {
+    const name = response.index || plan.definition.name;
+    const stats = response.statistics || {};
+    const turn = appendLiveTurn('turn live-turn');
+    turn.dataset.liveResult = '';
+    turn.dataset.index = plan.index;
+    turn.dataset.outputPath = response.outputPath || '';
+
+    const panel = makeNode('div', 'result-panel');
+    const head = makeNode('div', 'result-head');
+    head.appendChild(makeNode('h2', '', name));
+    const when = response.completedAt ? new Date(response.completedAt) : new Date();
+    head.appendChild(makeNode('p', 'result-when', `${when.toLocaleString('zh-CN')}，本地`));
+    panel.appendChild(head);
+    panel.appendChild(makeNode(
+      'p',
+      'prose result-lead',
+      `已按确认的方案算完 ${name}，结果已写入右侧核对画布。`,
+    ));
+
+    const statBlock = makeNode('dl', 'stat-block');
+    statBlock.dataset.liveStats = '';
+    const validText = stats.valid_pixels === undefined
+      ? '—'
+      : `${formatCount(stats.valid_pixels)}（${formatNumber((stats.valid_ratio || 0) * 100, 1)}%）`;
+    const statRows = [
+      ['有效像元', validText],
+      ['最小 / 最大', `${formatNumber(stats.min)} / ${formatNumber(stats.max)}`],
+      ['均值', formatNumber(stats.mean)],
+      ['标准差', formatNumber(stats.std)],
+    ];
+    for (const [label, value] of statRows) {
+      const item = makeNode('div');
+      item.appendChild(makeNode('dt', '', label));
+      item.appendChild(makeNode('dd', '', value));
+      statBlock.appendChild(item);
+    }
+    panel.appendChild(statBlock);
+
+    panel.appendChild(makeNode(
+      'p',
+      'warn-well',
+      '未做云掩膜。云、阴影和填充值没有单独剔除，解读时请结合真彩核对。',
+    ));
+    panel.appendChild(makeNode('p', 'disclaimer', plan.definition.disclaimer));
+
+    const actions = makeNode('div', 'actions');
+    const compare = makeNode('button', 'btn-primary', '与来源对比');
+    compare.type = 'button';
+    compare.dataset.liveCompare = '';
+    const report = makeNode('button', 'btn-secondary', '生成报告');
+    report.type = 'button';
+    report.dataset.liveReport = '';
+    actions.append(compare, report);
+    panel.appendChild(actions);
+
+    const details = makeNode('details', 'folds');
+    details.appendChild(makeNode('summary', '', '这次用了什么'));
+    const table = makeNode('table', 'detail-table');
+    const reflectance = response.result?.reflectance || {};
+    const reflectanceText = Object.entries(reflectance)
+      .map(([role, item]) => `${role}: ${item.source}（scale=${item.scale}, offset=${item.offset}）`)
+      .join('；') || '见本次计算记录';
+    const sceneMeta = openedRaster?.scene?.files?.[0]?.metadata
+      || openedRaster?.scene?.metadata
+      || {};
+    const crsText = sceneMeta.crs_epsg
+      ? `EPSG:${sceneMeta.crs_epsg}`
+      : (sceneMeta.crs || '坐标系见计算记录');
+    appendDetailRows(table, [
+      ['输入', openedRaster?.fileName || '—'],
+      ['波段', planBandText(plan)],
+      ['还原', reflectanceText],
+      ['网格', `${crsText}，${response.result?.width || '?'} × ${response.result?.height || '?'}`],
+      ['输出', response.outputPath || '—'],
+    ]);
+    details.appendChild(table);
+    panel.appendChild(details);
+    turn.appendChild(panel);
+    turn.scrollIntoView?.({ block: 'nearest' });
+    return turn;
+  }
+
+  function applyLiveResult(response, plan) {
+    const name = response.index || plan.definition.name;
+    liveResult = {
+      indexKey: response.indexKey || plan.index,
+      indexName: name,
+      outputPath: response.outputPath || '',
+      previewDataUrl: response.previewDataUrl || '',
+      statistics: response.statistics || null,
+      completedAt: response.completedAt || '',
+      plan,
+    };
+    liveCompare = false;
+    if (response.previewDataUrl) {
+      sceneResult.src = response.previewDataUrl;
+      sceneResult.alt = `${openedRaster.fileName} 的 ${name} 计算结果`;
+      if (liveResultThumb) {
+        liveResultThumb.src = response.previewDataUrl;
+      }
+      if (liveOverviewResultImg) {
+        liveOverviewResultImg.src = response.previewDataUrl;
+        liveOverviewResultImg.alt = `${openedRaster.fileName} 的 ${name} 结果总览`;
+      }
+    }
+    if (liveResultName) {
+      liveResultName.textContent = baseName(response.outputPath) || `${name} 结果`;
+    }
+    if (liveResultDesc) {
+      liveResultDesc.textContent = `${name}，Float32，NoData = −9999`;
+    }
+    const stats = response.statistics || {};
+    if (liveRampTicks && Number.isFinite(Number(stats.min)) && Number.isFinite(Number(stats.max))) {
+      const min = Number(stats.min);
+      const max = Number(stats.max);
+      const values = [min, min + (max - min) / 3, min + ((max - min) * 2) / 3, max];
+      liveRampTicks.textContent = '';
+      for (const value of values) {
+        liveRampTicks.appendChild(makeNode('span', '', formatNumber(value, 2)));
+      }
+    }
+    updateLiveResultChrome();
+  }
+
+  function appendBandPanel(plan) {
+    if (!plan.card || !openedRaster) {
+      return;
+    }
+    const existing = plan.card.querySelector('[data-live-band-panel]');
+    if (existing) {
+      existing.hidden = !existing.hidden;
+      return;
+    }
+    const sceneBands = Array.isArray(openedRaster.scene?.bands) ? openedRaster.scene.bands : [];
+    if (!sceneBands.length) {
+      showToast('这次打开的影像没有可调整的波段元数据');
+      return;
+    }
+    const panel = makeNode('div', 'band-panel');
+    panel.dataset.liveBandPanel = '';
+    panel.appendChild(makeNode('h3', '', '调整波段'));
+    const grid = makeNode('div', 'band-grid');
+    for (const role of plan.definition.roles) {
+      const info = intentApi.ROLE_INFO[role];
+      const label = makeNode('label', '', info?.label || role);
+      const select = document.createElement('select');
+      select.dataset.role = role;
+      for (const entry of sceneBands) {
+        const option = document.createElement('option');
+        option.value = String(entry.band);
+        option.textContent = `B${entry.band}（第 ${entry.band} 波段）`;
+        select.appendChild(option);
+      }
+      const current = plan.bands[role]?.band;
+      if (current) {
+        select.value = String(current);
+      }
+      select.addEventListener('change', () => {
+        plan.bands[role] = { band: Number(select.value), inferred: false };
+        plan.missing = plan.missing.filter((item) => item !== role);
+        plan.rolesInferred = Object.values(plan.bands).some((item) => item.inferred);
+        const holder = plan.card.querySelector('[data-live-bands]');
+        if (holder) {
+          holder.textContent = planBandText(plan);
+        }
+        showToast(`已记录${info?.label || role}为第 ${select.value} 波段`);
+      });
+      grid.append(label, select);
+    }
+    panel.appendChild(grid);
+    plan.card.appendChild(panel);
+  }
+
+  function requestLiveIntent(text) {
+    const raw = typeof text === 'string' ? text.trim() : '';
+    const plan = openedRaster && raw
+      ? intentApi.planForIndex(raw, openedRaster.scene)
+      : null;
+    if (!plan) {
+      const reason = openedRaster
+        ? '这次只按关键词识别「看看植被情况」「看看水体」以及 EVI / SAVI；请换一种说法。'
+        : '还没有打开真实影像。请先从「文件 → 打开影像…」或拖放打开一景 GeoTIFF，再确认计算方案。';
+      appendLiveGuidance(reason, raw);
+      return null;
+    }
+    const userTurn = appendLiveTurn('turn live-turn');
+    userTurn.appendChild(makeNode('p', 'who', '你'));
+    userTurn.appendChild(makeNode('div', 'bubble', raw));
+    return appendPlanCard(plan);
+  }
+
+  async function confirmPlan(planId) {
+    const plan = planId ? pendingPlans.get(planId) : [...pendingPlans.values()].pop();
+    if (!plan) {
+      return probeSnapshot();
+    }
+    if (plan.confirmed) {
+      return probeSnapshot();
+    }
+    const card = plan.card;
+    const button = card?.querySelector('[data-live-confirm]');
+    const name = plan.definition.name;
+    if (!openedRaster) {
+      appendNeedsCard({
+        reason: 'raster_not_opened',
+        message: '还没有打开真实影像；请先打开 GeoTIFF，再确认方案。',
+      }, plan);
+      return probeSnapshot();
+    }
+    if (!bridge) {
+      appendNeedsCard({
+        reason: 'bridge_unavailable',
+        message: '当前不在 Electron 窗口中，无法调用本地计算服务。',
+      }, plan);
+      return probeSnapshot();
+    }
+    plan.computing = true;
+    if (button) {
+      button.disabled = true;
+      button.textContent = `正在计算 ${name}…`;
+    }
+    try {
+      const response = await bridge.computeIndex({
+        index: plan.index,
+        sourcePath: openedRaster.sourcePath,
+        bands: plan.bands,
+        confirmed: true,
+      });
+      if (response?.ok) {
+        plan.confirmed = true;
+        if (button) {
+          button.textContent = `已按 ${name} 开算`;
+        }
+        appendResultCard(response, plan);
+        applyLiveResult(response, plan);
+      } else {
+        appendNeedsCard(response || {}, plan);
+        if (button) {
+          button.disabled = false;
+          button.textContent = `按 ${name} 开算`;
+        }
+      }
+    } catch (error) {
+      appendNeedsCard({
+        reason: 'compute_failed',
+        message: error?.message || '本地计算请求失败。',
+      }, plan);
+      if (button) {
+        button.disabled = false;
+        button.textContent = `按 ${name} 开算`;
+      }
+    } finally {
+      plan.computing = false;
+    }
+    return probeSnapshot();
+  }
+
+  function handleIntentText(text) {
+    const raw = typeof text === 'string' ? text.trim() : '';
+    if (!raw) {
+      return false;
+    }
+    if (openedRaster) {
+      requestLiveIntent(raw);
+      return true;
+    }
+    const parsed = intentApi.parseIntent(raw);
+    if (!parsed) {
+      appendLiveGuidance(
+        '目前只识别「看看植被情况」「看看水体」以及 EVI / SAVI；请换一种说法或先打开影像。',
+        raw,
+      );
+      return false;
+    }
+    if (currentState !== 'empty') {
+      // 评审示意态继续保留静态方案卡；真实产品路径必须先打开影像。
+      if (parsed.index === 'ndwi') {
+        setIndexMode('ndwi');
+      } else {
+        setIndexMode(parsed.index);
+      }
+      setState('plan', { announce: false });
+      showToast(`已切换到 ${parsed.definition.name} 评审方案`);
+      return true;
+    }
+    requestLiveIntent(raw);
+    return true;
+  }
+
+  function probeSnapshot() {
+    const visible = (node) => Boolean(node)
+      && node.getClientRects().length > 0
+      && !node.closest('[hidden]');
+    const plans = [...document.querySelectorAll('[data-live-plan]')].filter(visible);
+    const results = [...document.querySelectorAll('[data-live-result]')].filter(visible);
+    const needs = [...document.querySelectorAll('[data-live-needs]')].filter(visible);
+    const plan = plans[plans.length - 1] || null;
+    const result = results[results.length - 1] || null;
+    const need = needs[needs.length - 1] || null;
+    const reviewFlag = document.querySelector('.review-flag');
+    return {
+      openState: body.dataset.openState || '',
+      hasLiveResult: body.classList.contains('has-live-result'),
+      planVisible: Boolean(plan),
+      planIndex: plan?.dataset.index || '',
+      planButton: plan?.querySelector('[data-live-confirm]')?.textContent || '',
+      planText: plan?.textContent || '',
+      planBands: plan?.querySelector('[data-live-bands]')?.textContent || '',
+      resultVisible: Boolean(result),
+      resultIndex: result?.dataset.index || '',
+      resultText: result?.textContent || '',
+      resultStatsText: result?.querySelector('[data-live-stats]')?.textContent || '',
+      resultOutputPath: result?.dataset.outputPath || '',
+      needsVisible: Boolean(need),
+      needsReason: need?.dataset.reason || '',
+      needsText: need?.textContent || '',
+      liveText: liveTranscript?.textContent || '',
+      reviewFlagVisible: visible(reviewFlag),
+      reviewFlagText: reviewFlag?.textContent || '',
+      sceneSrcKind: String(scenePlan.getAttribute('src') || '').startsWith('data:image/')
+        ? 'data-url' : 'other',
+      sceneSrcIsSample: /assets\/(scene-truecolor)\.png/.test(scenePlan.getAttribute('src') || ''),
+      resultSrcKind: String(sceneResult.getAttribute('src') || '').startsWith('data:image/')
+        ? 'data-url' : 'other',
+      resultSrcIsSample: /assets\/(scene-ndvi)\.png/.test(sceneResult.getAttribute('src') || ''),
+      emptyVisible: visible(document.querySelector('.well-empty')),
+      sourcePaneVisible: visible(sourcePane),
+      resultPaneVisible: visible(resultPane),
+      liveLayerVisible: visible(liveLayerLabel),
+      liveLayerLabel: liveLayerLabel?.textContent || '',
+      liveShelfVisible: visible(liveResultShelf),
+      liveShelfName: liveResultName?.textContent || '',
+      split: document.getElementById('viewport')?.classList.contains('is-split') || false,
+    };
+  }
+
   function renderOpenedRaster(result) {
     if (!result || result.ok !== true) {
       showOpenFailure(result?.message, result?.sourcePath);
@@ -343,6 +1003,8 @@
     }
     openedRaster = result;
     openFailure = null;
+    clearLiveResult();
+    clearLiveConversation();
     setState('empty', { keepOpened: true, updateUrl: false });
     body.classList.add('has-opened-raster');
     body.classList.remove('has-open-failure');
@@ -401,6 +1063,8 @@
 
   function showOpenFailure(message, sourcePath) {
     openedRaster = null;
+    clearLiveResult();
+    clearLiveConversation();
     openFailure = {
       message: message || '打开影像失败',
       sourcePath: sourcePath || '',
@@ -440,7 +1104,7 @@
     switch (command) {
       case 'run-ndvi':
         if (openedRaster) {
-          showToast('已打开真实影像；本片只做预览，开算将在下一片接入');
+          showToast('请在对话里的方案卡上点「按 NDVI 开算」后再计算');
           break;
         }
         if (indexMode === 'ndwi') {
@@ -448,61 +1112,58 @@
           break;
         }
         setState('result', { announce: true });
-        showToast('已按 NDVI 展示算完结果；本步为示意数据，尚未执行真实计算');
+        showToast('已按 NDVI 展示评审示意结果；不是真实计算');
         break;
       case 'run-ndwi':
         // 不进入 NDVI 结果态，也不伪造 NDWI 统计。
         if (openedRaster) {
-          showToast('已打开真实影像；本片只做预览，开算将在下一片接入');
+          showToast('请在对话里的 NDWI 方案卡上点「按 NDWI 开算」后再计算');
         } else {
-          showToast('NDWI 计算尚未接入；当前停留在 NDWI 方案，未生成结果');
+          showToast('NDWI 真实计算需先打开影像；当前评审示意尚未接入计算');
         }
         break;
       case 'adjust-bands':
         if (openedRaster) {
-          showToast('已打开真实影像；本片只做预览，调整波段与开算将在下一片接入');
+          showToast('请在对话里的方案卡上点「调整波段」');
           break;
         }
         setState('plan-bands', { announce: true });
         break;
       case 'compare-source':
       case 'compare':
+        if (openedRaster && liveResult) {
+          liveCompare = !liveCompare;
+          updateLiveResultChrome();
+          showToast(liveCompare ? '已进入分屏核对' : '已退出分屏');
+          break;
+        }
         if (openedRaster) {
-          showToast('还没有计算结果；本片只展示刚打开的影像预览');
+          showToast('还没有计算结果；先确认方案并开算后再对比');
           break;
         }
         setState('compare', { announce: true });
         break;
       case 'make-report':
-        showToast('本步只在对话里说明结果，报告生成将在接入真实计算后启用');
+        // 本片不生成报告，也不提示“已生成”。
+        showToast('本片暂不生成报告，结果仍保留在对话与画布中');
         break;
       case 'select-layer':
-        if (openedRaster) {
+        if (openedRaster && liveResult) {
+          showToast(liveCompare ? '当前分屏展示来源与本次结果' : `当前展示 ${liveResult.indexName} 计算结果`);
+        } else if (openedRaster) {
           showToast(`当前展示 ${openedRaster.fileName} 的真实快视图`);
         } else if (currentState === 'result' || currentState === 'compare') {
           setState('result');
-          showToast('已回到 NDVI 结果图层');
+          showToast('已回到 NDVI 评审示意图层');
         } else {
-          showToast('已选中的是来源影像；本步保持当前示意预览');
+          showToast('已选中的是来源影像；当前为评审示意预览');
         }
         break;
       case 'intent-vegetation':
-        if (openedRaster) {
-          showToast('已打开真实影像；本片只做预览，方案与开算将在下一片接入');
-          break;
-        }
-        setIndexMode('ndvi');
-        setState('plan', { announce: false });
-        showToast('已切换到 NDVI 植被方案');
+        handleIntentText('看看植被情况');
         break;
       case 'intent-water':
-        if (openedRaster) {
-          showToast('已打开真实影像；本片只做预览，方案与开算将在下一片接入');
-          break;
-        }
-        setIndexMode('ndwi');
-        setState('plan', { announce: false });
-        showToast('已切换到 NDWI 水体方案');
+        handleIntentText('看看水体');
         break;
       case 'mention':
         composerInput.focus();
@@ -559,16 +1220,7 @@
       return;
     }
     composerInput.value = '';
-    if (openedRaster) {
-      showToast('已打开真实影像；本片只做预览，对话确认与开算将在下一片接入');
-      return;
-    }
-    if (currentState === 'empty') {
-      setState('plan', { announce: false });
-      showToast('已先给出方案；本步为静态壳，确认后再接真实计算');
-    } else {
-      showToast('本步为静态壳，消息未发送；可用「按 NDVI 开算」查看结果状态');
-    }
+    handleIntentText(value);
   }
 
   // ---------- 初始化状态 ----------
@@ -653,14 +1305,22 @@
     showToast('已适应画布');
   });
   compareBtn?.addEventListener('click', () => {
-    if (currentState === 'result' || currentState === 'compare') {
+    if (openedRaster && liveResult) {
+      liveCompare = !liveCompare;
+      updateLiveResultChrome();
+      showToast(liveCompare ? '已进入分屏核对' : '已退出分屏');
+    } else if (currentState === 'result' || currentState === 'compare') {
       setState(currentState === 'compare' ? 'result' : 'compare');
     } else {
       showToast('开算之后可以在这里与来源影像对比');
     }
   });
   splitBtn?.addEventListener('click', () => {
-    if (currentState === 'result' || currentState === 'compare') {
+    if (openedRaster && liveResult) {
+      liveCompare = !liveCompare;
+      updateLiveResultChrome();
+      showToast(liveCompare ? '已进入分屏核对' : '已退出分屏');
+    } else if (currentState === 'result' || currentState === 'compare') {
       setState(currentState === 'compare' ? 'result' : 'compare');
       showToast(currentState === 'compare' ? '已进入分屏核对' : '已退出分屏');
     } else {
@@ -728,6 +1388,80 @@
 
   resizer?.addEventListener('pointerup', endResize);
   resizer?.addEventListener('pointercancel', endResize);
+
+  // ---------- 实况对话里的方案确认 / 调整 / 结果操作 ----------
+  liveTranscript?.addEventListener('click', (event) => {
+    const confirm = event.target.closest('[data-live-confirm]');
+    if (confirm) {
+      const turn = confirm.closest('[data-live-plan]');
+      confirmPlan(turn?.dataset.planId);
+      return;
+    }
+    const adjust = event.target.closest('[data-live-adjust]');
+    if (adjust) {
+      const turn = adjust.closest('[data-live-plan]');
+      const plan = pendingPlans.get(turn?.dataset.planId);
+      if (plan) {
+        appendBandPanel(plan);
+      }
+      return;
+    }
+    const compare = event.target.closest('[data-live-compare]');
+    if (compare) {
+      if (liveResult) {
+        liveCompare = !liveCompare;
+        updateLiveResultChrome();
+        showToast(liveCompare ? '已进入分屏核对' : '已退出分屏');
+      }
+      return;
+    }
+    const report = event.target.closest('[data-live-report]');
+    if (report) {
+      // 本片不生成报告，也不把入口写成“已生成”。
+      showToast('本片暂不生成报告，结果仍保留在对话与画布中');
+    }
+  });
+
+  // ---------- 隐藏窗验收钩子（页面内，不需要向 DISPLAY 发键鼠） ----------
+  window.rsAgentProbe = {
+    submitIntent(text) {
+      handleIntentText(text);
+      return probeSnapshot();
+    },
+    confirmPlan(planId) {
+      return confirmPlan(planId);
+    },
+    async computeDirect(request) {
+      if (!bridge) {
+        return {
+          response: {
+            ok: false,
+            needs_input: true,
+            reason: 'bridge_unavailable',
+            message: '当前不在 Electron 窗口中。',
+          },
+          snapshot: probeSnapshot(),
+        };
+      }
+      const response = await bridge.computeIndex(request || {});
+      return { response, snapshot: probeSnapshot() };
+    },
+    runCommand(command) {
+      runCommand(command);
+      return probeSnapshot();
+    },
+    showReview(state, index) {
+      openedRaster = null;
+      clearLiveResult();
+      clearLiveConversation();
+      body.classList.remove('has-opened-raster', 'has-open-failure');
+      body.dataset.openState = '';
+      setIndexMode(index || 'ndvi');
+      setState(STATES.includes(state) ? state : 'result', { updateUrl: false });
+      return probeSnapshot();
+    },
+    snapshot: probeSnapshot,
+  };
 
   // ---------- 作曲框：始终可用 ----------
   document.getElementById('sendBtn')?.addEventListener('click', sendComposer);
