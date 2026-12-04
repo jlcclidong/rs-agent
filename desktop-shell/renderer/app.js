@@ -23,7 +23,6 @@
   const aboutSidecar = document.getElementById('aboutSidecar');
   const aboutState = document.getElementById('aboutState');
   const aboutEnv = document.getElementById('aboutEnv');
-  const chatScroll = document.getElementById('chatScroll');
 
   let currentState = stateApi.DEFAULT_STATE;
   // NDVI / NDWI 共用 plan / plan-bands 状态，用指数模式决定展示哪张方案卡。
@@ -76,19 +75,17 @@
     });
   }
 
-  function revealPlanBands() {
-    if (currentState !== 'plan-bands' || !chatScroll) {
-      return;
+  function syncCurrentThreadName() {
+    const current = document.querySelector('.thread-list .thread-btn.is-current .thread-name');
+    if (current) {
+      current.textContent = indexMode === 'ndwi' ? '长春水体情况' : '长春植被情况';
     }
-    // 默认窗口 1480×900 下方案卡整体高于对话区，滚到底才能完整露出波段行。
-    requestAnimationFrame(() => {
-      chatScroll.scrollTop = chatScroll.scrollHeight;
-    });
   }
 
   function setIndexMode(next, options = {}) {
     indexMode = next === 'ndwi' ? 'ndwi' : 'ndvi';
     applyStateVisibility();
+    syncCurrentThreadName();
     homeTitle.textContent = currentState === 'empty'
       ? '新对话'
       : indexMode === 'ndwi' ? '长春水体情况' : '长春植被情况';
@@ -116,6 +113,7 @@
     }
 
     applyStateVisibility();
+    syncCurrentThreadName();
 
     const isScene = currentState !== 'empty';
     const isCompare = currentState === 'compare';
@@ -146,7 +144,6 @@
         // file:// 下个别环境不允许 replaceState，忽略即可。
       }
     }
-    revealPlanBands();
     if (options.announce) {
       showToast(`已切换到${LABELS[currentState]}（评审用状态，不是产品入口）`);
     }

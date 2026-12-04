@@ -461,11 +461,11 @@ body.window-maximized .window {
 }
 
 .turn {
-  margin: 0 0 22px;
+  margin: 0 0 14px;
 }
 
 .who {
-  margin: 0 0 7px;
+  margin: 0 0 5px;
   font-size: 12px;
   font-weight: 400;
   color: var(--color-ink-faint);
@@ -474,7 +474,7 @@ body.window-maximized .window {
 .bubble {
   display: inline-block;
   max-width: 100%;
-  padding: 8px 14px;
+  padding: 7px 14px;
   border-radius: var(--radius-m);
   background: var(--color-bubble);
   font-size: 14px;
@@ -485,7 +485,7 @@ body.window-maximized .window {
   margin: 0;
   max-width: 65ch;
   font-size: 14.5px;
-  line-height: 1.75;
+  line-height: 1.65;
   color: var(--color-ink);
 }
 
@@ -526,7 +526,7 @@ body.window-maximized .window {
 }
 
 .hint {
-  margin: 10px 0 0;
+  margin: 6px 0 0;
   font-size: 12px;
   line-height: 1.55;
   color: var(--color-ink-faint);
@@ -534,8 +534,8 @@ body.window-maximized .window {
 
 /* ---------- 方案卡 ---------- */
 .plan {
-  margin-top: 16px;
-  padding: 18px 20px;
+  margin-top: 12px;
+  padding: 12px 16px;
   background: var(--color-paper);
   border: 1px solid var(--color-line);
   border-radius: var(--radius-m);
@@ -544,7 +544,7 @@ body.window-maximized .window {
 .plan-lead {
   display: grid;
   grid-template-columns: 4.5rem minmax(0, 1fr);
-  gap: 12px 20px;
+  gap: 8px 16px;
   margin: 0;
   font-size: 13px;
 }
@@ -563,8 +563,8 @@ body.window-maximized .window {
 }
 
 details.folds {
-  margin-top: 16px;
-  padding-top: 12px;
+  margin-top: 10px;
+  padding-top: 8px;
   border-top: 1px solid var(--color-line);
 }
 
@@ -625,7 +625,7 @@ details.folds[open] > summary::before {
 }
 
 .plan-ask {
-  margin: 18px 0 12px;
+  margin: 10px 0 6px;
   font-size: 14.5px;
   color: var(--color-ink);
 }
@@ -635,7 +635,7 @@ details.folds[open] > summary::before {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px 16px;
-  margin-top: 14px;
+  margin-top: 8px;
 }
 
 .btn-primary,
@@ -689,15 +689,15 @@ details.folds[open] > summary::before {
 
 /* ---------- 调整波段面板 ---------- */
 .band-panel {
-  margin-top: 12px;
-  padding: 14px 18px 16px;
+  margin-top: 8px;
+  padding: 10px 16px 12px;
   background: var(--color-paper);
   border: 1px solid var(--color-line);
   border-radius: var(--radius-m);
 }
 
 .band-panel h3 {
-  margin: 0 0 12px;
+  margin: 0 0 8px;
   font-size: 14px;
   font-weight: 700;
 }
@@ -705,7 +705,7 @@ details.folds[open] > summary::before {
 .band-grid {
   display: grid;
   grid-template-columns: 4.5rem minmax(0, 1fr);
-  gap: 10px 12px;
+  gap: 8px 12px;
   align-items: center;
 }
 

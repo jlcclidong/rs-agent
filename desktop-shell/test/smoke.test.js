@@ -225,7 +225,7 @@ test('plan 态显示用户气泡，水体走独立 NDWI 方案卡', () => {
   assert.equal(app.includes('同一景的方案示意'), false, '不应再提示水体方案沿用 NDVI 示意');
 });
 
-test('两套调整波段面板都有滚动露出逻辑，1480×900 下可完整显示', () => {
+test('两套调整波段面板都随 plan-bands 展开，且不再用滚到底露出', () => {
   const html = fs.readFileSync(path.join(ROOT, 'renderer', 'index.html'), 'utf8');
   const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
 
@@ -233,9 +233,10 @@ test('两套调整波段面板都有滚动露出逻辑，1480×900 下可完整�
     assert.ok(html.includes(`id="${id}"`), `缺少波段选择 ${id}`);
     assert.ok(app.includes(`document.getElementById('${id}')`), `app.js 未绑定 ${id}`);
   }
-  assert.ok(app.includes('function revealPlanBands()'));
-  assert.ok(app.includes('chatScroll.scrollTop = chatScroll.scrollHeight'));
-  assert.ok(app.includes('revealPlanBands();'));
+  // 展开后应靠收紧后的默认布局同时露出气泡与波段，而不是滚到底。
+  assert.equal(app.includes('revealPlanBands'), false, '不应再保留滚到底的 revealPlanBands');
+  assert.equal(app.includes('chatScroll.scrollTop = chatScroll.scrollHeight'), false,
+    '不应再用 scrollTop = scrollHeight 把气泡滚出对话区');
 
   const ndwiStart = html.indexOf('<article class="turn" data-states="planlike" data-index="ndwi">');
   const ndwi = html.slice(ndwiStart, html.indexOf('</article>', ndwiStart));
