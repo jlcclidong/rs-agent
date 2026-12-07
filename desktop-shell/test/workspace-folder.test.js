@@ -83,6 +83,47 @@ function seedTask(workspaceRoot, name, taskId) {
   return root;
 }
 
+/**
+ * 按 conversations.py 的磁盘约定造一段已有对话，索引和正文都要有，
+ * 这样左栏与正文都能像真实历史一样被读出来。
+ */
+function seedConversation(taskRoot, title, conversationId) {
+  const timestamp = new Date().toISOString();
+  const conversation = {
+    conversation_id: conversationId,
+    title,
+    created_at: timestamp,
+    updated_at: timestamp,
+    messages: [
+      { role: 'user', content: '你看看植被情况', created_at: timestamp },
+      {
+        role: 'assistant',
+        content: '这是已有对话正文，首开影像不应清掉。',
+        created_at: timestamp,
+      },
+    ],
+  };
+  fs.writeFileSync(
+    path.join(taskRoot, 'conversations', `${conversationId}.json`),
+    `${JSON.stringify(conversation, null, 2)}\n`,
+    'utf8',
+  );
+  fs.writeFileSync(
+    path.join(taskRoot, 'conversations', 'index.json'),
+    `${JSON.stringify({
+      conversations: [{
+        conversation_id: conversationId,
+        title,
+        created_at: timestamp,
+        updated_at: timestamp,
+        message_count: conversation.messages.length,
+      }],
+    }, null, 2)}\n`,
+    'utf8',
+  );
+  return conversation;
+}
+
 test('文件夹页按 input/results/reports 列真实文件；点选只预览并切到画布，不设开算来源', {
   timeout: 240000,
 }, async (t) => {
@@ -248,4 +289,55 @@ test('同一任务追加第二景不清结果与对话；确认开算后自动�
   assert.ok(fs.existsSync(secondScene));
   assert.deepEqual(fs.readdirSync(path.join(taskRoot, 'input')), [], '登记不应复制源影像到 input/');
   assert.equal(run.payload.computeRequests.length, 1);
+});
+
+test('已有任务首次打开影像保留对话正文与左栏对话', {
+  timeout: 240000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-a3-first-open-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const configHome = path.join(base, 'config');
+  const taskRoot = seedTask(workspaceRoot, '已有对话任务', 'task-existing');
+  const conversation = seedConversation(taskRoot, '历史对话应保留', 'conv-existing');
+  const fixture = createReflectanceFixture(path.join(base, 'scenes', 'scene-a.tif'));
+
+  const run = await runWorkspace([
+    { type: 'workspace' },
+    { type: 'taskSelect', taskId: 'task-existing' },
+    { type: 'conversationOpen', conversationId: conversation.conversation_id },
+    { type: 'open', path: fixture },
+  ], { workspaceRoot, configHome });
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const steps = run.payload.steps;
+  const beforeOpen = steps[2].snapshot;
+  assert.equal(beforeOpen.currentConversationId, conversation.conversation_id);
+  assert.match(beforeOpen.liveText, /这是已有对话正文/);
+  assert.ok(
+    beforeOpen.conversationItems.some((item) => item.id === conversation.conversation_id),
+    '已有对话应出现在左栏',
+  );
+
+  const afterOpen = steps[3].snapshot;
+  assert.equal(afterOpen.openState, 'opened');
+  assert.equal(afterOpen.openedRasterPath, fixture);
+  assert.equal(afterOpen.taskRowCount, 1, '同一任务首次打开影像不得新建任务');
+  assert.equal(afterOpen.currentTaskName, '已有对话任务');
+  assert.equal(
+    afterOpen.currentConversationId,
+    conversation.conversation_id,
+    '同任务首次打开影像不得清掉当前对话',
+  );
+  assert.match(
+    afterOpen.liveText,
+    /这是已有对话正文/,
+    '同任务首次打开影像不得清空对话正文',
+  );
+  assert.ok(afterOpen.conversationItems.length > 0, '同任务首次打开影像后左栏仍应列出对话');
+  assert.ok(
+    afterOpen.conversationItems.some((item) => item.id === conversation.conversation_id),
+    '同任务首次打开影像后左栏仍应包含原对话',
+  );
+  assert.equal(afterOpen.hasLiveResult, beforeOpen.hasLiveResult);
 });

@@ -1908,9 +1908,9 @@
       return;
     }
     const previousTaskId = taskIdOf(currentTask);
-    // 同一任务追加第二景时保留真结果与对话；首开仍按原行为清空。
-    const isAppend = Boolean(openedRaster)
-      && Boolean(result.task?.task_id)
+    // 同一任务下打开影像（含已有任务本会话的首景）都保留该任务已有的真结果与对话；
+    // 只有换任务或新建任务时才清空。
+    const isAppend = Boolean(result.task?.task_id)
       && previousTaskId === result.task.task_id;
     openedRaster = result;
     viewingRaster = result;
