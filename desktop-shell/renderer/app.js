@@ -15,6 +15,7 @@
   const composerInput = document.getElementById('composerInput');
   const homeTitle = document.getElementById('homeTitle');
   const statusbar = document.getElementById('statusbar');
+  const statusModel = document.getElementById('statusModel');
   const zoomLabel = document.getElementById('zoomLabel');
   const scenePlan = document.getElementById('scenePlan');
   const sceneResult = document.getElementById('sceneResult');
@@ -46,6 +47,8 @@
   let zoom = 100;
   let toastTimer = null;
   let sidecarStatus = null;
+  // 模型只记录主进程进程环境里的已配置/未配置，不在渲染进程读取密钥，也不碰 .env。
+  let modelConfigured = false;
   let dragStart = null;
   // 刚打开的真实栅格；为空表示仍是评审示意态。打开失败时单独记录原因。
   let openedRaster = null;
@@ -243,10 +246,37 @@
   }
 
   function syncCurrentThreadName() {
-    const current = document.querySelector('.thread-list .thread-btn.is-current .thread-name');
-    if (current) {
-      current.textContent = indexMode === 'ndwi' ? '长春水体情况' : '长春植被情况';
+    // 左栏不再展示与磁盘任务无关的示意历史；当前标题只由中栏 homeTitle 表示。
+  }
+
+  function updateStatusLine() {
+    if (!statusModel) {
+      return;
     }
+    const serviceReady = Boolean(sidecarStatus?.ok);
+    const serviceStarting = sidecarStatus?.state === 'starting' || sidecarStatus?.state === 'idle';
+    const serviceText = serviceReady
+      ? '本地计算服务已连接'
+      : serviceStarting ? '本地计算服务启动中' : '本地计算服务未就绪';
+    const base = modelConfigured
+      ? `模型已配置 · ${serviceText}`
+      : serviceReady
+        ? `未配置模型，可用离线指数指令 · ${serviceText}`
+        : `未配置模型 · ${serviceText}`;
+
+    if (!openedRaster && currentState !== 'empty') {
+      statusModel.textContent = `评审示意 · 不是真实结果 · ${base}`;
+      return;
+    }
+    if (liveResult) {
+      statusModel.textContent = `${base} · 已完成本地 ${liveResult.indexName} 计算`;
+      return;
+    }
+    if (openedRaster) {
+      statusModel.textContent = `${base} · 已打开影像`;
+      return;
+    }
+    statusModel.textContent = base;
   }
 
   function setIndexMode(next, options = {}) {
@@ -290,6 +320,7 @@
 
     applyStateVisibility();
     syncCurrentThreadName();
+    updateStatusLine();
 
     const isScene = currentState !== 'empty';
     const isCompare = currentState === 'compare';
@@ -360,6 +391,7 @@
     if (aboutSidecar) {
       aboutSidecar.textContent = `${summary} — ${detail}`;
     }
+    updateStatusLine();
   }
 
   function setZoom(value) {
@@ -709,10 +741,7 @@
     const compare = makeNode('button', 'btn-primary', '与来源对比');
     compare.type = 'button';
     compare.dataset.liveCompare = '';
-    const report = makeNode('button', 'btn-secondary', '生成报告');
-    report.type = 'button';
-    report.dataset.liveReport = '';
-    actions.append(compare, report);
+    actions.append(compare);
     panel.appendChild(actions);
 
     const details = makeNode('details', 'folds');
@@ -782,6 +811,7 @@
       }
     }
     updateLiveResultChrome();
+    updateStatusLine();
   }
 
   function appendBandPanel(plan) {
@@ -979,6 +1009,7 @@
       liveText: liveTranscript?.textContent || '',
       reviewFlagVisible: visible(reviewFlag),
       reviewFlagText: reviewFlag?.textContent || '',
+      statusText: statusModel?.textContent || '',
       sceneSrcKind: String(scenePlan.getAttribute('src') || '').startsWith('data:image/')
         ? 'data-url' : 'other',
       sceneSrcIsSample: /assets\/(scene-truecolor)\.png/.test(scenePlan.getAttribute('src') || ''),
@@ -1142,10 +1173,6 @@
           break;
         }
         setState('compare', { announce: true });
-        break;
-      case 'make-report':
-        // 本片不生成报告，也不提示“已生成”。
-        showToast('本片暂不生成报告，结果仍保留在对话与画布中');
         break;
       case 'select-layer':
         if (openedRaster && liveResult) {
@@ -1415,11 +1442,6 @@
       }
       return;
     }
-    const report = event.target.closest('[data-live-report]');
-    if (report) {
-      // 本片不生成报告，也不把入口写成“已生成”。
-      showToast('本片暂不生成报告，结果仍保留在对话与画布中');
-    }
   });
 
   // ---------- 隐藏窗验收钩子（页面内，不需要向 DISPLAY 发键鼠） ----------
@@ -1528,6 +1550,17 @@
 
   // ---------- sidecar 状态 ----------
   if (bridge) {
+    bridge
+      .getInfo()
+      .then((info) => {
+        modelConfigured = Boolean(info?.model?.configured);
+        updateStatusLine();
+      })
+      .catch(() => {
+        // 读不到模型摘要时保持“未配置模型”，不冒充已可对话。
+        modelConfigured = false;
+        updateStatusLine();
+      });
     bridge
       .getSidecarStatus()
       .then((status) => renderSidecar(status))

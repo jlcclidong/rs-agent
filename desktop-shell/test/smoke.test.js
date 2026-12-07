@@ -259,8 +259,7 @@ test('主界面按第二版结构组织，菜单只有文件、编辑、视图�
 
   const required = [
     '<title>rs-agent</title>',
-    '模型已就绪，计算在本地完成',
-    '未配置模型，可用离线指令',
+    '未配置模型 · 本地计算服务未就绪',
     '计算在本地完成，不上传影像',
     '打开一景影像，开始核对',
     '打开 GeoTIFF',
@@ -269,10 +268,7 @@ test('主界面按第二版结构组织，菜单只有文件、编辑、视图�
     '打开影像后，这里用来预览画面、核对计算结果。',
     '还没有图层。打开 GeoTIFF 后会出现在这里。',
     '还没有对话。打开一景影像，或先在下面问我能做什么。',
-    '长春植被情况',
-    '净月潭水体范围',
-    '秋季两期绿度对比',
-    '伊通河岸带',
+    '已打开真实影像，尚未发起计算。',
     '当前画布上已打开这景 Sentinel-2 L2A',
     'S2L2A_20260918_Changchun.tif，当前画布上的这一景',
     'NDVI，看绿度',
@@ -290,7 +286,7 @@ test('主界面按第二版结构组织，菜单只有文件、编辑、视图�
     '看看水体',
     'NDVI',
     '2026-12-04 14:32，本地',
-    '已按确认的方案算完 NDVI，结果已写入右侧核对画布，并可生成报告。',
+    '已按确认的方案算完 NDVI，结果已写入右侧核对画布。',
     '13,247,891',
     '（95.8%）',
     '−0.184 / 0.863',
@@ -299,7 +295,6 @@ test('主界面按第二版结构组织，菜单只有文件、编辑、视图�
     '未做云掩膜。无效像元 4.2%',
     '不能当作植被覆盖度百分比',
     '与来源对比',
-    '生成报告',
     '这次用了什么',
     '首版支持 NDVI / NDWI / EVI / SAVI',
     '核对画布',
@@ -317,8 +312,16 @@ test('主界面按第二版结构组织，菜单只有文件、编辑、视图�
     assert.ok(html.includes(text), `缺少关键文案：${text}`);
   }
 
-  // 模型状态只在窗底出现一次，标题栏和侧栏不再重复绿点。
-  assert.equal((html.match(/模型已就绪/g) || []).length, 1);
+  // 状态栏不能再假装模型已就绪；左栏也不能再出现与磁盘任务无关的示意历史。
+  assert.equal(html.includes('模型已就绪'), false, '状态栏不应显示「模型已就绪」');
+  assert.equal(html.includes('并可生成报告'), false, '结果卡不应承诺生成报告');
+  assert.equal(html.includes('生成报告'), false, '不应保留「生成报告」入口');
+  assert.equal(html.includes('make-report'), false, '不应保留 make-report 命令');
+  assert.equal(html.includes('data-states="history"'), false, '不应再保留 history 组合态');
+  assert.equal(html.includes('thread-list'), false, '左栏不应再保留假历史列表');
+  for (const fakeThread of ['长春植被情况', '净月潭水体范围', '秋季两期绿度对比', '伊通河岸带']) {
+    assert.equal(html.includes(fakeThread), false, `左栏不应再出现示意历史：${fakeThread}`);
+  }
   assert.equal(html.includes('model-pill'), false);
   assert.equal(html.includes('sidecarDot'), false);
   assert.equal(html.includes('sidecarText'), false);
@@ -328,6 +331,33 @@ test('主界面按第二版结构组织，菜单只有文件、编辑、视图�
   for (const forbidden of ['审阅切换', 'review-dock', 'review-list', '此栏只给评审切换状态']) {
     assert.equal(html.includes(forbidden), false, `产品界面不应包含 ${forbidden}`);
   }
+});
+
+test('窗底状态栏由模型、sidecar、影像与真实结果共同驱动', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'renderer', 'index.html'), 'utf8');
+  const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
+  const main = fs.readFileSync(path.join(ROOT, 'src', 'main.js'), 'utf8');
+  const states = fs.readFileSync(path.join(ROOT, 'renderer', 'states.js'), 'utf8');
+
+  assert.ok(html.includes('id="statusModel"'), '状态栏应有可更新的状态文案节点');
+  assert.ok(app.includes('function updateStatusLine()'), '渲染进程应集中更新状态栏');
+  assert.ok(app.includes("getInfo()"), '渲染进程应从 app:info 读取模型摘要');
+  assert.ok(app.includes('info?.model?.configured'), '模型是否配置应来自 app:info');
+  assert.ok(app.includes('本地计算服务已连接'), '服务就绪时应有诚实文案');
+  assert.ok(app.includes('本地计算服务未就绪'), '服务未就绪时不应写成已连接');
+  assert.ok(app.includes('已完成本地 ${liveResult.indexName} 计算'), '真算完成后才写已完成计算');
+  assert.ok(app.includes('评审示意 · 不是真实结果'), '评审示意态不能被写成真实结果');
+  assert.equal(app.includes('模型已就绪'), false, '未配置模型时不能冒充已就绪');
+  assert.equal(app.includes('生成报告'), false, '渲染进程不应保留生成报告入口');
+  assert.equal(app.includes('data-live-report'), false, '结果卡动态按钮不应再有报告入口');
+  assert.equal(app.includes('thread-list'), false, '渲染进程不应再依赖假历史列表');
+  assert.equal(states.includes('history:'), false, 'states.js 不应残留 history 组合名');
+
+  assert.ok(main.includes("model: {"), 'app:info 应提供模型摘要字段');
+  assert.ok(main.includes("String(process.env.MODEL || '').trim()"), '只根据进程环境判断是否配置模型');
+  assert.equal(main.includes('dotenv'), false, '不应引入 .env 加载');
+  assert.equal(/readFile(?:Sync)?\([^)]*\.env/.test(main), false, '不应读写 .env 文件');
+  assert.ok(html.includes('评审示意 · 不是真实结果'), '评审静帧仍需保留示意标记');
 });
 
 test('画布顶栏是单行紧凑芯片，缩放百分比只在画井里', () => {

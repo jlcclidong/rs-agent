@@ -75,32 +75,6 @@
           <h2 class="rail-heading">对话</h2>
           <p class="rail-empty" data-states="empty">还没有对话。打开一景影像，或先在下面问我能做什么。</p>
           <p class="rail-empty" data-states="opened" id="railOpened">已打开真实影像，尚未发起计算。</p>
-          <ul class="thread-list" data-states="history">
-            <li>
-              <button class="thread-btn is-current" type="button" data-command="placeholder">
-                <span class="thread-name">长春植被情况</span>
-                <span class="thread-when">今天</span>
-              </button>
-            </li>
-            <li>
-              <button class="thread-btn" type="button" data-command="placeholder">
-                <span class="thread-name">净月潭水体范围</span>
-                <span class="thread-when">昨天</span>
-              </button>
-            </li>
-            <li>
-              <button class="thread-btn" type="button" data-command="placeholder">
-                <span class="thread-name">秋季两期绿度对比</span>
-                <span class="thread-when">11月28日</span>
-              </button>
-            </li>
-            <li>
-              <button class="thread-btn" type="button" data-command="placeholder">
-                <span class="thread-name">伊通河岸带</span>
-                <span class="thread-when">11月12日</span>
-              </button>
-            </li>
-          </ul>
         </aside>
 
         <main class="home">
@@ -255,7 +229,7 @@
                     <h2>NDVI</h2>
                     <p class="result-when">2026-12-04 14:32，本地</p>
                   </div>
-                  <p class="prose result-lead">已按确认的方案算完 NDVI，结果已写入右侧核对画布，并可生成报告。</p>
+                  <p class="prose result-lead">已按确认的方案算完 NDVI，结果已写入右侧核对画布。</p>
 
                   <dl class="stat-block">
                     <div><dt>有效像元</dt><dd>13,247,891 <span class="unit">（95.8%）</span></dd></div>
@@ -269,7 +243,6 @@
 
                   <div class="actions">
                     <button class="btn-primary" type="button" data-command="compare-source">与来源对比</button>
-                    <button class="btn-secondary" type="button" data-command="make-report">生成报告</button>
                   </div>
 
                   <details class="folds">
@@ -446,8 +419,7 @@
 
       <footer class="statusbar" id="statusbar">
         <p class="status-left">
-          <span data-states="empty plan plan-bands result compare opened">模型已就绪，计算在本地完成</span>
-          <span data-states="nomodel">未配置模型，可用离线指令</span>
+          <span id="statusModel">未配置模型 · 本地计算服务未就绪</span>
         </p>
         <div class="status-scene" data-states="scene opened">
           <span id="statusCrs">EPSG:32651</span>

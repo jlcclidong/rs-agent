@@ -84,6 +84,8 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   assert.equal(open.resultPaneVisible, false, '刚打开时不应伪造结果图层');
   assert.equal(open.emptyVisible, false, '打开成功后空态提示必须隐藏');
   assert.equal(open.planVisible, false, '打开文件后不应自动出方案卡');
+  assert.doesNotMatch(open.statusText, /模型已就绪/);
+  assert.match(open.statusText, /已打开影像/, '打开真实影像后状态栏应如实说明');
 
   const ndviPlan = steps[1].snapshot;
   assert.equal(ndviPlan.planVisible, true);
@@ -106,6 +108,8 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   assert.equal(ndviResult.resultPaneVisible, true);
   assert.equal(ndviResult.emptyVisible, false, '计算结果后空态提示必须隐藏');
   assert.equal(ndviResult.reviewFlagVisible, false, '真实结果不能被标成评审示意');
+  assert.match(ndviResult.statusText, /已完成本地 NDVI 计算/, '真算完成后状态栏才写已完成计算');
+  assert.doesNotMatch(ndviResult.statusText, /评审示意/, '真实结果不能写成评审示意');
   assert.equal(ndviResult.liveShelfVisible, true, '数据架要新增本次结果图层');
   assert.ok(ndviResult.resultOutputPath, '结果卡必须带本次输出路径');
   assert.ok(fs.existsSync(ndviResult.resultOutputPath), '本次结果 GeoTIFF 应存在');
@@ -249,6 +253,8 @@ test('隐藏窗：未打开影像时不拿示意数据开算；评审示意态�
   const resultDemo = run.payload.steps[2].snapshot;
   assert.equal(resultDemo.reviewFlagVisible, true);
   assert.match(resultDemo.reviewFlagText, /评审示意 · 不是真实结果/);
+  assert.match(resultDemo.statusText, /评审示意 · 不是真实结果/, '评审状态栏不能假装已真算');
+  assert.doesNotMatch(resultDemo.statusText, /已完成本地/, '示意图不应被写成真实计算完成');
   assert.equal(resultDemo.resultSrcIsSample, true, '评审结果仍使用打包示意静帧');
   assert.equal(resultDemo.hasLiveResult, false);
   assert.equal(resultDemo.resultPaneVisible, true, '评审 result 态仍要显示示意结果画布');

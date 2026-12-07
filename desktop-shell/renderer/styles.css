@@ -365,55 +365,6 @@ body.window-maximized .window {
   color: var(--color-ink-soft);
 }
 
-.thread-list {
-  flex: 1 1 auto;
-  min-height: 0;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.thread-btn {
-  width: 100%;
-  min-height: 2.75rem;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 1px;
-  padding: 7px 10px;
-  border-radius: var(--radius-s);
-  text-align: left;
-}
-
-.thread-btn:hover {
-  background: color-mix(in srgb, var(--color-paper-bright) 65%, transparent);
-}
-
-.thread-btn.is-current {
-  background: var(--color-select);
-}
-
-.thread-name {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-  color: var(--color-ink);
-}
-
-.thread-btn.is-current .thread-name {
-  font-weight: 500;
-}
-
-.thread-when {
-  font-size: 11px;
-  color: var(--color-ink-faint);
-}
-
 /* ---------- 中栏：对话 ---------- */
 .home {
   min-width: 0;

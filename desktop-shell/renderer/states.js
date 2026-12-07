@@ -21,7 +21,6 @@
   const GROUPS = {
     empty: ['empty'],
     scene: ['nomodel', 'plan', 'plan-bands', 'result', 'compare'],
-    history: ['nomodel', 'plan', 'plan-bands', 'result', 'compare'],
     planlike: ['plan', 'plan-bands'],
     planbands: ['plan-bands'],
     userturn: ['plan', 'plan-bands', 'result', 'compare'],

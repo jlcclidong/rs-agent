@@ -457,6 +457,10 @@ function registerIpc() {
     node: process.versions.node,
     platform: process.platform,
     python: resolvePython(),
+    // 只告诉渲染进程“是否配置了 MODEL”，不读取 .env，也不暴露值或密钥。
+    model: {
+      configured: Boolean(String(process.env.MODEL || '').trim()),
+    },
     sidecar: sidecar?.getStatus() ?? null,
     state: readInitialState(),
   }));
@@ -604,6 +608,7 @@ const PROBE_SNAPSHOT_JS = `(() => {
     liveText: document.getElementById('liveTranscript')?.textContent || '',
     reviewFlagVisible: visible(reviewFlag),
     reviewFlagText: reviewFlag?.textContent || '',
+    statusText: document.getElementById('statusModel')?.textContent || '',
     liveLayerLabel: document.getElementById('liveLayerLabel')?.textContent || '',
     liveLayerVisible: visible(document.getElementById('liveLayerLabel')),
     liveDisplayChip: document.getElementById('liveDisplayChip')?.textContent || '',

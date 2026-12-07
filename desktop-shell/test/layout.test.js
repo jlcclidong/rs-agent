@@ -109,10 +109,9 @@ test('1480×900 隐藏窗口实量：气泡与两行波段同时可见，且不�
     assert.equal(result.panelAboveComposer, true, `${name} 调整波段面板底边超出作曲框顶边`);
     assert.equal(result.panelInViewport, true, `${name} 调整波段面板未完整位于对话区内`);
 
-    // 侧栏当前会话名与主标题、指数一致。
+    // 中栏标题与指数一致；左栏不再出现与磁盘任务无关的示意历史。
     assert.equal(result.homeTitle, index === 'ndwi' ? '长春水体情况' : '长春植被情况');
-    assert.equal(result.threadName, index === 'ndwi' ? '长春水体情况' : '长春植被情况');
-    assert.equal(result.threadIsCurrent, true, `${name} 当前会话必须保持 is-current`);
+    assert.equal(result.fakeHistoryItems, 0, `${name} 左栏不应再有示意历史`);
 
     // 便于人工核对实量值。
     console.log(
@@ -127,12 +126,10 @@ test('1480×900 隐藏窗口实量：气泡与两行波段同时可见，且不�
   assert.ok(sidebar, '缺少侧栏名称切换结果');
   assert.deepEqual(sidebar.afterWater, {
     title: '长春水体情况',
-    thread: '长春水体情况',
-    isCurrent: true,
+    fakeHistoryItems: 0,
   });
   assert.deepEqual(sidebar.afterVegetation, {
     title: '长春植被情况',
-    thread: '长春植被情况',
-    isCurrent: true,
+    fakeHistoryItems: 0,
   });
 });

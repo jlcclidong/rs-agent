@@ -66,7 +66,7 @@ async function measure(win, scenario) {
     const bubbleInViewport = bubble.top >= viewport.top
       && bubble.bottom <= viewport.bottom
       && intersectHeight > 0;
-    const currentThread = document.querySelector('.thread-list .thread-btn.is-current');
+    const fakeHistoryItems = document.querySelectorAll('.rail .thread-btn').length;
     return {
       name: ${JSON.stringify(scenario.name)},
       index,
@@ -93,22 +93,17 @@ async function measure(win, scenario) {
       panelAboveComposer: panel.bottom <= composerBlock.top,
       panelInViewport: panel.top >= viewport.top && panel.bottom <= viewport.bottom,
       homeTitle: document.getElementById('homeTitle').textContent,
-      threadName: currentThread?.querySelector('.thread-name')?.textContent ?? null,
-      threadIsCurrent: Boolean(currentThread),
+      fakeHistoryItems,
     };
   })()`);
 }
 
 async function sidebarLabels(win) {
   return win.webContents.executeJavaScript(`(() => {
-    const read = () => {
-      const current = document.querySelector('.thread-list .thread-btn.is-current');
-      return {
-        title: document.getElementById('homeTitle').textContent,
-        thread: current?.querySelector('.thread-name')?.textContent ?? null,
-        isCurrent: Boolean(current),
-      };
-    };
+    const read = () => ({
+      title: document.getElementById('homeTitle').textContent,
+      fakeHistoryItems: document.querySelectorAll('.rail .thread-btn').length,
+    });
     const water = document.querySelector('[data-command="intent-water"]');
     const vegetation = document.querySelector('[data-command="intent-vegetation"]');
     water.click();
