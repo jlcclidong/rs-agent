@@ -336,9 +336,9 @@
                 <span class="chip" data-states="resultlike">伪彩色 · NDVI</span>
                 <span class="chip" id="liveDisplayChip" hidden></span>
               </div>
-              <div class="tool-check" data-states="scene">
-                <button class="tool-text" id="compareBtn" type="button">对比</button>
-                <button class="tool-text" id="splitBtn" type="button" aria-pressed="false">分屏</button>
+              <div class="tool-check" data-states="scene opened">
+                <button class="tool-text" id="compareBtn" type="button" disabled>对比</button>
+                <button class="tool-text" id="splitBtn" type="button" aria-pressed="false" disabled>分屏</button>
               </div>
             </div>
 
@@ -351,7 +351,7 @@
 
               <div class="viewport" id="viewport">
                 <div class="pane" id="sourcePane" data-states="nomodel plan plan-bands compare opened">
-                  <p class="pane-name" data-states="compare">真彩</p>
+                  <p class="pane-name" id="sourcePaneName" data-states="compare">真彩</p>
                   <div class="raster-hold">
                     <img class="scene" id="scenePlan" src="assets/scene-truecolor.png" alt="长春 Sentinel-2 真彩预览" />
                   </div>
@@ -362,6 +362,16 @@
                   <div class="raster-hold">
                     <img class="scene" id="sceneResult" src="assets/scene-ndvi.png" alt="长春 NDVI 伪彩色预览" />
                   </div>
+                </div>
+                <div class="swipe-labels" id="swipeLabels" hidden aria-hidden="true">
+                  <span class="swipe-label">结果</span>
+                  <span class="swipe-label">来源快照</span>
+                </div>
+                <div class="swipe-divider" id="swipeDivider" data-swipe-handle hidden
+                  role="separator" aria-orientation="vertical"
+                  aria-label="拖动分割线对比结果与来源快照"
+                  aria-valuemin="5" aria-valuemax="95" aria-valuenow="50" tabindex="0">
+                  <span class="swipe-handle" id="swipeHandle" aria-hidden="true"></span>
                 </div>
               </div>
 

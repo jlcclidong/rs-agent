@@ -55,6 +55,8 @@
         : () => options.images || [];
       this.label = options.label || null;
       this.onChange = typeof options.onChange === 'function' ? options.onChange : null;
+      // 对比分割线的命中区要优先于平移；返回 true 时本次 pointerdown 不启动平移。
+      this.ignorePan = typeof options.ignorePan === 'function' ? options.ignorePan : null;
 
       this.zoom = 1;
       this.panX = 0;
@@ -238,6 +240,9 @@
     }
 
     handlePointerDown(event) {
+      if (this.ignorePan && this.ignorePan(event)) {
+        return;
+      }
       if (event.button !== 0 || !this.refresh()) {
         return;
       }

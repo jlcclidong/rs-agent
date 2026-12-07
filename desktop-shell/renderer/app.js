@@ -39,7 +39,11 @@
   const aboutEnv = document.getElementById('aboutEnv');
   const liveTranscript = document.getElementById('liveTranscript');
   const sourcePane = document.getElementById('sourcePane');
+  const sourcePaneName = document.getElementById('sourcePaneName');
   const resultPane = document.getElementById('resultPane');
+  const swipeDivider = document.getElementById('swipeDivider');
+  const swipeHandle = document.getElementById('swipeHandle');
+  const swipeLabels = document.getElementById('swipeLabels');
   const liveLayerLabel = document.getElementById('liveLayerLabel');
   const liveDisplayChip = document.getElementById('liveDisplayChip');
   const liveResultPaneName = document.getElementById('liveResultPaneName');
@@ -93,6 +97,13 @@
   // 只有用户确认方案并计算成功后，才记录这次真实结果。
   let liveResult = null;
   let liveCompare = false;
+  // 对比模式与滑动分割线比例；比例限制对齐旧桌面 SwipeComparisonView 的 0.05–0.95。
+  let compareMode = 'split';
+  let swipeRatio = 0.5;
+  let swipeDragging = false;
+  let swipePointerId = null;
+  const SWIPE_MIN = 0.05;
+  const SWIPE_MAX = 0.95;
   // 右栏是「文件夹 / 核对画布」两个全高视图之一，默认停在文件夹页。
   let rightPaneMode = 'folder';
   let folderListing = null;
@@ -133,6 +144,8 @@
     viewport,
     images: () => [scenePlan, sceneResult],
     label: zoomLabel,
+    // 分割线命中区优先给滑动对比；对齐 Qt 的 _hit_split / HANDLE 语义。
+    ignorePan: (event) => Boolean(event.target?.closest?.('[data-swipe-handle]')),
   });
   const ZOOM_STEP = canvasViewApi.ZOOM_STEP;
 
@@ -208,9 +221,257 @@
     canvasView.refresh();
   }
 
+  /**
+   * 对比只认「本次结果写入时」的来源快照；当前打开/预览的图层不能改写来源侧。
+   */
+  function liveCompareAvailable() {
+    return Boolean(liveResult) && isOpenedView() && !previewOnly;
+  }
+
+  function reviewCompareAvailable() {
+    return !liveResult && (currentState === 'result' || currentState === 'compare');
+  }
+
+  function compareIsActive() {
+    return liveCompareAvailable() ? liveCompare : currentState === 'compare';
+  }
+
+  function applySwipeRatio(value) {
+    const next = Number(value);
+    swipeRatio = clamp(Number.isFinite(next) ? next : 0.5, SWIPE_MIN, SWIPE_MAX);
+    viewport?.style.setProperty('--swipe-ratio', `${(swipeRatio * 100).toFixed(2)}%`);
+    if (swipeDivider) {
+      swipeDivider.setAttribute('aria-valuenow', String(Math.round(swipeRatio * 100)));
+    }
+    return swipeRatio;
+  }
+
+  function resetSwipeRatio() {
+    swipeDragging = false;
+    swipePointerId = null;
+    applySwipeRatio(0.5);
+  }
+
+  function applyCompareSourceSnapshot() {
+    if (!liveResult) {
+      return false;
+    }
+    const snapshot = liveResult.sourcePreviewDataUrl || '';
+    if (!snapshot) {
+      scenePlan.dataset.compareSource = 'missing';
+      return false;
+    }
+    if (scenePlan.getAttribute('src') !== snapshot) {
+      scenePlan.src = snapshot;
+    }
+    scenePlan.alt = `${liveResult.sourceName || '来源影像'} 的来源快照`;
+    scenePlan.dataset.compareSource = 'snapshot';
+    if (sourcePaneName) {
+      sourcePaneName.hidden = false;
+      sourcePaneName.textContent = `来源快照 · ${liveResult.sourceName || '原影像'}`;
+    }
+    return true;
+  }
+
+  function restoreCanvasSource() {
+    if (!liveResult) {
+      return;
+    }
+    const current = viewingRaster || openedRaster;
+    const source = current?.previewDataUrl || '';
+    if (!source) {
+      return;
+    }
+    if (scenePlan.getAttribute('src') !== source) {
+      scenePlan.src = source;
+    }
+    scenePlan.alt = `${current.fileName || '当前影像'} 的快视图`;
+    scenePlan.dataset.compareSource = 'current';
+    if (sourcePaneName && !liveCompare) {
+      sourcePaneName.textContent = '真彩';
+    }
+  }
+
+  function updateCompareButtons() {
+    const live = liveCompareAvailable();
+    const review = reviewCompareAvailable();
+    const canCompare = live || review;
+    const active = live ? liveCompare : currentState === 'compare';
+    if (compareBtn) {
+      compareBtn.disabled = !canCompare;
+      compareBtn.textContent = active ? '退出对比' : '对比';
+      compareBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+      compareBtn.title = canCompare
+        ? (active ? '退出对比' : (live ? '与本次结果的来源快照对比' : '查看评审分屏示意'))
+        : '开算后才能与来源快照对比';
+    }
+    if (splitBtn) {
+      splitBtn.disabled = !canCompare;
+      if (!live) {
+        // 评审示意仍是原来的分屏入口，保留「退出分屏」文案。
+        splitBtn.textContent = currentState === 'compare' ? '退出分屏' : '分屏';
+        splitBtn.title = canCompare ? '切换评审分屏示意' : '开算后才能对比';
+      } else {
+        splitBtn.textContent = active
+          ? (compareMode === 'swipe' ? '滑动' : '分屏')
+          : '分屏';
+        splitBtn.title = active
+          ? `当前${compareMode === 'swipe' ? '滑动' : '分屏'}，点击切换为${compareMode === 'swipe' ? '分屏' : '滑动'}`
+          : '进入分屏对比';
+      }
+      splitBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+  }
+
+  function syncCompareChrome() {
+    const live = liveCompareAvailable();
+    const active = live ? liveCompare : currentState === 'compare';
+    const mode = active ? compareMode : 'split';
+    const split = active && mode === 'split';
+    const swipe = active && mode === 'swipe';
+    viewport?.classList.toggle('is-comparing', active);
+    viewport?.classList.toggle('is-split', split);
+    viewport?.classList.toggle('is-swipe', swipe);
+    if (swipeDivider) {
+      swipeDivider.hidden = !swipe;
+    }
+    if (swipeLabels) {
+      swipeLabels.hidden = !swipe;
+    }
+    if (swipe) {
+      applySwipeRatio(swipeRatio);
+    }
+    if (live && active) {
+      applyCompareSourceSnapshot();
+    } else if (liveResult && !previewOnly) {
+      restoreCanvasSource();
+    }
+    updateCompareButtons();
+  }
+
+  function enterCompare(mode = 'split') {
+    compareMode = mode === 'swipe' ? 'swipe' : 'split';
+    if (liveCompareAvailable()) {
+      if (!liveResult.sourcePreviewDataUrl) {
+        showToast('本次结果没有可用的来源快视图，暂时不能对比');
+        return false;
+      }
+      liveCompare = true;
+      updateLiveResultChrome();
+      fitCanvas();
+      showToast(compareMode === 'swipe' ? '已进入滑动对比' : '已进入分屏核对');
+      return true;
+    }
+    if (reviewCompareAvailable()) {
+      setState('compare', { updateUrl: false });
+      showToast(compareMode === 'swipe' ? '已进入滑动对比（评审示意）' : '已进入分屏核对（评审示意）');
+      return true;
+    }
+    showToast('开算之后才能与来源快照对比');
+    return false;
+  }
+
+  function exitCompare() {
+    if (liveCompareAvailable()) {
+      liveCompare = false;
+      compareMode = 'split';
+      updateLiveResultChrome();
+      showToast('已退出分屏');
+      return true;
+    }
+    if (currentState === 'compare') {
+      compareMode = 'split';
+      setState('result', { updateUrl: false });
+      showToast('已退出分屏');
+      return true;
+    }
+    return false;
+  }
+
+  function toggleCompare(mode = compareMode) {
+    return compareIsActive() ? exitCompare() : enterCompare(mode);
+  }
+
+  function toggleCompareMode() {
+    if (!compareIsActive()) {
+      return enterCompare('split');
+    }
+    compareMode = compareMode === 'swipe' ? 'split' : 'swipe';
+    applyStateVisibility();
+    showToast(compareMode === 'swipe' ? '已切换到滑动对比' : '已切换到分屏对比');
+    return true;
+  }
+
+  function swipeRatioAt(clientX) {
+    if (!viewport) {
+      return swipeRatio;
+    }
+    const rect = viewport.getBoundingClientRect();
+    if (!rect.width) {
+      return swipeRatio;
+    }
+    return clamp((clientX - rect.left) / rect.width, SWIPE_MIN, SWIPE_MAX);
+  }
+
+  function startSwipeDrag(event) {
+    if (!viewport?.classList.contains('is-swipe')) {
+      return;
+    }
+    // 分割线命中区完全接管本次手势，不让 canvas-view 把它当成平移。
+    event.preventDefault();
+    event.stopPropagation();
+    swipeDragging = true;
+    swipePointerId = event.pointerId;
+    applySwipeRatio(swipeRatioAt(event.clientX));
+    try {
+      swipeDivider?.setPointerCapture(event.pointerId);
+    } catch {
+      // 合成 PointerEvent 可能没有可捕获指针；仍按普通拖动处理。
+    }
+  }
+
+  function moveSwipeDrag(event) {
+    if (!swipeDragging) {
+      return;
+    }
+    if (swipePointerId !== null && event.pointerId !== swipePointerId) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    applySwipeRatio(swipeRatioAt(event.clientX));
+  }
+
+  function endSwipeDrag(event) {
+    if (!swipeDragging) {
+      return;
+    }
+    if (swipePointerId !== null && event.pointerId !== swipePointerId) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    try {
+      swipeDivider?.releasePointerCapture(event.pointerId);
+    } catch {
+      // 没有捕获时忽略。
+    }
+    swipeDragging = false;
+    swipePointerId = null;
+  }
+
+  function nudgeSwipe(delta) {
+    if (!viewport?.classList.contains('is-swipe')) {
+      return;
+    }
+    applySwipeRatio(swipeRatio + delta);
+  }
+
   function clearLiveResult() {
     liveResult = null;
     liveCompare = false;
+    compareMode = 'split';
+    resetSwipeRatio();
     body.dataset.liveResultRetained = '';
     document.body.classList.remove('has-live-result');
     if (liveLayerLabel) {
@@ -248,7 +509,17 @@
     if (liveResultThumb) {
       liveResultThumb.removeAttribute('src');
     }
-    document.getElementById('viewport')?.classList.remove('is-split');
+    if (sourcePaneName) {
+      sourcePaneName.textContent = '真彩';
+    }
+    scenePlan.dataset.compareSource = '';
+    viewport?.classList.remove('is-split', 'is-swipe', 'is-comparing');
+    if (swipeDivider) {
+      swipeDivider.hidden = true;
+    }
+    if (swipeLabels) {
+      swipeLabels.hidden = true;
+    }
   }
 
   function updateLiveResultChrome() {
@@ -282,8 +553,8 @@
         if (overviewSourceBox) {
           overviewSourceBox.hidden = false;
         }
-        document.getElementById('viewport')?.classList.remove('is-split');
       }
+      syncCompareChrome();
       canvasView.refresh();
       return;
     }
@@ -292,13 +563,16 @@
     if (sourcePane) {
       sourcePane.hidden = !liveCompare;
     }
+    if (sourcePaneName) {
+      sourcePaneName.hidden = !liveCompare;
+    }
     if (resultPane) {
       resultPane.hidden = false;
     }
     if (liveLayerLabel) {
       liveLayerLabel.hidden = false;
       liveLayerLabel.textContent = liveCompare
-        ? `真彩 · ${name}`
+        ? `结果 / 来源快照 · ${name}`
         : `${name} · 结果图层`;
     }
     if (liveDisplayChip) {
@@ -321,7 +595,7 @@
     if (liveResultShelf) {
       liveResultShelf.hidden = false;
     }
-    document.getElementById('viewport')?.classList.toggle('is-split', liveCompare);
+    syncCompareChrome();
     canvasView.refresh();
   }
 
@@ -548,7 +822,6 @@
     updateStatusLine();
 
     const isScene = currentState !== 'empty';
-    const isCompare = currentState === 'compare';
     homeTitle.textContent = isScene
       ? indexMode === 'ndwi' ? '长春水体情况' : '长春植被情况'
       : '新对话';
@@ -556,10 +829,8 @@
       ? composerInput.dataset.scenePlaceholder
       : '也可以先问我能做什么';
     aboutState.textContent = LABELS[currentState];
-    viewport.classList.toggle('is-split', isCompare);
-    splitBtn.textContent = isCompare ? '退出分屏' : '分屏';
-    splitBtn.setAttribute('aria-pressed', String(isCompare));
-    compareBtn.setAttribute('aria-pressed', String(isCompare));
+    // 分屏 / 滑动、来源快照与按钮禁用状态统一由一个入口同步。
+    syncCompareChrome();
 
     if (options.updateUrl !== false) {
       try {
@@ -1996,9 +2267,28 @@
     return turn;
   }
 
+  function sourceSnapshotAtResult(plan) {
+    // 在结果写入的这一刻冻结来源身份与快视图，后续切换图层不能改写这次对比的来源。
+    const sourcePath = plan?.sourcePath || openedRaster?.sourcePath || '';
+    const candidates = [openedRaster, viewingRaster, plan].filter(Boolean);
+    const matched = candidates.find((item) => {
+      const itemPath = item.sourcePath || '';
+      return Boolean(itemPath) && itemPath === sourcePath && item.previewDataUrl;
+    });
+    return {
+      sourceLayerId: sourcePath || matched?.sourcePath || '',
+      sourceName: plan?.sourceName || openedRaster?.fileName || baseName(sourcePath),
+      sourcePreviewDataUrl: matched?.previewDataUrl || '',
+      sourcePreviewPath: matched?.preview?.previewPngPath
+        || matched?.preview?.previewPath
+        || '',
+    };
+  }
+
   function applyLiveResult(response, plan) {
     const name = response.index || plan.definition.name;
     const sourceName = plan?.sourceName || openedRaster?.fileName || baseName(plan?.sourcePath);
+    const sourceSnapshot = sourceSnapshotAtResult(plan);
     liveResult = {
       indexKey: response.indexKey || plan.index,
       indexName: name,
@@ -2007,11 +2297,17 @@
       previewPath: response.preview?.previewPath || '',
       previewPngPath: response.preview?.previewPngPath || '',
       previewDataUrl: response.previewDataUrl || '',
+      // A+B 快照：对比来源只读这一份，不读当前 openedRaster / viewingRaster。
+      sourceLayerId: sourceSnapshot.sourceLayerId,
+      sourceName: sourceSnapshot.sourceName || sourceName,
+      sourcePreviewDataUrl: sourceSnapshot.sourcePreviewDataUrl,
+      sourcePreviewPath: sourceSnapshot.sourcePreviewPath,
       statistics: response.statistics || null,
       completedAt: response.completedAt || '',
       plan,
     };
     liveCompare = false;
+    compareMode = 'split';
     previewOnly = false;
     body.dataset.previewOnly = '';
     body.dataset.liveResultRetained = 'true';
@@ -2299,6 +2595,19 @@
     const result = results[results.length - 1] || null;
     const need = needs[needs.length - 1] || null;
     const reviewFlag = document.querySelector('.review-flag');
+    const compareActive = compareIsActive();
+    const paneRect = (node) => {
+      if (!node) {
+        return null;
+      }
+      const rect = node.getBoundingClientRect();
+      return {
+        left: Math.round(rect.left * 100) / 100,
+        top: Math.round(rect.top * 100) / 100,
+        width: Math.round(rect.width * 100) / 100,
+        height: Math.round(rect.height * 100) / 100,
+      };
+    };
     return {
       openState: body.dataset.openState || '',
       hasLiveResult: body.classList.contains('has-live-result'),
@@ -2343,7 +2652,39 @@
       liveLayerLabel: liveLayerLabel?.textContent || '',
       liveShelfVisible: visible(liveResultShelf),
       liveShelfName: liveResultName?.textContent || '',
-      split: document.getElementById('viewport')?.classList.contains('is-split') || false,
+      split: viewport?.classList.contains('is-split') || false,
+      compareActive,
+      compareMode: compareActive ? compareMode : '',
+      swipe: viewport?.classList.contains('is-swipe') || false,
+      swipeRatio: Math.round(swipeRatio * 10000) / 10000,
+      swipeDividerVisible: visible(swipeDivider),
+      swipeHandleVisible: visible(swipeHandle),
+      swipeDividerCursor: swipeDivider ? getComputedStyle(swipeDivider).cursor : '',
+      swipeDividerNow: swipeDivider?.getAttribute('aria-valuenow') || '',
+      swipeLabelsVisible: visible(swipeLabels),
+      sourcePaneClip: sourcePane ? getComputedStyle(sourcePane).clipPath : '',
+      compareBtnDisabled: Boolean(compareBtn?.disabled),
+      splitBtnDisabled: Boolean(splitBtn?.disabled),
+      compareBtnText: compareBtn?.textContent || '',
+      splitBtnText: splitBtn?.textContent || '',
+      compareBtnTitle: compareBtn?.getAttribute('title') || '',
+      splitBtnTitle: splitBtn?.getAttribute('title') || '',
+      toastText: toastEl?.textContent || '',
+      sourcePaneName: sourcePaneName?.textContent || '',
+      sourcePaneSrcKind: String(scenePlan.getAttribute('src') || '').startsWith('data:image/')
+        ? 'data-url' : 'other',
+      sourcePaneUsesSnapshot: scenePlan.dataset.compareSource === 'snapshot',
+      sourceSnapshotAvailable: Boolean(liveResult?.sourcePreviewDataUrl),
+      sourceSnapshotName: liveResult?.sourceName || '',
+      sourceSnapshotPath: liveResult?.sourceLayerId || '',
+      sourceSnapshotPreviewPath: liveResult?.sourcePreviewPath || '',
+      sourcePaneMatchesOpened: Boolean(openedRaster?.previewDataUrl)
+        && scenePlan.getAttribute('src') === openedRaster.previewDataUrl,
+      sourcePaneMatchesResult: Boolean(scenePlan.getAttribute('src'))
+        && scenePlan.getAttribute('src') === sceneResult.getAttribute('src'),
+      comparePaneRects: compareActive
+        ? { source: paneRect(sourcePane), result: paneRect(resultPane) }
+        : null,
       canvas: canvasView.getState(),
       zoomLabel: zoomLabel?.textContent || '',
       previewNoticeVisible: Boolean(previewFlag && !previewFlag.hidden),
@@ -2605,10 +2946,16 @@
         break;
       case 'compare-source':
       case 'compare':
-        if (openedRaster && liveResult) {
-          liveCompare = !liveCompare;
-          updateLiveResultChrome();
-          showToast(liveCompare ? '已进入分屏核对' : '已退出分屏');
+        if (liveCompareAvailable()) {
+          toggleCompare(compareMode);
+          break;
+        }
+        if (liveResult && !previewOnly) {
+          showToast('当前显示的不是本次结果的来源画布；回到核对画布后再对比');
+          break;
+        }
+        if (reviewCompareAvailable()) {
+          toggleCompare(compareMode);
           break;
         }
         if (openedRaster) {
@@ -2876,26 +3223,37 @@
     showToast('已适应画布');
   });
   compareBtn?.addEventListener('click', () => {
-    if (openedRaster && liveResult) {
-      liveCompare = !liveCompare;
-      updateLiveResultChrome();
-      showToast(liveCompare ? '已进入分屏核对' : '已退出分屏');
-    } else if (currentState === 'result' || currentState === 'compare') {
-      setState(currentState === 'compare' ? 'result' : 'compare');
-    } else {
-      showToast('开算之后可以在这里与来源影像对比');
+    if (!compareBtn.disabled) {
+      toggleCompare(compareMode);
+      return;
     }
+    showToast('开算之后才能与来源快照对比');
   });
   splitBtn?.addEventListener('click', () => {
-    if (openedRaster && liveResult) {
-      liveCompare = !liveCompare;
-      updateLiveResultChrome();
-      showToast(liveCompare ? '已进入分屏核对' : '已退出分屏');
-    } else if (currentState === 'result' || currentState === 'compare') {
-      setState(currentState === 'compare' ? 'result' : 'compare');
-      showToast(currentState === 'compare' ? '已进入分屏核对' : '已退出分屏');
-    } else {
-      showToast('开算之后可以分屏核对来源与结果');
+    if (!splitBtn.disabled) {
+      toggleCompareMode();
+      return;
+    }
+    showToast('开算之后才能分屏或滑动核对来源与结果');
+  });
+  swipeDivider?.addEventListener('pointerdown', startSwipeDrag);
+  swipeDivider?.addEventListener('pointermove', moveSwipeDrag);
+  swipeDivider?.addEventListener('pointerup', endSwipeDrag);
+  swipeDivider?.addEventListener('pointercancel', endSwipeDrag);
+  swipeDivider?.addEventListener('lostpointercapture', endSwipeDrag);
+  swipeDivider?.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      nudgeSwipe(-0.02);
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      nudgeSwipe(0.02);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      applySwipeRatio(SWIPE_MIN);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      applySwipeRatio(SWIPE_MAX);
     }
   });
 
@@ -2980,9 +3338,7 @@
     const compare = event.target.closest('[data-live-compare]');
     if (compare) {
       if (liveResult) {
-        liveCompare = !liveCompare;
-        updateLiveResultChrome();
-        showToast(liveCompare ? '已进入分屏核对' : '已退出分屏');
+        toggleCompare(compareMode);
       }
       return;
     }
@@ -3157,6 +3513,44 @@
         buttons: 0,
         clientX: startX + dx,
         clientY: startY + dy,
+      }));
+      return probeSnapshot();
+    },
+    swipeDrag(options = {}) {
+      if (!viewport || !swipeDivider) {
+        return probeSnapshot();
+      }
+      const rect = viewport.getBoundingClientRect();
+      const ratio = Number.isFinite(Number(options.ratio)) ? Number(options.ratio) : 0.5;
+      const startX = rect.left + rect.width * swipeRatio;
+      const startY = rect.top + rect.height / 2;
+      const targetX = rect.left + rect.width * clamp(ratio, 0, 1);
+      const pointerId = 43;
+      const base = {
+        pointerId,
+        pointerType: 'mouse',
+        isPrimary: true,
+        bubbles: true,
+        cancelable: true,
+        clientY: startY,
+      };
+      swipeDivider.dispatchEvent(new PointerEvent('pointerdown', {
+        ...base,
+        button: 0,
+        buttons: 1,
+        clientX: startX,
+      }));
+      swipeDivider.dispatchEvent(new PointerEvent('pointermove', {
+        ...base,
+        button: 0,
+        buttons: 1,
+        clientX: targetX,
+      }));
+      swipeDivider.dispatchEvent(new PointerEvent('pointerup', {
+        ...base,
+        button: 0,
+        buttons: 0,
+        clientX: targetX,
       }));
       return probeSnapshot();
     },

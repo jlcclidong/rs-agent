@@ -1333,6 +1333,12 @@ button.chip:hover {
   color: var(--color-ink);
 }
 
+.tool-text:disabled {
+  color: var(--color-ink-faint);
+  cursor: default;
+  opacity: 0.55;
+}
+
 /* ---------- 画井 ---------- */
 .well {
   flex: 1 1 auto;
@@ -1387,6 +1393,31 @@ button.chip:hover {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
+/* 滑动对比：两张图叠在同一格里，结果作底图，来源快照从分割线右侧裁出。 */
+.viewport.is-swipe {
+  --swipe-ratio: 50%;
+  grid-template-columns: minmax(0, 1fr);
+  cursor: default;
+}
+
+.viewport.is-swipe > .pane {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.viewport.is-swipe #resultPane {
+  z-index: 1;
+}
+
+.viewport.is-swipe #sourcePane {
+  z-index: 2;
+  clip-path: inset(0 0 0 var(--swipe-ratio));
+}
+
+.viewport.is-swipe .pane-name {
+  display: none;
+}
+
 .pane {
   min-width: 0;
   min-height: 0;
@@ -1397,6 +1428,87 @@ button.chip:hover {
 
 .viewport.is-split .pane + .pane {
   border-left: 1px solid var(--color-well-line);
+}
+
+.swipe-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--swipe-ratio, 50%);
+  width: 22px;
+  margin-left: -11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 6;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.swipe-divider::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  margin-left: -0.5px;
+  background: rgba(255, 252, 247, 0.86);
+  box-shadow: 0 0 0 1px rgba(42, 39, 34, 0.28);
+}
+
+.swipe-handle {
+  position: relative;
+  width: 16px;
+  height: 30px;
+  border: 1px solid rgba(42, 39, 34, 0.34);
+  border-radius: 8px;
+  background: var(--color-paper-bright);
+  box-shadow: 0 2px 8px rgba(20, 17, 13, 0.28);
+}
+
+.swipe-handle::before,
+.swipe-handle::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: 1px;
+  height: 10px;
+  margin-top: -5px;
+  background: var(--color-ink-faint);
+}
+
+.swipe-handle::before {
+  left: 5px;
+}
+
+.swipe-handle::after {
+  right: 5px;
+}
+
+.swipe-divider:focus-visible {
+  outline: 2px solid var(--color-paper-bright);
+  outline-offset: -2px;
+}
+
+.swipe-labels {
+  position: absolute;
+  top: 6px;
+  left: 8px;
+  right: 8px;
+  display: flex;
+  justify-content: space-between;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.swipe-label {
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(42, 39, 34, 0.62);
+  color: var(--color-well-ink);
+  font-size: 10.5px;
+  line-height: 1.4;
 }
 
 .pane-name {

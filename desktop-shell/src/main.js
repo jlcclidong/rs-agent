@@ -1387,6 +1387,13 @@ const PROBE_SNAPSHOT_JS = `(() => {
     liveShelfName: document.getElementById('liveResultName')?.textContent || '',
     liveOverviewVisible: visible(document.getElementById('liveOverviewResult')),
     split: document.getElementById('viewport')?.classList.contains('is-split') || false,
+    swipe: document.getElementById('viewport')?.classList.contains('is-swipe') || false,
+    compareActive: document.getElementById('viewport')?.classList.contains('is-comparing') || false,
+    compareBtnDisabled: Boolean(document.getElementById('compareBtn')?.disabled),
+    splitBtnDisabled: Boolean(document.getElementById('splitBtn')?.disabled),
+    compareBtnText: document.getElementById('compareBtn')?.textContent || '',
+    splitBtnText: document.getElementById('splitBtn')?.textContent || '',
+    toastText: document.getElementById('toast')?.textContent || '',
     canvas: window.rsAgentProbe?.canvasState?.() || null,
     zoomLabel: document.getElementById('zoomLabel')?.textContent || '',
     previewNoticeVisible: Boolean(document.getElementById('previewFlag')
@@ -1526,6 +1533,13 @@ async function probeStep(step) {
     return {
       snapshot: await js.executeJavaScript(
         `window.rsAgentProbe.canvasDrag(${JSON.stringify(step.options || {})})`,
+      ),
+    };
+  }
+  if (step.type === 'swipeDrag') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.swipeDrag(${JSON.stringify(step.options || {})})`,
       ),
     };
   }
