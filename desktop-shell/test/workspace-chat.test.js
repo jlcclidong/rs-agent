@@ -14,7 +14,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const { launch } = require('../src/launch');
 const { createReflectanceFixture, pythonPath } = require('./fixture-raster');
@@ -40,6 +40,26 @@ function parseWorkspaceResult(output) {
     .find((item) => item.startsWith('WORKSPACE_RESULT '));
   assert.ok(line, `隐藏窗钩子未输出 WORKSPACE_RESULT：\n${output}`);
   return JSON.parse(line.slice('WORKSPACE_RESULT '.length));
+}
+
+function hashFile(filePath) {
+  return createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+function listTifs(directory) {
+  const found = [];
+  if (!directory || !fs.existsSync(directory)) {
+    return found;
+  }
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const full = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      found.push(...listTifs(full));
+    } else if (/\.tiff?$/i.test(entry.name)) {
+      found.push(full);
+    }
+  }
+  return found;
 }
 
 function startMockOpenAI(reply) {
@@ -245,12 +265,13 @@ test('隐藏窗：方案卡先于 LLM，非指数对话经 mock 真发并按对�
   assert.ok(history.messages.some((item) => /mock 回复/.test(item.content || '')));
 });
 
-test('隐藏窗：无 MODEL 时发送仍禁用且不调用聊天接口', {
+test('隐藏窗：无 MODEL 时普通聊天仍禁用，但指数意图能在模型门禁前出卡且不调用聊天/计算', {
   timeout: 240000,
 }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-b4-nomodel-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const fixture = createReflectanceFixture(path.join(dir, 'scene.tif'));
+  const beforeHash = hashFile(fixture);
 
   const env = {
     ...process.env,
@@ -269,6 +290,8 @@ test('隐藏窗：无 MODEL 时发送仍禁用且不调用聊天接口', {
     { type: 'taskCreate', name: '无模型任务' },
     { type: 'open', path: fixture },
     { type: 'submitComposer', text: '你好' },
+    // 指数意图必须在 !modelConfigured 门禁之前分流。
+    { type: 'submitComposer', text: '算 NDVI' },
   ], { env });
   t.after(() => fs.rmSync(run.base, { recursive: true, force: true }));
   assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
@@ -277,8 +300,91 @@ test('隐藏窗：无 MODEL 时发送仍禁用且不调用聊天接口', {
   assert.equal(before.modelConfigured, false);
   assert.equal(before.sendDisabled, true);
   assert.equal(run.payload.chatRequests.length, 0);
-  const after = run.payload.steps[2].snapshot;
-  assert.equal(after.sendDisabled, true);
+
+  const afterHello = run.payload.steps[2].snapshot;
+  assert.equal(afterHello.sendDisabled, true, '普通聊天在无模型时仍不可发送');
+  assert.equal(afterHello.planVisible, false, '「你好」不能被当成指数');
+  assert.equal(run.payload.chatRequests.length, 0, '普通聊天不能绕过模型门禁发网络请求');
+
+  const indexPlan = run.payload.steps[3].snapshot;
+  assert.equal(indexPlan.planVisible, true, '无模型时「算 NDVI」也必须出方案卡');
+  assert.equal(indexPlan.planIndex, 'ndvi');
+  assert.equal(indexPlan.workingCount, 0, '方案卡出现后「工作中」不能残留');
+  assert.match(indexPlan.planText, /NDVI = \(NIR/);
+  assert.equal(run.payload.chatRequests.length, 0, '指数方案卡绝不能调用 /agent/chat');
+  assert.equal(run.payload.computeRequests.length, 0, '确认前不能调用 /index/compute');
+  assert.deepEqual(listTifs(dir), [fixture], '未确认时不能写出任何新 tif');
+  assert.equal(hashFile(fixture), beforeHash, '源影像哈希必须保持不变');
+
+  const taskRoot = run.payload.steps[2].snapshot.currentTaskRoot;
+  assert.deepEqual(listTifs(path.join(taskRoot, 'results')), [], 'results/ 不得有新 tif');
+});
+
+test('隐藏窗：对话里的「工作中」覆盖准备方案、计算中、等待模型，并在结束后被卡片或回复替换', {
+  timeout: 240000,
+}, async (t) => {
+  const mock = await startMockOpenAI('mock 回复：已经按你的方案算完了，这里只做结果解读。');
+  t.after(() => mock.close());
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-b4-working-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const taskRoot = createWorkspaceTask(workspaceRoot, 'task-working', '阶段任务');
+  const fixture = createReflectanceFixture(path.join(taskRoot, 'input', 'working.tif'));
+
+  const run = await runWorkspace([
+    { type: 'addMention', path: fixture },
+    // @ 文件需要走 inspectRaster；拉长它来观察「工作中 · 准备方案」。
+    { type: 'setDelay', inspect: 250 },
+    { type: 'composerStart', text: '算 NDVI', options: { settleMs: 80 } },
+    { type: 'actionFinish' },
+    // 真正点开算按钮，拉长 computeIndex 来观察「工作中 · 计算中」。
+    { type: 'setDelay', compute: 250 },
+    { type: 'confirmStart', options: { settleMs: 80 } },
+    { type: 'actionFinish' },
+    // 非指数对话：拉长 chat:send 来观察「工作中 · 等待模型」。
+    { type: 'setDelay', chat: 250 },
+    { type: 'composerStart', text: '请说明刚才的结果', options: { settleMs: 80 } },
+    { type: 'actionFinish' },
+  ], { env: mockEnv(mock.url), base, workspaceRoot });
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const steps = run.payload.steps;
+  assert.equal(steps.length, 10);
+
+  const preparing = steps[2].snapshot;
+  assert.equal(preparing.workingVisible, true, '准备方案时对话里应有「工作中」');
+  assert.equal(preparing.workingStage, 'plan');
+  assert.match(preparing.workingText, /^工作中 · 准备方案$/);
+  assert.equal(preparing.planVisible, false, '准备方案期间还没有方案卡');
+
+  const planned = steps[3].snapshot;
+  assert.equal(planned.planVisible, true);
+  assert.equal(planned.planIndex, 'ndvi');
+  assert.equal(planned.workingCount, 0, '方案卡出现后「工作中」必须被替换');
+  assert.doesNotMatch(planned.liveText, /工作中/);
+
+  const computing = steps[5].snapshot;
+  assert.equal(computing.workingVisible, true, '计算时对话里应有「工作中」');
+  assert.equal(computing.workingStage, 'compute');
+  assert.match(computing.workingText, /^工作中 · 计算中$/);
+
+  const computed = steps[6].snapshot;
+  assert.equal(computed.resultVisible, true, '确认后应写出真实结果');
+  assert.equal(computed.workingCount, 0, '结果卡出现后「工作中」必须被替换');
+  assert.doesNotMatch(computed.liveText, /工作中/);
+
+  const waiting = steps[8].snapshot;
+  assert.equal(waiting.workingVisible, true, '等待模型时对话里应有「工作中」');
+  assert.equal(waiting.workingStage, 'model');
+  assert.match(waiting.workingText, /^工作中 · 等待模型$/);
+  assert.equal(waiting.chatSending, true);
+
+  const replied = steps[9].snapshot;
+  assert.equal(replied.workingCount, 0, '模型回复后「工作中」必须被替换');
+  assert.doesNotMatch(replied.liveText, /工作中/);
+  assert.match(replied.liveText, /mock 回复：已经按你的方案算完了/);
+  assert.equal(run.payload.chatRequests.length, 1, '只有非指数对话发给模型');
+  assert.equal(run.payload.computeRequests.length, 1, '指数只按方案卡确认计算一次');
 });
 
 test('隐藏窗：@ 候选来自当前任务真实文件，芯片可移除，发送注入路径并让角色带独立路径与波段', {

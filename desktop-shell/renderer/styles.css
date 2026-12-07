@@ -632,6 +632,23 @@ body.window-maximized .window {
   color: var(--color-ink-faint);
 }
 
+/* ---------- 工作中 ---------- */
+.live-working {
+  color: var(--color-ink-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.live-working::before {
+  content: "";
+  display: inline-block;
+  width: 0.5em;
+  height: 0.5em;
+  margin-right: 0.55em;
+  border-radius: 50%;
+  background: var(--color-line-strong);
+  vertical-align: 0.08em;
+}
+
 /* ---------- 方案卡 ---------- */
 .plan {
   margin-top: 12px;
@@ -639,6 +656,21 @@ body.window-maximized .window {
   background: var(--color-paper);
   border: 1px solid var(--color-line);
   border-radius: var(--radius-m);
+}
+
+.plan-roles {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--color-line);
+}
+
+.plan-role-value,
+.plan-missing {
+  font-variant-numeric: tabular-nums;
+}
+
+.plan-missing {
+  color: var(--color-ink-soft);
 }
 
 .plan-lead {

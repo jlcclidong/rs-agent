@@ -128,6 +128,14 @@
   let mentionTaskId = '';
   let mentionLoading = false;
   let chatSending = false;
+  // 最近一次由回车、发送按钮或方案卡按钮触发的异步动作；隐藏窗探针用它等待完成。
+  let liveActionPromise = Promise.resolve();
+  // 对话流里的「工作中」只有这三个阶段，文案固定，结束后必须被替换。
+  const WORKING_LABELS = {
+    plan: '准备方案',
+    model: '等待模型',
+    compute: '计算中',
+  };
   const SAMPLE_SCENE_SRC = 'assets/scene-truecolor.png';
   const SAMPLE_RESULT_SRC = 'assets/scene-ndvi.png';
   const SAMPLE_OVERVIEW_SRC = 'assets/overview-truecolor.png';
@@ -616,16 +624,28 @@
     updateStatusLine();
   }
 
+  function composerHasIndexIntent() {
+    return Boolean(composerInput && intentApi.parseIntent(composerInput.value));
+  }
+
+  /**
+   * 未配置模型时普通聊天保持禁用；但输入框里已经是指数意图时允许点击发送，
+   * 因为指数方案卡走本地关键词规则，不经过模型。回车始终会进 sendComposer，
+   * 由它再按意图分流。
+   */
   function syncSendAvailability() {
     if (!sendBtn) {
       return;
     }
-    const disabled = !modelConfigured || chatSending;
+    const indexIntent = composerHasIndexIntent();
+    const disabled = chatSending || (!modelConfigured && !indexIntent);
     sendBtn.disabled = disabled;
     sendBtn.setAttribute('aria-disabled', disabled ? 'true' : 'false');
     sendBtn.title = chatSending
       ? '正在等待模型回复'
-      : (modelConfigured ? '发送' : '未配置模型，发送不可用');
+      : (modelConfigured
+        ? '发送'
+        : (indexIntent ? '发送指数方案（本地，不使用模型）' : '未配置模型，发送不可用'));
   }
 
   function fillModelForm(config, configPath, warning) {
@@ -2138,6 +2158,31 @@
     turn.appendChild(makeNode('p', 'prose', text));
   }
 
+  /**
+   * 对话流里的统一「工作中 · 阶段」节点。
+   *
+   * 只作为临时占位：准备方案结束换成方案卡，等待模型结束由历史重绘替换，
+   * 计算结束换成结果卡或停问。data-live-working / data-stage 供隐藏窗测试观察。
+   */
+  function appendLiveWorking(stage) {
+    const label = WORKING_LABELS[stage] || stage;
+    const turn = appendLiveTurn('turn live-turn working-turn');
+    turn.dataset.liveWorking = '';
+    turn.dataset.stage = stage;
+    const line = makeNode('p', 'prose live-working', `工作中 · ${label}`);
+    line.dataset.liveWorkingText = '';
+    line.dataset.stage = stage;
+    turn.appendChild(line);
+    turn.scrollIntoView?.({ block: 'nearest' });
+    return turn;
+  }
+
+  function removeNode(node) {
+    if (node?.isConnected) {
+      node.remove();
+    }
+  }
+
   function formatCount(value) {
     if (value === null || value === undefined) {
       return '—';
@@ -2175,8 +2220,85 @@
     table.appendChild(bodyEl);
   }
 
+  function planRolePath(plan, role) {
+    return plan?.bands?.[role]?.path || plan?.sourcePath || '';
+  }
+
+  /**
+   * 每个角色都必须有文件和从 1 算起的波段号，方案卡才允许开算。
+   * 角色未选全时按钮保持 disabled，而不是等点击后再停问。
+   */
+  function planIsReady(plan) {
+    if (!plan?.sourcePath) {
+      return false;
+    }
+    return plan.definition.roles.every((role) => {
+      const item = plan.bands?.[role];
+      return Boolean(item) && Number(item.band) > 0 && Boolean(planRolePath(plan, role));
+    });
+  }
+
+  function planRoleFileLabel(plan, role) {
+    const filePath = planRolePath(plan, role);
+    return filePath ? baseName(filePath) : '未选择文件';
+  }
+
+  function planRoleBandLabel(plan, role) {
+    const band = Number(plan?.bands?.[role]?.band);
+    return band > 0 ? `第 ${band} 波段（B${band}）` : '波段待定';
+  }
+
+  function syncPlanConfirm(plan) {
+    const button = plan?.card?.querySelector('[data-live-confirm]');
+    if (!button) {
+      return;
+    }
+    const ready = planIsReady(plan);
+    button.disabled = !ready;
+    button.setAttribute('aria-disabled', ready ? 'false' : 'true');
+    button.title = ready ? '' : '每个角色都要有文件和波段后才能开算';
+    plan.confirmButton = button;
+  }
+
+  /**
+   * 角色行：一行一个角色，显示文件 + 从 1 起的波段。空卡时行仍在，
+   * 只把文件与波段留空，不拿「还没有打开真实影像」顶替方案卡。
+   */
+  function renderPlanRoles(plan, holder) {
+    if (!holder) {
+      return;
+    }
+    holder.textContent = '';
+    for (const role of plan.definition.roles) {
+      const info = intentApi.ROLE_INFO[role] || { label: role };
+      const item = plan.bands?.[role];
+      const dt = makeNode('dt', '', info.label);
+      const dd = makeNode(
+        'dd',
+        'plan-role-value',
+        `${planRoleFileLabel(plan, role)} · ${planRoleBandLabel(plan, role)}`,
+      );
+      dd.dataset.liveRole = role;
+      dd.dataset.role = role;
+      dd.dataset.path = planRolePath(plan, role);
+      dd.dataset.band = Number(item?.band) > 0 ? String(item.band) : '';
+      holder.append(dt, dd);
+    }
+    if (plan.missing?.length) {
+      const roleText = plan.missing
+        .map((role) => intentApi.ROLE_INFO[role]?.label || role)
+        .join('、');
+      holder.append(
+        makeNode('dt', '', '缺少'),
+        makeNode('dd', 'plan-missing', `缺少角色：${roleText}`),
+      );
+    }
+    syncPlanConfirm(plan);
+  }
+
   function appendPlanCard(plan) {
     const name = plan.definition.name;
+    const hasSource = Boolean(plan.sourcePath);
     const sourceName = plan.sourceName || openedRaster?.fileName || baseName(plan.sourcePath);
     const turn = appendLiveTurn('turn live-turn');
     turn.dataset.livePlan = '';
@@ -2187,12 +2309,10 @@
     pendingPlans.set(plan.id, plan);
 
     turn.appendChild(makeNode('p', 'who', '助手'));
-    const lead = makeNode(
-      'p',
-      'prose',
-      `将按当前对话里指定的 ${sourceName} 处理。${plan.definition.summary} 先按 ${name} 给出方案，确认后再在本地开算。`,
-    );
-    turn.appendChild(lead);
+    const leadText = hasSource
+      ? `将按当前对话里指定的 ${sourceName} 处理。${plan.definition.summary} 先按 ${name} 给出方案，确认后再在本地开算。`
+      : `已识别 ${name} 意图。${plan.definition.summary} 先按 ${name} 给出方案；选好来源与波段后再在本地开算。`;
+    turn.appendChild(makeNode('p', 'prose', leadText));
 
     const card = makeNode('div', 'plan');
     const list = makeNode('dl', 'plan-lead');
@@ -2204,12 +2324,23 @@
       }
       list.append(dt, dd);
     };
-    const bandsHolder = { text: planBandText(plan) };
-    addRow('数据', `${sourceName}，当前对话指定的来源`, 'liveData');
+    addRow(
+      '数据',
+      hasSource ? `${sourceName}，当前对话指定的来源` : '尚未选择影像；下面每个角色先留空。',
+      'liveData',
+    );
     addRow('指数', `${name}，${plan.definition.short}`);
-    addRow('波段', bandsHolder.text, 'liveBands');
+    addRow('公式', plan.definition.formula);
     addRow('云掩膜', '本次不做云掩膜');
     card.appendChild(list);
+
+    // 每个角色一行：文件 + 波段。data-live-bands 仍保留给既有探针读取汇总文案。
+    const roles = makeNode('dl', 'plan-lead plan-roles');
+    roles.dataset.liveBands = '';
+    plan.card = card;
+    plan.bandsHolder = roles;
+    renderPlanRoles(plan, roles);
+    card.appendChild(roles);
 
     const details = makeNode('details', 'folds');
     details.appendChild(makeNode('summary', '', '计算细节'));
@@ -2217,16 +2348,24 @@
     appendDetailRows(table, [
       ['公式', plan.definition.formula],
       ['反射率', '使用文件中的浮点反射率；整数 DN 缺少已确认系数时会停问，不自行定标。'],
-      ['波段来源', plan.rolesInferred
-        ? '按波段顺序给出待确认的角色；可在「调整波段」中修改。'
-        : '来自这次打开影像的波段描述或波段标签。'],
+      ['波段来源', !hasSource
+        ? '尚未选择影像；角色行先留空，补齐文件和波段后才可开算。'
+        : (plan.rolesInferred
+          ? '按波段顺序给出待确认的角色；可在「调整波段」中修改。'
+          : '来自这次打开影像的波段描述或波段标签。')],
       ['NoData', 'Float32 GeoTIFF，NoData = −9999'],
       ['输出', '写入本次会话的新 results_dir，不覆盖源影像。'],
     ]);
     details.appendChild(table);
     card.appendChild(details);
 
-    const ask = makeNode('p', 'plan-ask', `可以先按 ${name} 开始吗？`);
+    const ask = makeNode(
+      'p',
+      'plan-ask',
+      planIsReady(plan)
+        ? `可以先按 ${name} 开始吗？`
+        : `补齐每个角色的文件和波段后，即可按 ${name} 开算。`,
+    );
     card.appendChild(ask);
 
     const actions = makeNode('div', 'actions');
@@ -2242,12 +2381,7 @@
     turn.appendChild(card);
 
     // 记录引用，便于调整波段后更新这一张卡。
-    plan.card = card;
-    plan.bandsHolder = bandsHolder;
-    const bandDd = card.querySelector('[data-live-bands]');
-    if (bandDd) {
-      bandDd.textContent = planBandText(plan);
-    }
+    syncPlanConfirm(plan);
     turn.scrollIntoView?.({ block: 'nearest' });
     return plan;
   }
@@ -2505,10 +2639,7 @@
         };
         plan.missing = plan.missing.filter((item) => item !== role);
         plan.rolesInferred = Object.values(plan.bands).some((item) => item.inferred);
-        const holder = plan.card.querySelector('[data-live-bands]');
-        if (holder) {
-          holder.textContent = planBandText(plan);
-        }
+        renderPlanRoles(plan, plan.card.querySelector('[data-live-bands]'));
         showToast(`已记录${info?.label || role}为第 ${select.value} 波段`);
       });
       grid.append(label, select);
@@ -2556,22 +2687,33 @@
 
   async function requestLiveIntent(text, options = {}) {
     const raw = typeof text === 'string' ? text.trim() : '';
+    const working = options.working || null;
+    // 没有打开影像也没有 @ 文件时，target 为空；仍要给出角色全空的活方案卡。
     const target = raw ? await resolvePlanSource(options.selectedPaths) : null;
-    const plan = target ? intentApi.planForIndex(raw, target.scene) : null;
+    const plan = raw ? intentApi.planForIndex(raw, target?.scene || null) : null;
     if (!plan) {
-      const reason = target
-        ? '这次只按关键词识别「看看植被情况」「看看水体」以及 EVI / SAVI；请换一种说法。'
-        : '还没有打开真实影像。请先从「文件 → 打开影像…」、拖放打开一景 GeoTIFF，或在输入框用 @ 引用当前任务里的影像，再确认计算方案。';
-      appendLiveGuidance(reason, raw);
+      removeNode(working);
+      appendLiveGuidance(
+        '这次只按关键词识别「看看植被情况」「看看水体」以及 EVI / SAVI；请换一种说法。',
+        raw,
+      );
       return null;
     }
-    plan.sourcePath = target.sourcePath;
-    plan.sourceName = target.sourceName;
-    plan.scene = target.scene;
-    // 方案卡里的每个角色都同时带路径和波段；确认时原样交给 sidecar。
-    for (const role of Object.keys(plan.bands)) {
-      plan.bands[role].path = target.sourcePath;
+    if (target) {
+      plan.sourcePath = target.sourcePath;
+      plan.sourceName = target.sourceName;
+      plan.scene = target.scene;
+      // 方案卡里的每个角色都同时带路径和波段；确认时原样交给 sidecar。
+      for (const role of Object.keys(plan.bands)) {
+        plan.bands[role].path = target.sourcePath;
+      }
+    } else {
+      plan.sourcePath = '';
+      plan.sourceName = '';
+      plan.scene = null;
     }
+    // 准备阶段结束：占位的「工作中 · 准备方案」被用户气泡和方案卡替换。
+    removeNode(working);
     const userTurn = appendLiveTurn('turn live-turn');
     userTurn.appendChild(makeNode('p', 'who', '你'));
     userTurn.appendChild(makeNode('div', 'bubble', raw));
@@ -2581,7 +2723,7 @@
       await appendHistoryMessage('user', raw);
       await appendHistoryMessage(
         'assistant',
-        `已给出 ${plan.definition.name} 方案卡（来源：${target.sourceName}），等待你在本地确认后开算。`,
+        `已给出 ${plan.definition.name} 方案卡（来源：${plan.sourceName || '尚未选择影像'}），等待你在本地确认后开算。`,
       );
     }
     return card;
@@ -2598,10 +2740,12 @@
     const card = plan.card;
     const button = card?.querySelector('[data-live-confirm]');
     const name = plan.definition.name;
-    if (!plan.sourcePath) {
+    // 角色未选全时按钮应保持 disabled；这里再兜一层，避免程序化调用绕过门禁。
+    if (!planIsReady(plan)) {
+      syncPlanConfirm(plan);
       appendNeedsCard({
-        reason: 'raster_not_opened',
-        message: '还没有指定真实影像；请先打开 GeoTIFF 或用 @ 引用当前任务里的影像。',
+        reason: 'plan_incomplete',
+        message: '角色还没有选全：每个角色都要有文件和从 1 起的波段，补齐后才能开算。',
       }, plan);
       return probeSnapshot();
     }
@@ -2612,6 +2756,7 @@
       }, plan);
       return probeSnapshot();
     }
+    const working = appendLiveWorking('compute');
     plan.computing = true;
     if (button) {
       button.disabled = true;
@@ -2624,6 +2769,7 @@
         bands: plan.bands,
         confirmed: true,
       });
+      removeNode(working);
       if (response?.ok) {
         plan.confirmed = true;
         if (button) {
@@ -2637,20 +2783,22 @@
       } else {
         appendNeedsCard(response || {}, plan);
         if (button) {
-          button.disabled = false;
           button.textContent = `按 ${name} 开算`;
         }
+        syncPlanConfirm(plan);
       }
     } catch (error) {
+      removeNode(working);
       appendNeedsCard({
         reason: 'compute_failed',
         message: error?.message || '本地计算请求失败。',
       }, plan);
       if (button) {
-        button.disabled = false;
         button.textContent = `按 ${name} 开算`;
       }
+      syncPlanConfirm(plan);
     } finally {
+      removeNode(working);
       plan.computing = false;
     }
     return probeSnapshot();
@@ -2663,13 +2811,14 @@
     }
     const parsed = intentApi.parseIntent(raw);
     const hasSource = Boolean(openedRaster) || Boolean(selectedRasterPath(options.selectedPaths));
-    if (parsed && hasSource) {
+    // 真实产品路径（空态或已打开影像）必须出活卡；空卡也不拿静态示意顶替。
+    if (parsed && (hasSource || currentState === 'empty')) {
       // 关键词方案卡先于大模型：有配置时也不能先打 /agent/chat。
       await requestLiveIntent(raw, options);
       return true;
     }
     if (parsed && currentState !== 'empty') {
-      // 评审示意态继续保留静态方案卡；真实产品路径必须先打开影像。
+      // 评审示意态继续保留静态方案卡，不误切产品空态。
       if (parsed.index === 'ndwi') {
         setIndexMode('ndwi');
       } else {
@@ -2677,11 +2826,6 @@
       }
       setState('plan', { announce: false });
       showToast(`已切换到 ${parsed.definition.name} 评审方案`);
-      return true;
-    }
-    if (parsed) {
-      // 识别到指数意图但没有可用影像：明确停问，不把请求误发给模型。
-      await requestLiveIntent(raw, options);
       return true;
     }
     return false;
@@ -2694,9 +2838,11 @@
     const plans = [...document.querySelectorAll('[data-live-plan]')].filter(visible);
     const results = [...document.querySelectorAll('[data-live-result]')].filter(visible);
     const needs = [...document.querySelectorAll('[data-live-needs]')].filter(visible);
+    const workings = [...document.querySelectorAll('[data-live-working]')].filter(visible);
     const plan = plans[plans.length - 1] || null;
     const result = results[results.length - 1] || null;
     const need = needs[needs.length - 1] || null;
+    const working = workings[workings.length - 1] || null;
     const reviewFlag = document.querySelector('.review-flag');
     const compareActive = compareIsActive();
     const paneRect = (node) => {
@@ -2717,8 +2863,15 @@
       planVisible: Boolean(plan),
       planIndex: plan?.dataset.index || '',
       planButton: plan?.querySelector('[data-live-confirm]')?.textContent || '',
+      planConfirmDisabled: Boolean(plan?.querySelector('[data-live-confirm]')?.disabled),
       planText: plan?.textContent || '',
       planBands: plan?.querySelector('[data-live-bands]')?.textContent || '',
+      planRoles: [...(plan?.querySelectorAll('[data-live-role]') || [])].map((node) => ({
+        role: node.dataset.role || '',
+        path: node.dataset.path || '',
+        band: node.dataset.band || '',
+        text: node.textContent || '',
+      })),
       resultVisible: Boolean(result),
       resultIndex: result?.dataset.index || '',
       resultText: result?.textContent || '',
@@ -2730,6 +2883,10 @@
       needsVisible: Boolean(need),
       needsReason: need?.dataset.reason || '',
       needsText: need?.textContent || '',
+      workingVisible: Boolean(working),
+      workingStage: working?.dataset.stage || '',
+      workingText: working?.querySelector('[data-live-working-text]')?.textContent || '',
+      workingCount: workings.length,
       liveText: liveTranscript?.textContent || '',
       reviewFlagVisible: visible(reviewFlag),
       reviewFlagText: reviewFlag?.textContent || '',
@@ -3202,8 +3359,8 @@
     const userTurn = appendLiveTurn('turn live-turn');
     userTurn.appendChild(makeNode('p', 'who', '你'));
     userTurn.appendChild(makeNode('div', 'bubble', text));
-    const pending = appendLiveTurn('turn live-turn');
-    appendLiveProse(pending, '正在请求模型…');
+    // 统一的「工作中 · 等待模型」；成功后 renderConversation 会整段替换。
+    const working = appendLiveWorking('model');
 
     chatSending = true;
     syncSendAvailability();
@@ -3226,10 +3383,10 @@
             updateConversationSummary(reloaded.conversation);
             renderConversation(reloaded.conversation);
           } else {
-            pending.remove();
+            removeNode(working);
           }
         } catch {
-          pending.remove();
+          removeNode(working);
         }
         return false;
       }
@@ -3238,7 +3395,7 @@
       return true;
     } catch (error) {
       showToast(error?.message || '对话请求失败');
-      pending.remove();
+      removeNode(working);
       return false;
     } finally {
       chatSending = false;
@@ -3246,11 +3403,14 @@
     }
   }
 
+  /**
+   * 回车和发送按钮的唯一入口。
+   *
+   * 指数意图必须在模型门禁之前分流：即使未配置 MODEL，也要立刻出方案卡；
+   * 方案卡不调用 /agent/chat，确认前也不调用 /index/compute。普通聊天在
+   * 未配置模型时仍保持不发网络请求。
+   */
   async function sendComposer() {
-    if (!modelConfigured) {
-      showToast('未配置模型，发送已禁用；仍可使用离线指令与本地指数计算');
-      return;
-    }
     if (chatSending) {
       return;
     }
@@ -3261,14 +3421,39 @@
       return;
     }
     const selectedPaths = mentionPaths.slice();
+    const parsed = intentApi.parseIntent(value);
+    if (parsed) {
+      composerInput.value = '';
+      closeMentionMenu();
+      syncSendAvailability();
+      // 真实产品路径（空态 / 已打开 / @ 了影像）出活卡；评审示意态保持静态卡。
+      const liveIntent = currentState === 'empty'
+        || Boolean(openedRaster)
+        || Boolean(selectedRasterPath(selectedPaths));
+      const working = liveIntent ? appendLiveWorking('plan') : null;
+      try {
+        await handleIntentText(value, { selectedPaths, persist: true, working });
+      } finally {
+        removeNode(working);
+        resetMentions();
+        syncSendAvailability();
+      }
+      return;
+    }
+    if (!modelConfigured) {
+      showToast('未配置模型，发送已禁用；仍可使用离线指令与本地指数计算');
+      syncSendAvailability();
+      return;
+    }
     composerInput.value = '';
     closeMentionMenu();
-    // 先走关键词方案卡；只有非指数意图才进入 sidecar /agent/chat。
-    const handled = await handleIntentText(value, { selectedPaths, persist: true });
-    if (!handled) {
+    syncSendAvailability();
+    try {
       await sendChatThroughSidecar(value, selectedPaths);
+    } finally {
+      resetMentions();
+      syncSendAvailability();
     }
-    resetMentions();
   }
 
   // ---------- 初始化状态 ----------
@@ -3457,7 +3642,7 @@
     const confirm = event.target.closest('[data-live-confirm]');
     if (confirm) {
       const turn = confirm.closest('[data-live-plan]');
-      confirmPlan(turn?.dataset.planId);
+      liveActionPromise = confirmPlan(turn?.dataset.planId);
       return;
     }
     const adjust = event.target.closest('[data-live-adjust]');
@@ -3541,10 +3726,58 @@
       return probeSnapshot();
     },
     async submitComposer(text) {
+      // 走真实输入框与回车事件，和用户发送同一路径，不再直接调用内部函数。
       if (composerInput) {
         composerInput.value = typeof text === 'string' ? text : '';
+        composerInput.dispatchEvent(new Event('input', { bubbles: true }));
+        composerInput.dispatchEvent(new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }));
+        await liveActionPromise;
+      } else {
+        await sendComposer();
       }
-      await sendComposer();
+      return probeSnapshot();
+    },
+    async startComposer(text, options = {}) {
+      if (!composerInput) {
+        return probeSnapshot();
+      }
+      composerInput.value = typeof text === 'string' ? text : '';
+      composerInput.dispatchEvent(new Event('input', { bubbles: true }));
+      composerInput.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Enter',
+        bubbles: true,
+        cancelable: true,
+      }));
+      const settle = Math.max(0, Number(options.settleMs) || 0);
+      if (settle > 0) {
+        await new Promise((resolve) => setTimeout(resolve, settle));
+      }
+      return probeSnapshot();
+    },
+    async startConfirm(options = {}) {
+      // 真实点击方案卡上的「按 … 开算」，未选全时 disabled 会自然拦住。
+      const plan = options.planId
+        ? pendingPlans.get(options.planId)
+        : [...pendingPlans.values()].pop();
+      const button = plan?.card?.querySelector('[data-live-confirm]');
+      if (button && !button.disabled) {
+        button.click();
+      }
+      const settle = Math.max(0, Number(options.settleMs) || 0);
+      if (settle > 0) {
+        await new Promise((resolve) => setTimeout(resolve, settle));
+      }
+      return probeSnapshot();
+    },
+    async finishAction() {
+      const pending = liveActionPromise;
+      if (pending) {
+        await pending;
+      }
       return probeSnapshot();
     },
     async listMentions(query) {
@@ -3794,7 +4027,9 @@
   };
 
   // ---------- 作曲框：始终可用 ----------
-  document.getElementById('sendBtn')?.addEventListener('click', sendComposer);
+  document.getElementById('sendBtn')?.addEventListener('click', () => {
+    liveActionPromise = sendComposer();
+  });
   composerInput?.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && mentionMenu && !mentionMenu.hidden) {
       event.preventDefault();
@@ -3803,10 +4038,11 @@
     }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      sendComposer();
+      liveActionPromise = sendComposer();
     }
   });
   composerInput?.addEventListener('input', () => {
+    syncSendAvailability();
     handleComposerInput();
   });
 

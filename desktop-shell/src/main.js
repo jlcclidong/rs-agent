@@ -22,6 +22,8 @@ const PRELOAD_JS = path.join(__dirname, 'preload.js');
 const SMOKE_TEST = process.argv.includes('--smoke-test');
 const OPEN_PROBE_PATH = readArgValue('--open-probe');
 const WORKSPACE_PROBE_PATH = readArgValue('--workspace-probe');
+// 隐藏窗探针可临时给 inspect / chat / compute 加延迟，用于观察对话里的「工作中」。
+const probeDelays = { inspect: 0, chat: 0, compute: 0 };
 const SIDECAR_READY_TIMEOUT_MS = 8000;
 const PREVIEW_TIMEOUT_MS = 30000;
 // 放大核对画布时 1024 像素快视图会明显发糊；2048 只按目标尺寸读取，不整幅入内存。
@@ -1090,7 +1092,10 @@ function registerIpc() {
   // 文件夹点选只预览：不改主进程 openedRaster，也不写计算来源。
   ipcMain.handle('scene:preview-raster', (_event, absolutePath) => handlePreviewRaster(absolutePath));
   // 只有渲染进程在用户确认方案卡后才会带 confirmed: true 调到这里。
-  ipcMain.handle('index:compute', (_event, request) => handleComputeIndex(request || {}));
+  ipcMain.handle('index:compute', async (_event, request) => {
+    await probeDelay('compute');
+    return handleComputeIndex(request || {});
+  });
   ipcMain.handle('scene:open-dialog', async () => {
     const options = {
       title: '打开影像',
@@ -1246,6 +1251,7 @@ function registerIpc() {
   });
   // 对话真发：渲染进程只给文本与 @ 路径，主进程只转发 sidecar。
   ipcMain.handle('chat:send', async (_event, request = {}) => {
+    await probeDelay('chat');
     const taskRoot = typeof request.taskRoot === 'string' && request.taskRoot
       ? request.taskRoot
       : currentTask?.root;
@@ -1268,6 +1274,7 @@ function registerIpc() {
     }
   });
   ipcMain.handle('scene:inspect', async (_event, absolutePath) => {
+    await probeDelay('inspect');
     try {
       return await inspectRasterOnDisk(absolutePath);
     } catch (error) {
@@ -1487,6 +1494,17 @@ const PROBE_SNAPSHOT_JS = `(() => {
   };
 })()`;
 
+function probeDelay(kind) {
+  if (!WORKSPACE_PROBE_PATH) {
+    return Promise.resolve();
+  }
+  const ms = Number(probeDelays[kind]) || 0;
+  if (ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function probeStep(step) {
   if (!mainWindow || mainWindow.isDestroyed()) {
     return { error: '窗口已关闭' };
@@ -1522,6 +1540,33 @@ async function probeStep(step) {
       snapshot: await js.executeJavaScript(
         `window.rsAgentProbe.submitComposer(${JSON.stringify(step.text || '')})`,
       ),
+    };
+  }
+  if (step.type === 'setDelay') {
+    for (const kind of ['inspect', 'chat', 'compute']) {
+      if (step[kind] !== undefined) {
+        probeDelays[kind] = Math.max(0, Number(step[kind]) || 0);
+      }
+    }
+    return { delays: { ...probeDelays } };
+  }
+  if (step.type === 'composerStart') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.startComposer(${JSON.stringify(step.text || '')}, ${JSON.stringify(step.options || {})})`,
+      ),
+    };
+  }
+  if (step.type === 'confirmStart') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.startConfirm(${JSON.stringify(step.options || {})})`,
+      ),
+    };
+  }
+  if (step.type === 'actionFinish') {
+    return {
+      snapshot: await js.executeJavaScript('window.rsAgentProbe.finishAction()'),
     };
   }
   if (step.type === 'listMentions') {

@@ -4,12 +4,13 @@
  * 隐藏 Electron 窗口里的「对话确认 → sidecar 真算」验收。
  *
  * 通过 src/launch.js 拉起 `--workspace-probe=<json>`：窗口 show:false，
- * 不向 DISPLAY 发送键鼠；探测脚本调用 renderer 的 rsAgentProbe 钩子，
- * 打开临时浮点反射率夹具、提交意图、确认方案并读取方案卡/结果卡/画布状态。
+ * 不向 DISPLAY 发送键鼠；探测脚本走真实输入框与回车/方案卡按钮，
+ * 打开临时浮点反射率夹具、确认方案并读取方案卡/结果卡/画布状态。
  */
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -60,6 +61,26 @@ async function runWorkspace(steps) {
   return { code, output: sink.text(), work, payload: parseWorkspaceResult(sink.text()) };
 }
 
+function hashFile(filePath) {
+  return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+function listTifs(directory) {
+  const found = [];
+  if (!directory || !fs.existsSync(directory)) {
+    return found;
+  }
+  for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    const full = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      found.push(...listTifs(full));
+    } else if (/\.tiff?$/i.test(entry.name)) {
+      found.push(full);
+    }
+  }
+  return found;
+}
+
 test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI / NDWI，EVI / SAVI 也走同一规则', {
   timeout: 180000,
 }, async (t) => {
@@ -69,19 +90,23 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
 
   const run = await runWorkspace([
     { type: 'open', path: fixture },
-    { type: 'intent', text: '看看植被情况' },
-    { type: 'confirm' },
-    { type: 'intent', text: '看看水体' },
-    { type: 'confirm' },
+    // 拉长计算 IPC，稳定观察对话里的「工作中 · 计算中」。
+    { type: 'setDelay', compute: 250 },
+    { type: 'submitComposer', text: '看看植被情况' },
+    { type: 'confirmStart' },
+    { type: 'actionFinish' },
+    { type: 'submitComposer', text: '看看水体' },
+    { type: 'confirmStart' },
+    { type: 'actionFinish' },
     { type: 'command', command: 'compare-source' },
-    { type: 'intent', text: '看看 EVI' },
-    { type: 'intent', text: '看看 SAVI' },
+    { type: 'submitComposer', text: '看看 EVI' },
+    { type: 'submitComposer', text: '看看 SAVI' },
   ]);
   t.after(() => fs.rmSync(run.work, { recursive: true, force: true }));
   assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
 
   const steps = run.payload.steps;
-  assert.equal(steps.length, 8);
+  assert.equal(steps.length, 11);
   const open = steps[0].snapshot;
   assert.equal(open.openState, 'opened');
   assert.equal(open.resultPaneVisible, false, '刚打开时不应伪造结果图层');
@@ -90,16 +115,31 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   assert.doesNotMatch(open.statusText, /模型已就绪/);
   assert.match(open.statusText, /已打开影像/, '打开真实影像后状态栏应如实说明');
 
-  const ndviPlan = steps[1].snapshot;
+  // 真实输入框 + 回车：指数意图先出卡，不等待模型。
+  const ndviPlan = steps[2].snapshot;
   assert.equal(ndviPlan.planVisible, true);
   assert.equal(ndviPlan.planIndex, 'ndvi');
   assert.match(ndviPlan.planButton, /按 NDVI 开算/);
+  assert.equal(ndviPlan.planConfirmDisabled, false, '已打开影像且角色齐全时开算按钮可点');
   assert.match(ndviPlan.planText, /本次不做云掩膜/);
   assert.match(ndviPlan.planText, /计算细节/);
+  assert.match(ndviPlan.planText, /NDVI = \(NIR/);
+  assert.deepEqual(ndviPlan.planRoles.map((item) => item.role), ['red', 'nir']);
+  for (const role of ndviPlan.planRoles) {
+    assert.equal(role.path, fixture, '角色行应带本次打开影像的路径');
+    assert.match(role.band, /^[1-9]\d*$/, '角色行应带从 1 起的波段号');
+  }
+  assert.equal(ndviPlan.workingCount, 0, '方案卡出现后「工作中」不能残留');
   assert.equal(ndviPlan.resultVisible, false, '方案卡阶段不得有结果');
-  assert.equal(ndviPlan.resultSrcKind, 'other');
 
-  const ndviResult = steps[2].snapshot;
+  // 点方案卡上的按钮后，对话里先出现「工作中 · 计算中」，再被结果卡替换。
+  const ndviComputing = steps[3].snapshot;
+  assert.equal(ndviComputing.workingVisible, true, '计算期间对话里应有「工作中」');
+  assert.equal(ndviComputing.workingStage, 'compute');
+  assert.match(ndviComputing.workingText, /^工作中 · 计算中$/);
+  assert.equal(ndviComputing.resultVisible, false);
+
+  const ndviResult = steps[4].snapshot;
   assert.equal(ndviResult.resultVisible, true, '确认后应有真实结果卡');
   assert.equal(ndviResult.resultIndex, 'ndvi');
   assert.match(ndviResult.resultText, /已按确认的方案算完 NDVI/);
@@ -114,6 +154,8 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   assert.match(ndviResult.statusText, /已完成本地 NDVI 计算/, '真算完成后状态栏才写已完成计算');
   assert.doesNotMatch(ndviResult.statusText, /评审示意/, '真实结果不能写成评审示意');
   assert.equal(ndviResult.rightPaneMode, 'canvas', '真实结果写出后右栏应自动切到核对画布');
+  assert.equal(ndviResult.workingCount, 0, '计算结束后「工作中」必须被结果卡替换');
+  assert.doesNotMatch(ndviResult.liveText, /工作中 · 计算中/, '不能残留永久「正在计算」');
   assert.ok(ndviResult.resultOutputPath, '结果卡必须带本次输出路径');
   assert.ok(fs.existsSync(ndviResult.resultOutputPath), '本次结果 GeoTIFF 应存在');
   assert.notEqual(path.resolve(ndviResult.resultOutputPath), path.resolve(fixture), '不能覆盖源影像');
@@ -123,22 +165,25 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
     '计算输出必须在显式 results_dir 下',
   );
 
-  const ndwiPlan = steps[3].snapshot;
+  const ndwiPlan = steps[5].snapshot;
   assert.equal(ndwiPlan.planIndex, 'ndwi');
   assert.match(ndwiPlan.planButton, /按 NDWI 开算/);
+  assert.equal(steps[6].snapshot.workingStage, 'compute');
+  assert.equal(steps[6].snapshot.workingVisible, true);
 
-  const ndwiResult = steps[4].snapshot;
+  const ndwiResult = steps[7].snapshot;
   assert.equal(ndwiResult.resultVisible, true);
   assert.equal(ndwiResult.resultIndex, 'ndwi');
   assert.match(ndwiResult.resultText, /NDWI/);
   assert.equal(ndwiResult.resultSrcIsSample, false);
+  assert.equal(ndwiResult.workingCount, 0);
   assert.ok(fs.existsSync(ndwiResult.resultOutputPath));
   assert.equal(
     path.dirname(ndwiResult.resultOutputPath),
     run.payload.computeRequests[1].results_dir,
   );
 
-  const compare = steps[5].snapshot;
+  const compare = steps[8].snapshot;
   assert.equal(compare.split, true, '与来源对比应进入真实分屏');
   assert.equal(compare.sourcePaneVisible, true);
   assert.equal(compare.resultPaneVisible, true);
@@ -147,10 +192,10 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   assert.equal(compare.resultSrcKind, 'data-url', '对比结果必须是本次真实结果');
   assert.equal(compare.resultSrcIsSample, false);
 
-  assert.equal(steps[6].snapshot.planIndex, 'evi');
-  assert.match(steps[6].snapshot.planButton, /按 EVI 开算/);
-  assert.equal(steps[7].snapshot.planIndex, 'savi');
-  assert.match(steps[7].snapshot.planButton, /按 SAVI 开算/);
+  assert.equal(steps[9].snapshot.planIndex, 'evi');
+  assert.match(steps[9].snapshot.planButton, /按 EVI 开算/);
+  assert.equal(steps[10].snapshot.planIndex, 'savi');
+  assert.match(steps[10].snapshot.planButton, /按 SAVI 开算/);
 
   assert.equal(run.payload.computeRequests.length, 2);
   for (const request of run.payload.computeRequests) {
@@ -160,7 +205,7 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   }
 });
 
-test('隐藏窗：EVI 缺蓝光时确认后停问，不暗降 NDVI，也不写出假结果', {
+test('隐藏窗：EVI 缺蓝光时角色行不完整，开算按钮不可点，不暗降 NDVI，也不写出假结果', {
   timeout: 180000,
 }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-live-needs-'));
@@ -171,29 +216,35 @@ test('隐藏窗：EVI 缺蓝光时确认后停问，不暗降 NDVI，也不写�
 
   const run = await runWorkspace([
     { type: 'open', path: fixture },
-    { type: 'intent', text: '看看 EVI' },
-    { type: 'confirm' },
+    { type: 'submitComposer', text: '看看 EVI' },
+    // 真实点击被 disabled 的按钮：不应发起计算。
+    { type: 'confirmStart' },
+    { type: 'actionFinish' },
   ]);
   t.after(() => fs.rmSync(run.work, { recursive: true, force: true }));
   assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
 
   const plan = run.payload.steps[1].snapshot;
+  assert.equal(plan.planVisible, true);
   assert.equal(plan.planIndex, 'evi');
   assert.match(plan.planBands, /缺少角色：蓝光/);
+  assert.equal(plan.planConfirmDisabled, true, '缺蓝光时开算按钮必须 disabled');
+  const blue = plan.planRoles.find((item) => item.role === 'blue');
+  assert.ok(blue, '缺蓝光也要保留蓝光角色行');
+  assert.equal(blue.band, '', '缺角色时该行波段应留空');
   assert.equal(plan.resultVisible, false);
 
-  const stopped = run.payload.steps[2].snapshot;
-  assert.equal(stopped.needsVisible, true, 'NeedsInput 必须出现在对话里');
-  assert.equal(stopped.needsReason, 'evi_missing_blue');
-  assert.match(stopped.needsText, /蓝光/);
-  assert.match(stopped.needsText, /EVI/);
-  assert.doesNotMatch(stopped.needsText, /按 NDVI 算完|暗降为 NDVI 后/);
-  assert.equal(stopped.resultVisible, false, '停问时不得写出假结果卡');
-  assert.equal(stopped.hasLiveResult, false);
-  assert.equal(stopped.liveResultRetained, false);
-  assert.equal(run.payload.computeRequests.length, 1);
-  assert.equal(run.payload.computeRequests[0].index, 'evi');
-  // 结果目录可能已建，但结果卡与画布不得显示任何 EVI/NDVI 结果。
+  const attempted = run.payload.steps[2].snapshot;
+  assert.equal(attempted.planVisible, true, '点击 disabled 按钮后仍停在方案卡');
+  assert.equal(attempted.workingCount, 0, '没有真正开算就不该出现「工作中 · 计算中」');
+  assert.equal(attempted.resultVisible, false);
+  assert.equal(run.payload.computeRequests.length, 0, '角色未选全时不得调用 /index/compute');
+
+  const after = run.payload.steps[3].snapshot;
+  assert.equal(after.needsVisible, false, '按钮不可点时不会靠点击后停问兜底');
+  assert.equal(after.resultVisible, false, '停问时不得写出假结果卡');
+  assert.equal(after.hasLiveResult, false);
+  assert.equal(after.liveResultRetained, false);
 
   // 直接带 confirmed:false 请求计算，等价于“未点开算就请求”，主进程必须停问。
   const unconfirmed = await runWorkspace([
@@ -217,13 +268,16 @@ test('隐藏窗：EVI 缺蓝光时确认后停问，不暗降 NDVI，也不写�
   assert.equal(request.confirmed, false);
   assert.equal(request.roles_confirmed, false, '未确认时绝不能把 roles_confirmed 设为 true');
   assert.equal(unconfirmed.payload.steps[1].snapshot.resultVisible, false);
+  const taskRoot = unconfirmed.payload.steps[0].snapshot.currentTaskRoot;
+  assert.deepEqual(listTifs(path.join(taskRoot, 'results')), [], '未确认时 results/ 不得有新 tif');
 });
 
-test('隐藏窗：未打开影像时不拿示意数据开算；评审示意态仍明确标注不是真结果', {
+test('隐藏窗：没打开影像也说算 NDVI 时出角色全空的活卡，但不可开算；评审示意态仍明确标注不是真结果', {
   timeout: 180000,
 }, async (t) => {
   const run = await runWorkspace([
-    { type: 'intent', text: '看看植被情况' },
+    // 空态 + 没有 @：仍要出活方案卡，而不是「还没有打开真实影像」。
+    { type: 'submitComposer', text: '算 NDVI' },
     {
       type: 'computeDirect',
       request: {
@@ -238,11 +292,21 @@ test('隐藏窗：未打开影像时不拿示意数据开算；评审示意态�
   t.after(() => fs.rmSync(run.work, { recursive: true, force: true }));
   assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
 
-  const guidance = run.payload.steps[0].snapshot;
-  assert.equal(guidance.planVisible, false, '未打开影像时不应出可确认的计算方案');
-  assert.equal(guidance.resultVisible, false);
-  assert.match(guidance.liveText, /还没有打开真实影像/);
-  assert.match(guidance.liveText, /打开/);
+  const emptyPlan = run.payload.steps[0].snapshot;
+  assert.equal(emptyPlan.planVisible, true, '没打开影像也要出方案卡');
+  assert.equal(emptyPlan.planIndex, 'ndvi');
+  assert.equal(emptyPlan.planConfirmDisabled, true, '角色全空时开算按钮必须 disabled');
+  assert.match(emptyPlan.planText, /NDVI = \(NIR/);
+  assert.match(emptyPlan.planText, /本次不做云掩膜/);
+  assert.deepEqual(emptyPlan.planRoles.map((item) => item.role), ['red', 'nir']);
+  for (const role of emptyPlan.planRoles) {
+    assert.equal(role.path, '', '没有打开影像、没有 @ 时角色行路径留空');
+    assert.equal(role.band, '', '没有打开影像、没有 @ 时角色行波段留空');
+  }
+  assert.doesNotMatch(emptyPlan.liveText, /还没有打开真实影像/, '不要再用停问文案顶替方案卡');
+  assert.equal(emptyPlan.workingCount, 0, '方案卡出现后「工作中」不能残留');
+  assert.equal(emptyPlan.resultVisible, false);
+  assert.deepEqual(listTifs(run.work), [], '未确认时工作区里不得有输出 tif');
 
   const refused = run.payload.steps[1].response;
   assert.equal(refused.ok, false);
@@ -271,13 +335,19 @@ test('隐藏窗：未打开影像时不拿示意数据开算；评审示意态�
   assert.equal(compareDemo.resultPaneVisible, true);
 });
 
-test('意图规则覆盖植被、水体、EVI 与 SAVI', () => {
+test('意图规则覆盖植被、水体、EVI 与 SAVI；没有影像也返回角色全空草案', () => {
   const intent = require('../renderer/intent');
   assert.equal(intent.parseIntent('看看植被情况').index, 'ndvi');
   assert.equal(intent.parseIntent('看看水体').index, 'ndwi');
   assert.equal(intent.parseIntent('算一下 EVI').index, 'evi');
   assert.equal(intent.parseIntent('用 SAVI 看看稀疏植被').index, 'savi');
   assert.equal(intent.parseIntent('生成报告'), null);
+
+  const empty = intent.planForIndex('算 NDVI', null);
+  assert.ok(empty, '解析成功但没有影像时应返回草案，而不是 null');
+  assert.deepEqual(empty.bands, {}, '无影像时角色波段全空');
+  assert.deepEqual(empty.missing, ['red', 'nir']);
+  assert.equal(empty.rolesInferred, false);
 
   const scene = {
     bands: [
