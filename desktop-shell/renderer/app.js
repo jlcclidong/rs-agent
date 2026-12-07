@@ -603,6 +603,20 @@
           workspaceRoot = listing.workspace_root || workspaceRoot;
           tasks = Array.isArray(listing.tasks) ? listing.tasks : [];
           workspaceLoaded = true;
+          // 启动时主进程已恢复当前任务；渲染侧选中同一任务并高亮。
+          // 首次恢复不是“切换任务”，任务 ID 未变时不误清本不存在的画布。
+          const restored = info?.current_task;
+          if (restored?.task_id && !currentTask) {
+            currentTask = tasks.find((item) => item.task_id === restored.task_id) || restored;
+            renderTaskList();
+            const previousTaskId = taskIdOf(currentTask);
+            const opened = await bridge.openTask(restored.root);
+            if (opened?.ok) {
+              applyOpenedTask(opened, previousTaskId);
+            } else {
+              updateTaskTitle();
+            }
+          }
           renderTaskList();
         }
         return workspaceLoaded;
@@ -2161,6 +2175,13 @@
     bridge.onSceneOpened?.((payload) => renderOpenedRaster(payload));
     bridge.onSceneOpenFailed?.((payload) => {
       showOpenFailure(payload?.message, payload?.sourcePath);
+    });
+    bridge.onSceneCleared?.((payload) => {
+      // 主进程已清掉上一个任务的开算来源；任务未变的事件不误清当前画布。
+      if (payload?.taskId && taskIdOf(currentTask) === payload.taskId) {
+        return;
+      }
+      clearTaskCanvas();
     });
     initWorkspace();
   } else {

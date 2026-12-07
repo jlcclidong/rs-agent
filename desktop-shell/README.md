@@ -85,8 +85,9 @@ Electron **不用** `app.getPath('userData')`（通常 `~/.config/rs-agent-deskt
 - 「文件 → 新建任务…」在渲染进程弹出一个轻量命名对话框，提交后经 sidecar 调 `tasks.create_task`；任务目录固定包含 `input/`、`results/`、`reports/`、`conversations/`，并写出 `task.json` 与 `layers.json`。
 - 「文件 → 打开任务…」由主进程选择任务文件夹，经 sidecar 调 `tasks.open_task`；缺子目录会按需补齐，坏图层或坏对话只记 warning，不让整任务失败。
 - 左栏可滚动列出工作区内多个任务；任务行像文件夹，展开后只显示该任务的对话。当前任务和当前对话分别高亮。
-- 「＋ 新对话 / 新建对话」只对当前任务调用 `conversations.create_conversation`；它**不会**清掉已打开影像、结果或右侧画布。切换任务时对话列表跟着换，旧任务的影像会从画布清掉。
-- 没有任务时打开影像，主进程先经 sidecar 建「未命名任务」，再走 `/scene/open` → `/preview`；已有任务时打开影像不会新建第二个任务。工作区根不会作为 `extra_roots` 传给图层扫描。
+- 「＋ 新对话 / 新建对话」只对当前任务调用 `conversations.create_conversation`；它**不会**清掉已打开影像、结果或右侧画布。切换任务时对话列表跟着换，旧任务的影像会从画布清掉；主进程同时清空 `openedRaster`，不会拿上一个任务的影像继续开算。
+- 启动时先恢复当前任务：`recent-tasks.json` 中仍位于当前工作区且 `task.json` 可读的最近一项优先，否则选工作区列表里最近创建的任务；工作区为空才保持无当前任务。左栏会选中并高亮同一个任务。
+- 没有任务时打开影像，主进程先经 sidecar 建「未命名任务」，再走 `/scene/open` → `/preview`；已有任务（含启动恢复的任务）时打开影像不会新建第二个任务。工作区根不会作为 `extra_roots` 传给图层扫描。
 
 主进程、preload 与渲染进程只传递 sidecar DTO，不写 `task.json`、`layers.json` 或对话文件。sidecar 在 `ThreadingHTTPServer` 外围用一把全局任务写锁串行化任务 JSON 的读改写。
 
@@ -372,6 +373,7 @@ QT_QPA_PLATFORM=offscreen ./.venv/bin/pytest -q tests/test_sidecar_service.py
 - 隐藏 Electron 窗口打开临时浮点反射率夹具，提交 NDVI / NDWI / EVI / SAVI 意图，断言先出方案卡、确认后才计算、结果卡与画布使用本次输出；
 - sidecar 工作区/任务/对话接口用临时 `RS_AGENT_WORKSPACE_ROOT` 跑通：任务目录与 `task.json` / `layers.json` 落盘、多任务枚举、并发对话写锁、坏目录只记 warning；
 - 隐藏窗口断言左栏可列多个任务、展开只挂对话；新对话不清已打开影像或结果；无任务开影像才建「未命名任务」，已有任务不重复建；
+- 隔离重启断言同一工作区再次启动会恢复命名任务，已有任务时打开影像不再建「未命名任务」；切换任务后渲染画布、主进程 `openedRaster` 与旧路径开算请求一起失效；
 - 默认工作区根对齐 `$XDG_DATA_HOME/rs-agent/rs-agent/workspace`，测试覆盖根回传到 DTO，且不使用 Electron userData 或仓库路径；
 - EVI 缺蓝光时确认后停问，未确认直接请求计算返回 `band_roles_unconfirmed`，未打开影像时不会拿示意数据开算；
 - sidecar 管理器的启动、就绪与停止；
@@ -432,6 +434,7 @@ desktop-shell/
     ├── open-raster.test.js   # 隐藏窗 IPC 打开真实夹具/失败态测试
     ├── workspace-task.test.js # 工作区/任务/对话 sidecar 接口与并发写锁
     ├── workspace-ui.test.js  # 隐藏窗任务列表、新对话保影像与未命名任务
+    ├── workspace-restart.test.js # 隔离重启恢复当前任务与切任务清开算来源
     ├── layout-probe.js       # 隐藏窗布局探测脚本
     └── fixture-raster.js     # 测试用临时 GeoTIFF 生成器（含浮点反射率夹具）
 ```

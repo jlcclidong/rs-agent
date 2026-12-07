@@ -37,6 +37,7 @@ let openedRaster = null;
 // 当前任务只保存 sidecar 返回的 DTO 路径和元数据，主进程不写 task.json。
 let currentTask = null;
 let pendingTaskForOpen = null;
+let restoreTaskPromise = null;
 // 验收钩子用：记录每次 /index/compute 请求的确认状态，便于断言。
 const computeRequests = [];
 
@@ -113,6 +114,12 @@ function broadcastSceneOpenFailed(payload) {
   }
 }
 
+function broadcastSceneCleared(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('scene:cleared', payload);
+  }
+}
+
 function waitForSidecarReady(timeoutMs = SIDECAR_READY_TIMEOUT_MS) {
   if (!sidecar) {
     return Promise.reject(new Error('本地计算服务不可用'));
@@ -183,6 +190,44 @@ function rememberRecentTask(taskRoot) {
   }
 }
 
+function taskRootWithinWorkspace(taskRoot) {
+  if (typeof taskRoot !== 'string' || !path.isAbsolute(taskRoot)) {
+    return false;
+  }
+  const relative = path.relative(WORKSPACE_ROOT, path.resolve(taskRoot));
+  return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+function hasReadableTaskMetadata(taskRoot) {
+  try {
+    const metadataPath = path.join(taskRoot, 'task.json');
+    if (!fs.statSync(metadataPath).isFile()) {
+      return false;
+    }
+    JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 切到另一个任务时，主进程不能再拿上一个任务的影像开算。
+ * 同一任务重复打开保持已有 openedRaster，不无故清空。
+ */
+function applyCurrentTask(task) {
+  if (!task?.task_id) {
+    return;
+  }
+  const previousTaskId = currentTask?.task_id || '';
+  currentTask = task;
+  rememberRecentTask(task.root);
+  if (openedRaster && previousTaskId !== task.task_id) {
+    openedRaster = null;
+    broadcastSceneCleared({ taskId: task.task_id, previousTaskId });
+  }
+}
+
 async function postSidecar(pathname, payload = {}, options = {}) {
   const ready = await waitForSidecarReady();
   return postJson(ready.port, pathname, payload, {
@@ -217,8 +262,7 @@ async function createTaskOnDisk(name, options = {}) {
   if (!response.body?.ok) {
     return responseFailure(response, '创建任务失败');
   }
-  currentTask = response.body.task;
-  rememberRecentTask(currentTask.root);
+  applyCurrentTask(response.body.task);
   return response.body;
 }
 
@@ -227,9 +271,52 @@ async function openTaskOnDisk(taskRoot) {
   if (!response.body?.ok) {
     return responseFailure(response, '打开任务失败');
   }
-  currentTask = response.body.task;
-  rememberRecentTask(currentTask.root);
+  applyCurrentTask(response.body.task);
   return response.body;
+}
+
+/**
+ * 启动恢复当前任务：最近的路径偏好仍落在当前工作区且 task.json 可读才采用，
+ * 否则退回工作区列表里最近创建的任务（sidecar 已按 created_at 倒序）。
+ */
+async function restoreCurrentTask() {
+  if (currentTask) {
+    return currentTask;
+  }
+  for (const candidate of readRecentTasks()) {
+    if (!taskRootWithinWorkspace(candidate) || !hasReadableTaskMetadata(candidate)) {
+      continue;
+    }
+    try {
+      const opened = await openTaskOnDisk(candidate);
+      if (opened?.ok) {
+        return currentTask;
+      }
+    } catch {
+      // 单个旧偏好打不开时继续尝试下一条或退回工作区列表。
+    }
+  }
+  const listing = await listWorkspaceOnDisk();
+  if (listing?.ok && Array.isArray(listing.tasks) && listing.tasks.length) {
+    applyCurrentTask(listing.tasks[0]);
+    return currentTask;
+  }
+  return null;
+}
+
+function ensureCurrentTaskRestored() {
+  if (currentTask) {
+    return Promise.resolve(currentTask);
+  }
+  if (!restoreTaskPromise) {
+    restoreTaskPromise = restoreCurrentTask()
+      .catch(() => null)
+      .finally(() => {
+        // 工作区暂时为空或 sidecar 未就绪时允许下次重试。
+        restoreTaskPromise = null;
+      });
+  }
+  return restoreTaskPromise;
 }
 
 async function createConversationOnDisk(taskRoot, title) {
@@ -263,10 +350,23 @@ async function getConversationOnDisk(taskRoot, conversationId) {
 }
 
 /**
- * 无当前任务时打开影像才建「未命名任务」；并发打开共用同一个创建请求。
+ * 无当前任务时打开影像才建「未命名任务」；工作区已有任务时先恢复最近任务。
+ * 并发打开共用同一个恢复/创建请求。
  */
 async function ensureTaskForRaster() {
   if (currentTask) {
+    return currentTask;
+  }
+  await ensureCurrentTaskRestored();
+  if (currentTask) {
+    return currentTask;
+  }
+  const listing = await listWorkspaceOnDisk();
+  if (!listing?.ok) {
+    throw new Error(listing?.message || '无法列出工作区任务');
+  }
+  if (Array.isArray(listing.tasks) && listing.tasks.length) {
+    applyCurrentTask(listing.tasks[0]);
     return currentTask;
   }
   if (!pendingTaskForOpen) {
@@ -599,26 +699,29 @@ function registerIpc() {
     app.quit();
     return true;
   });
-  ipcMain.handle('app:info', () => ({
-    name: 'rs-agent',
-    product: 'rs-agent 桌面壳（实验）',
-    electron: process.versions.electron,
-    chrome: process.versions.chrome,
-    node: process.versions.node,
-    platform: process.platform,
-    python: resolvePython(),
-    // 只告诉渲染进程“是否配置了 MODEL”，不读取 .env，也不暴露值或密钥。
-    model: {
-      configured: Boolean(String(process.env.MODEL || '').trim()),
-    },
-    sidecar: sidecar?.getStatus() ?? null,
-    workspace: {
-      root: WORKSPACE_ROOT,
-      current_task: currentTask,
-      overridden: Boolean(String(process.env.RS_AGENT_WORKSPACE_ROOT || '').trim()),
-    },
-    state: readInitialState(),
-  }));
+  ipcMain.handle('app:info', async () => {
+    await ensureCurrentTaskRestored();
+    return {
+      name: 'rs-agent',
+      product: 'rs-agent 桌面壳（实验）',
+      electron: process.versions.electron,
+      chrome: process.versions.chrome,
+      node: process.versions.node,
+      platform: process.platform,
+      python: resolvePython(),
+      // 只告诉渲染进程“是否配置了 MODEL”，不读取 .env，也不暴露值或密钥。
+      model: {
+        configured: Boolean(String(process.env.MODEL || '').trim()),
+      },
+      sidecar: sidecar?.getStatus() ?? null,
+      workspace: {
+        root: WORKSPACE_ROOT,
+        current_task: currentTask,
+        overridden: Boolean(String(process.env.RS_AGENT_WORKSPACE_ROOT || '').trim()),
+      },
+      state: readInitialState(),
+    };
+  });
   ipcMain.handle('sidecar:status', () => sidecar?.getStatus() ?? null);
   // 测试钩子：跳过系统对话框，直接走与菜单相同的 /scene/open + /preview 路径。
   ipcMain.handle('scene:open-raster', (_event, absolutePath) => handleOpenRaster(absolutePath));
@@ -643,11 +746,14 @@ function registerIpc() {
   });
 
   // ---------- 工作区 / 任务 / 对话：主进程只转发 DTO，不写任务 JSON ----------
-  ipcMain.handle('workspace:root', () => ({
-    ok: true,
-    workspace_root: WORKSPACE_ROOT,
-    current_task: currentTask,
-  }));
+  ipcMain.handle('workspace:root', async () => {
+    await ensureCurrentTaskRestored();
+    return {
+      ok: true,
+      workspace_root: WORKSPACE_ROOT,
+      current_task: currentTask,
+    };
+  });
   ipcMain.handle('workspace:list', async (_event, options = {}) => {
     try {
       return await listWorkspaceOnDisk(options?.workspaceRoot || WORKSPACE_ROOT);
@@ -985,9 +1091,21 @@ async function runWorkspaceProbe() {
       }
       results.push({ step, ...value });
     }
-    output = { steps: results, computeRequests };
+    output = {
+      steps: results,
+      computeRequests,
+      currentTaskId: currentTask?.task_id || '',
+      currentTaskName: currentTask?.name || '',
+      openedRasterPath: openedRaster?.sourcePath || '',
+    };
   } catch (error) {
-    output = { error: describeFailure(error), computeRequests };
+    output = {
+      error: describeFailure(error),
+      computeRequests,
+      currentTaskId: currentTask?.task_id || '',
+      currentTaskName: currentTask?.name || '',
+      openedRasterPath: openedRaster?.sourcePath || '',
+    };
   }
   console.log(`WORKSPACE_RESULT ${JSON.stringify(output)}`);
   app.quit();
@@ -1051,6 +1169,7 @@ function createWindow() {
       },
     );
     sidecar?.start();
+    ensureCurrentTaskRestored().catch(() => {});
     if (OPEN_PROBE_PATH) {
       runOpenProbe();
     } else if (WORKSPACE_PROBE_PATH) {
@@ -1076,6 +1195,9 @@ app.whenReady().then(() => {
     sidecar.onStatusChange((status) => {
       console.log(`[sidecar] ${status.state}: ${status.detail}`);
       broadcastSidecarStatus(status);
+      if (status.state === 'ready' && status.port) {
+        ensureCurrentTaskRestored().catch(() => {});
+      }
     });
   }
   registerIpc();

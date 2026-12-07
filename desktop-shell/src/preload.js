@@ -38,4 +38,5 @@ contextBridge.exposeInMainWorld('rsAgent', {
   getPathForFile: (file) => webUtils.getPathForFile(file),
   onSceneOpened: (callback) => subscribe('scene:opened', callback),
   onSceneOpenFailed: (callback) => subscribe('scene:open-failed', callback),
+  onSceneCleared: (callback) => subscribe('scene:cleared', callback),
 });
