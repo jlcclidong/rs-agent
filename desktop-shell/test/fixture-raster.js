@@ -25,7 +25,8 @@ import rasterio
 from rasterio.transform import from_origin
 
 path = sys.argv[1]
-height, width = 48, 64
+height = int(sys.argv[2]) if len(sys.argv) > 2 else 48
+width = int(sys.argv[3]) if len(sys.argv) > 3 else 64
 rows = np.linspace(20, 240, height, dtype=np.float64)[:, None]
 cols = np.linspace(10, 250, width, dtype=np.float64)[None, :]
 data = np.stack([
@@ -103,11 +104,21 @@ function createReflectanceFixture(destination, options = {}) {
   return destination;
 }
 
-function createFixtureGeoTiff(destination) {
+/**
+ * 生成小尺寸三波段 GeoTIFF；默认 64×48，大图测试可显式给宽高。
+ *
+ * @param {string} destination 目标路径
+ * @param {{width?: number, height?: number}} [options]
+ */
+function createFixtureGeoTiff(destination, options = {}) {
   fs.mkdirSync(path.dirname(destination), { recursive: true });
-  const result = spawnSync(pythonPath(), ['-c', SCRIPT, destination], {
-    encoding: 'utf8',
-  });
+  const width = Number(options.width) || 64;
+  const height = Number(options.height) || 48;
+  const result = spawnSync(
+    pythonPath(),
+    ['-c', SCRIPT, destination, String(height), String(width)],
+    { encoding: 'utf8' },
+  );
   if (result.status !== 0) {
     throw new Error(`生成测试 GeoTIFF 失败：${result.stderr || result.stdout}`);
   }

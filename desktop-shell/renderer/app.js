@@ -28,6 +28,7 @@
   const modelFormError = document.getElementById('modelFormError');
   const modelSubmit = document.getElementById('modelSubmit');
   const zoomLabel = document.getElementById('zoomLabel');
+  const previewFlag = document.getElementById('previewFlag');
   const scenePlan = document.getElementById('scenePlan');
   const sceneResult = document.getElementById('sceneResult');
   const splitBtn = document.getElementById('splitBtn');
@@ -75,7 +76,6 @@
   let currentState = stateApi.DEFAULT_STATE;
   // NDVI / NDWI 共用 plan / plan-bands 状态，用指数模式决定展示哪张方案卡。
   let indexMode = 'ndvi';
-  let zoom = 100;
   let toastTimer = null;
   let sidecarStatus = null;
   // 模型只记录主进程给的已配置/未配置摘要，不在渲染进程读取密钥，也不碰 .env。
@@ -120,10 +120,21 @@
   const SAMPLE_SCENE_SRC = 'assets/scene-truecolor.png';
   const SAMPLE_RESULT_SRC = 'assets/scene-ndvi.png';
   const SAMPLE_OVERVIEW_SRC = 'assets/overview-truecolor.png';
+  const canvasViewApi = window.rsAgentCanvasView;
+  // 预览尺寸信息只用来诚实标注「预览 / 非原始分辨率」，不参与缩放计算。
+  let previewNotice = null;
 
   function clamp(value, min, max) {
     return Math.min(max, Math.max(min, value));
   }
+
+  // 缩放 / 平移 / 适应基准都集中在 canvas-view.js；左右 pane 与结果图共用。
+  const canvasView = canvasViewApi.createCanvasView({
+    viewport,
+    images: () => [scenePlan, sceneResult],
+    label: zoomLabel,
+  });
+  const ZOOM_STEP = canvasViewApi.ZOOM_STEP;
 
   function readInitialState() {
     const query = new URLSearchParams(window.location.search);
@@ -194,6 +205,7 @@
       emptyNode.hidden = showFailure || isOpenedView() || currentState !== 'empty';
     }
     updateLiveResultChrome();
+    canvasView.refresh();
   }
 
   function clearLiveResult() {
@@ -272,6 +284,7 @@
         }
         document.getElementById('viewport')?.classList.remove('is-split');
       }
+      canvasView.refresh();
       return;
     }
 
@@ -309,6 +322,7 @@
       liveResultShelf.hidden = false;
     }
     document.getElementById('viewport')?.classList.toggle('is-split', liveCompare);
+    canvasView.refresh();
   }
 
   function syncCurrentThreadName() {
@@ -652,6 +666,7 @@
     if (rightPaneMode === 'folder' && options.refresh !== false) {
       refreshFolderListing();
     }
+    canvasView.refresh();
   }
 
   function formatFileSize(value) {
@@ -1572,17 +1587,45 @@
     }
   }
 
-  function setZoom(value) {
-    zoom = clamp(Math.round(value), 50, 200);
-    const scale = zoom / 100;
-    for (const image of [scenePlan, sceneResult]) {
-      if (image) {
-        image.style.transform = `scale(${scale})`;
-      }
+  /**
+   * 记录当前预览是否被降采样，并在画井 HUD 里如实标注。
+   *
+   * 快视图默认最长边 2048 像素；更大的源影像仍会被降采样，不能让人误以为
+   * 放大后看到的是全分辨率原始像素。
+   */
+  function updatePreviewNotice(result) {
+    const preview = result?.preview || {};
+    const width = Number(preview.width);
+    const height = Number(preview.height);
+    const sourceWidth = Number(preview.sourceWidth);
+    const sourceHeight = Number(preview.sourceHeight);
+    const downsampled = Number.isFinite(width) && Number.isFinite(height)
+      && Number.isFinite(sourceWidth) && Number.isFinite(sourceHeight)
+      && width > 0 && height > 0
+      && (width < sourceWidth || height < sourceHeight);
+    previewNotice = downsampled
+      ? { width, height, sourceWidth, sourceHeight }
+      : null;
+    renderPreviewNotice();
+  }
+
+  function renderPreviewNotice() {
+    if (!previewFlag) {
+      return;
     }
-    if (zoomLabel) {
-      zoomLabel.textContent = String(zoom);
+    previewFlag.hidden = !previewNotice;
+    if (!previewNotice) {
+      previewFlag.removeAttribute('title');
+      return;
     }
+    previewFlag.textContent = '预览 · 非原始分辨率';
+    previewFlag.title = `预览 ${previewNotice.width} × ${previewNotice.height}，`
+      + `源影像 ${previewNotice.sourceWidth} × ${previewNotice.sourceHeight}`;
+  }
+
+  function fitCanvas() {
+    canvasView.fit();
+    renderPreviewNotice();
   }
 
   function closeMenus() {
@@ -1658,6 +1701,8 @@
     if (size) {
       size.textContent = '4096 × 3472';
     }
+    updatePreviewNotice(null);
+    fitCanvas();
   }
 
   function describeOpenedScene(result) {
@@ -2012,6 +2057,9 @@
       }
     }
     updateLiveResultChrome();
+    updatePreviewNotice(response);
+    fitCanvas();
+    canvasView.refresh();
     updateStatusLine();
     // 写出真实结果后，右栏自动切到核对画布。
     setRightPaneMode('canvas', { refresh: false });
@@ -2296,6 +2344,11 @@
       liveShelfVisible: visible(liveResultShelf),
       liveShelfName: liveResultName?.textContent || '',
       split: document.getElementById('viewport')?.classList.contains('is-split') || false,
+      canvas: canvasView.getState(),
+      zoomLabel: zoomLabel?.textContent || '',
+      previewNoticeVisible: Boolean(previewFlag && !previewFlag.hidden),
+      previewNoticeText: previewFlag?.textContent || '',
+      previewNoticeTitle: previewFlag?.getAttribute('title') || '',
       workspaceRoot,
       currentTaskId: taskIdOf(currentTask),
       currentTaskName: currentTask?.name || '',
@@ -2396,6 +2449,9 @@
     if (size) {
       size.textContent = details.sizeText;
     }
+    updatePreviewNotice(result);
+    fitCanvas();
+    canvasView.refresh();
   }
 
   /**
@@ -2417,7 +2473,6 @@
     body.dataset.openSourcePath = openedRaster?.sourcePath || '';
     body.dataset.viewingSourcePath = result.sourcePath || '';
     applyCanvasRaster(result);
-    setZoom(100);
     applyStateVisibility();
     setRightPaneMode('canvas', { refresh: false });
     showToast(`正在预览 ${result.fileName}（只更新画布，不改动开算来源）`);
@@ -2466,7 +2521,6 @@
     applyCanvasRaster(result);
     homeTitle.textContent = result.fileName;
     composerInput.placeholder = composerInput.dataset.scenePlaceholder || '询问这景影像';
-    setZoom(100);
     applyStateVisibility();
     setRightPaneMode('canvas', { refresh: false });
     refreshFolderListing();
@@ -2513,6 +2567,8 @@
     }
     homeTitle.textContent = '打开影像失败';
     composerInput.placeholder = '也可以先问我能做什么';
+    updatePreviewNotice(null);
+    fitCanvas();
     setRightPaneMode('canvas', { refresh: false });
     applyStateVisibility();
     showToast(`打开影像失败：${openFailure.message}`);
@@ -2622,7 +2678,7 @@
         });
         break;
       case 'fit':
-        setZoom(100);
+        fitCanvas();
         showToast('已适应画布');
         break;
       case 'reset-width':
@@ -2738,7 +2794,7 @@
   // ---------- 初始化状态 ----------
   indexMode = readInitialIndex();
   setState(readInitialState(), { updateUrl: false });
-  setZoom(100);
+  fitCanvas();
   setRightPaneMode(currentState === 'empty' ? 'folder' : 'canvas');
   renderTaskList();
   window.rsAgentWorkspaceReady = initWorkspace();
@@ -2813,10 +2869,10 @@
   });
 
   // ---------- 工具栏 / 画布 ----------
-  document.getElementById('zoomOut')?.addEventListener('click', () => setZoom(zoom - 10));
-  document.getElementById('zoomIn')?.addEventListener('click', () => setZoom(zoom + 10));
+  document.getElementById('zoomOut')?.addEventListener('click', () => canvasView.zoomBy(1 / ZOOM_STEP));
+  document.getElementById('zoomIn')?.addEventListener('click', () => canvasView.zoomBy(ZOOM_STEP));
   document.getElementById('fitBtn')?.addEventListener('click', () => {
-    setZoom(100);
+    fitCanvas();
     showToast('已适应画布');
   });
   compareBtn?.addEventListener('click', () => {
@@ -3044,6 +3100,76 @@
     runCommand(command) {
       runCommand(command);
       return probeSnapshot();
+    },
+    canvasWheel(options = {}) {
+      if (!viewport) {
+        return probeSnapshot();
+      }
+      const rect = viewport.getBoundingClientRect();
+      const offsetX = Number.isFinite(Number(options.x)) ? Number(options.x) : rect.width / 2;
+      const offsetY = Number.isFinite(Number(options.y)) ? Number(options.y) : rect.height / 2;
+      viewport.dispatchEvent(new WheelEvent('wheel', {
+        deltaY: Number(options.deltaY) || 0,
+        deltaMode: Number(options.deltaMode) || 0,
+        clientX: rect.left + offsetX,
+        clientY: rect.top + offsetY,
+        bubbles: true,
+        cancelable: true,
+      }));
+      return probeSnapshot();
+    },
+    canvasDrag(options = {}) {
+      if (!viewport) {
+        return probeSnapshot();
+      }
+      const rect = viewport.getBoundingClientRect();
+      const startX = rect.left + (Number.isFinite(Number(options.startX))
+        ? Number(options.startX) : rect.width / 2);
+      const startY = rect.top + (Number.isFinite(Number(options.startY))
+        ? Number(options.startY) : rect.height / 2);
+      const dx = Number(options.dx) || 0;
+      const dy = Number(options.dy) || 0;
+      const pointerId = 41;
+      const base = {
+        pointerId,
+        pointerType: 'mouse',
+        isPrimary: true,
+        bubbles: true,
+        cancelable: true,
+        clientX: startX,
+        clientY: startY,
+      };
+      viewport.dispatchEvent(new PointerEvent('pointerdown', {
+        ...base,
+        button: 0,
+        buttons: 1,
+      }));
+      viewport.dispatchEvent(new PointerEvent('pointermove', {
+        ...base,
+        button: 0,
+        buttons: 1,
+        clientX: startX + dx,
+        clientY: startY + dy,
+      }));
+      viewport.dispatchEvent(new PointerEvent('pointerup', {
+        ...base,
+        button: 0,
+        buttons: 0,
+        clientX: startX + dx,
+        clientY: startY + dy,
+      }));
+      return probeSnapshot();
+    },
+    canvasClick(buttonId) {
+      document.getElementById(buttonId)?.click();
+      return probeSnapshot();
+    },
+    canvasFit() {
+      fitCanvas();
+      return probeSnapshot();
+    },
+    canvasState() {
+      return canvasView.getState();
     },
     showReview(state, index) {
       openedRaster = null;

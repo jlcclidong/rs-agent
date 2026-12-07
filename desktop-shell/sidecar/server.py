@@ -1242,7 +1242,7 @@ def _preview(payload: Mapping[str, Any]) -> dict[str, Any]:
     if not source_value:
         raise RequestError("请提供 source_path 或 path")
     source = _resolve_path(source_value, field="source_path")
-    max_size = payload.get("max_size", 1024)
+    max_size = payload.get("max_size", 2048)
     max_size = _int_value(max_size, field="max_size", minimum=16)
     bands = payload.get("bands")
     if bands is not None:

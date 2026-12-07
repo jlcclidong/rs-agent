@@ -1357,6 +1357,14 @@ button.chip:hover {
   white-space: nowrap;
 }
 
+.well-hud .preview-flag {
+  margin-left: 8px;
+  padding: 0 5px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 3px;
+  color: #e8dfcf;
+}
+
 .viewport {
   flex: 1 1 auto;
   min-height: 0;
@@ -1364,6 +1372,15 @@ button.chip:hover {
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  touch-action: none;
+}
+
+.viewport.is-zoomable {
+  cursor: grab;
+}
+
+.viewport.is-panning {
+  cursor: grabbing;
 }
 
 .viewport.is-split {
@@ -1402,10 +1419,17 @@ button.chip:hover {
 .raster-hold img {
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   display: block;
   transform-origin: center center;
   transition: transform 0.16s ease-out;
+  user-select: none;
+  -webkit-user-drag: none;
+  will-change: transform;
+}
+
+.viewport.is-panning .raster-hold img {
+  transition: none;
 }
 
 .well-empty {

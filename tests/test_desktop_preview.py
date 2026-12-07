@@ -70,6 +70,25 @@ def test_preview_downsample_does_not_read_full_raster(
     assert len(calls) == before
 
 
+def test_preview_default_size_supports_canvas_zoom(tmp_path: Path) -> None:
+    """画布可放大到 4000%，默认快视图最长边应提高到 2048，而不是停在 1024。"""
+    from rs_agent.desktop.preview import DEFAULT_MAX_SIZE
+
+    assert DEFAULT_MAX_SIZE == 2048
+    path = tmp_path / "wide.tif"
+    rows, columns = 800, 2200
+    bands = np.arange(3 * rows * columns, dtype=np.uint16).reshape(3, rows, columns)
+    write_tif(path, bands)
+
+    preview = build_preview(path)
+
+    assert preview.source_width == columns
+    assert preview.width == 2048
+    assert preview.width > 1024
+    assert preview.width < columns
+    assert preview.height < preview.source_height
+
+
 def test_preview_uses_existing_overviews(tmp_path: Path) -> None:
     """存在金字塔时，预览应报告实际可用的 overview 层级。"""
     path = tmp_path / "overview.tif"

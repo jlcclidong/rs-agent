@@ -387,7 +387,10 @@ test('画布顶栏是单行紧凑芯片，缩放百分比只在画井里', () =>
   assert.ok(toolbar.includes('id="splitBtn"'));
   assert.equal(toolbar.includes('100%'), false, '缩放百分比不应夹在缩放按钮中间');
   assert.ok(html.includes('快视图 <span id="zoomLabel">100</span>% · 10 m'));
+  assert.ok(html.includes('id="previewFlag"'), '降采样快视图应有诚实标注节点');
+  assert.ok(html.includes('预览 · 非原始分辨率'));
   assert.ok(html.includes('显示拉伸不影响数据值'));
+  assert.ok(html.includes('<script src="canvas-view.js"></script>'), '缩放/平移状态应集中模块');
 
   const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
   assert.ok(app.includes("'退出分屏'"));
@@ -446,7 +449,14 @@ test('温润留白色板、紧凑芯片与示意静帧都已落地', () => {
 });
 
 test('Electron 主进程、preload 与渲染脚本语法正确', () => {
-  for (const file of ['src/main.js', 'src/preload.js', 'src/sidecar.js', 'renderer/states.js', 'renderer/app.js']) {
+  for (const file of [
+    'src/main.js',
+    'src/preload.js',
+    'src/sidecar.js',
+    'renderer/states.js',
+    'renderer/canvas-view.js',
+    'renderer/app.js',
+  ]) {
     const result = spawnSync(process.execPath, ['--check', path.join(ROOT, file)], {
       encoding: 'utf8',
     });

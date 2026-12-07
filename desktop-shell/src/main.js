@@ -23,6 +23,8 @@ const OPEN_PROBE_PATH = readArgValue('--open-probe');
 const WORKSPACE_PROBE_PATH = readArgValue('--workspace-probe');
 const SIDECAR_READY_TIMEOUT_MS = 8000;
 const PREVIEW_TIMEOUT_MS = 30000;
+// 放大核对画布时 1024 像素快视图会明显发糊；2048 只按目标尺寸读取，不整幅入内存。
+const PREVIEW_MAX_SIZE = 2048;
 const INDEX_TIMEOUT_MS = 120000;
 const CHAT_TIMEOUT_MS = 180000;
 const TASK_TIMEOUT_MS = 15000;
@@ -577,6 +579,7 @@ async function buildRasterPreview(absolute) {
     {
       source_path: absolute,
       results_dir: resultsDir,
+      max_size: PREVIEW_MAX_SIZE,
       png: true,
     },
     { timeout: PREVIEW_TIMEOUT_MS },
@@ -879,6 +882,7 @@ async function handleComputeIndex(request = {}) {
       {
         source_path: body.output_path,
         results_dir: previewDir,
+        max_size: PREVIEW_MAX_SIZE,
         png: true,
       },
       { timeout: PREVIEW_TIMEOUT_MS },
@@ -1383,6 +1387,12 @@ const PROBE_SNAPSHOT_JS = `(() => {
     liveShelfName: document.getElementById('liveResultName')?.textContent || '',
     liveOverviewVisible: visible(document.getElementById('liveOverviewResult')),
     split: document.getElementById('viewport')?.classList.contains('is-split') || false,
+    canvas: window.rsAgentProbe?.canvasState?.() || null,
+    zoomLabel: document.getElementById('zoomLabel')?.textContent || '',
+    previewNoticeVisible: Boolean(document.getElementById('previewFlag')
+      && !document.getElementById('previewFlag').hidden),
+    previewNoticeText: document.getElementById('previewFlag')?.textContent || '',
+    previewNoticeTitle: document.getElementById('previewFlag')?.getAttribute('title') || '',
     workspaceRoot: document.body.dataset.workspaceRoot || '',
     currentTaskId: document.body.dataset.taskId || '',
     currentTaskRoot: document.body.dataset.taskRoot || '',
@@ -1503,6 +1513,32 @@ async function probeStep(step) {
       snapshot: await js.executeJavaScript(
         `window.rsAgentProbe.runCommand(${JSON.stringify(step.command || '')})`,
       ),
+    };
+  }
+  if (step.type === 'canvasWheel') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.canvasWheel(${JSON.stringify(step.options || {})})`,
+      ),
+    };
+  }
+  if (step.type === 'canvasDrag') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.canvasDrag(${JSON.stringify(step.options || {})})`,
+      ),
+    };
+  }
+  if (step.type === 'canvasClick') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.canvasClick(${JSON.stringify(step.button || '')})`,
+      ),
+    };
+  }
+  if (step.type === 'canvasFit') {
+    return {
+      snapshot: await js.executeJavaScript('window.rsAgentProbe.canvasFit()'),
     };
   }
   if (step.type === 'taskCreate') {

@@ -22,7 +22,9 @@ import rasterio
 from rasterio.errors import RasterioError
 from rasterio.transform import Affine
 
-DEFAULT_MAX_SIZE = 1024
+# 画布可放大到 4000%，1024 像素的预览会明显发糊；2048 仍远小于常见
+# Sentinel-2 整景，且 build_preview 只按目标尺寸读取，不整幅读入内存。
+DEFAULT_MAX_SIZE = 2048
 DEFAULT_PERCENTILES = (2.0, 98.0)
 
 
