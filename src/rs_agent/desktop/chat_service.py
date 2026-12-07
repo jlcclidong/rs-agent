@@ -19,6 +19,11 @@ from pathlib import Path
 from typing import Any
 
 from rs_agent.agent import WRAPPED_TOOLS, model_available, resolve_model
+from rs_agent.desktop.chat_write_guard import (
+    CHAT_INDEX_PLAN_CARD_REPLY,
+    is_index_compute_request,
+    sandbox_chat_tools,
+)
 from rs_agent.desktop.conversation_context import build_agent_context
 from rs_agent.desktop.conversations import (
     ConversationMessage,
@@ -76,6 +81,8 @@ CHAT_INSTRUCTIONS = """\
 桌面对话不直接计算 NDVI、NDWI、EVI、SAVI：若用户想看植被或水体，
 先说明将给出方案卡，由用户在方案卡上确认后经本地 IndexService 开算；
 不要尝试用其它工具拼出指数结果。
+写文件工具只能把输出写成当前任务 results/ 目录下的新文件；绝不能指向输入影像、
+源文件位置或任务目录以外，也不能覆盖任何输入文件。
 像素始终在本地处理；对话会带上当前任务的文件路径和元数据，但不会上传像素。
 缺少文件、波段、输出路径或定标参数时先询问，不要猜测。
 """
@@ -270,18 +277,25 @@ def _build_model(model_name: str | None = None) -> Any:
     return OpenAIChatModel(chosen, provider=provider)
 
 
-def create_chat_agent(model: Any | None = None) -> Any:
+def create_chat_agent(model: Any | None = None, *, task: Task | None = None) -> Any:
     """构造只注册对话白名单工具的智能体。
 
-    模型检查推迟到运行时；没有凭据时仍可构造并检查工具目录。
+    传入 ``task`` 时，写文件工具会被包进当前任务的沙箱：输出只能落到该任务的
+    ``results/``，且不能覆盖输入。模型检查推迟到运行时；没有凭据时仍可构造并
+    检查工具目录。
     """
     from pydantic_ai import Agent  # noqa: PLC0415
 
+    tools = (
+        _CHAT_WRAPPED_TOOLS
+        if task is None
+        else sandbox_chat_tools(task, _CHAT_WRAPPED_TOOLS)
+    )
     return Agent(
         model,
         name="rs-agent-chat",
         instructions=CHAT_INSTRUCTIONS,
-        tools=_CHAT_WRAPPED_TOOLS,
+        tools=tools,
         defer_model_check=True,
     )
 
@@ -345,6 +359,16 @@ def run_chat_turn(
     # 用户消息先落盘；即使模型请求失败，历史里也有这条可见输入。
     append("user", text)
 
+    # 明确要求计算指数时不进入写文件工具路径，也不发起模型请求；指数仍由
+    # 方案卡确认后经本地 IndexService 执行。只提到指数名词的句子不会命中。
+    if is_index_compute_request(text):
+        updated = append("assistant", CHAT_INDEX_PLAN_CARD_REPLY)
+        return {
+            "reply": CHAT_INDEX_PLAN_CARD_REPLY,
+            "conversation": updated.to_dict(),
+            "tool_names": list(CHAT_TOOL_NAMES),
+        }
+
     try:
         layers = list_layers(task)
     except (OSError, ValueError):
@@ -358,7 +382,11 @@ def run_chat_turn(
     prompt = f"{context}\n\n用户请求：\n{text}" if context else text
 
     with proxy_environment():
-        agent = agent_factory(model_name) if agent_factory is not None else create_chat_agent(_build_model(model_name))
+        agent = (
+            agent_factory(model_name)
+            if agent_factory is not None
+            else create_chat_agent(_build_model(model_name), task=task)
+        )
         result = agent.run_sync(prompt, message_history=history)
     output = result.output
     reply = output if isinstance(output, str) else str(output)
