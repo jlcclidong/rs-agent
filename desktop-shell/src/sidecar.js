@@ -190,11 +190,16 @@ function createSidecar(options = {}) {
     emit({ state: 'starting', ok: false, port: null, detail: '正在启动本地计算服务' });
 
     let proc;
+    const spawnOptions = { stdio: ['ignore', 'pipe', 'pipe'] };
+    if (options.env && typeof options.env === 'object') {
+      // 主进程显式传入已规范化的代理环境，确保 sidecar 与请求侧看到同一份值。
+      spawnOptions.env = options.env;
+    }
     try {
       proc = spawnImpl(
         pythonPath,
         [scriptPath, '--host', '127.0.0.1', '--port', '0'],
-        { stdio: ['ignore', 'pipe', 'pipe'] },
+        spawnOptions,
       );
     } catch (err) {
       fail(`本地计算服务启动失败：${err.message}；界面继续以静态预览运行`);

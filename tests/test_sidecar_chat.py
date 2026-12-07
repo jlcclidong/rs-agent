@@ -29,6 +29,23 @@ class _MockHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length).decode("utf-8"))
         type(self).requests.append(payload)
+        model = str(payload.get("model", ""))
+        if ":" in model:
+            data = json.dumps(
+                {
+                    "error": {
+                        "message": f"The model `{model}` does not exist",
+                        "type": "invalid_request_error",
+                        "code": "model_not_found",
+                    }
+                }
+            ).encode("utf-8")
+            self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         body = {
             "id": "chatcmpl-sidecar",
             "object": "chat.completion",
@@ -100,7 +117,7 @@ def test_sidecar_agent_chat_sends_and_writes_history(tmp_path: Path) -> None:
         **os.environ,
         "PYTHONUNBUFFERED": "1",
         "PYDANTIC_AI_NO_BANNER": "1",
-        "MODEL": "mock-model",
+        "MODEL": "openai-chat:mock-model",
         "OPENAI_BASE_URL": f"http://127.0.0.1:{port}/v1",
         "OPENAI_API_KEY": f"sk-test-{uuid.uuid4().hex}",
         "RSAGENT_USE_SYSTEM_PROXY": "0",
@@ -157,6 +174,7 @@ def test_sidecar_agent_chat_sends_and_writes_history(tmp_path: Path) -> None:
             "sidecar mock 回复",
         ]
         assert len(_MockHandler.requests) == 1
+        assert _MockHandler.requests[0]["model"] == "mock-model"
     finally:
         proc.terminate()
         try:

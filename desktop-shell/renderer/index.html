@@ -482,7 +482,7 @@
             <input id="modelProxyCheck" name="useSystemProxy" type="checkbox" />
             <span>使用系统代理</span>
           </label>
-          <p class="field-hint">这是环境变量代理开关，不是 GNOME 系统代理；socks:// 会自动改写为 http://。</p>
+          <p class="field-hint">这是环境变量代理开关，不是 GNOME 系统代理；只有当前进程确实存在 http_proxy / https_proxy / ALL_PROXY 时才生效，没有时不会伪造代理。socks:// 会自动改写为 http://。</p>
 
           <p class="field-hint" id="modelConfigPath"></p>
           <p class="field-error" id="modelFormError" hidden></p>

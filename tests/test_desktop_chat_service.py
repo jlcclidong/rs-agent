@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,7 +20,10 @@ from rs_agent.desktop.chat_service import (
     CHAT_TOOL_NAMES,
     ChatNotConfigured,
     create_chat_agent,
+    model_identifier_for_request,
+    proxy_environment,
     run_chat_turn,
+    safe_error_message,
 )
 from rs_agent.desktop.conversation_context import build_agent_context
 from rs_agent.desktop.conversations import (
@@ -38,6 +42,24 @@ class _MockOpenAIHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length).decode("utf-8"))
         type(self).requests.append({"path": self.path, "payload": payload})
+        model = str(payload.get("model", ""))
+        if ":" in model:
+            # 模拟真实接口拒绝带提供方前缀的标识，钉住“带前缀失败、去前缀成功”。
+            data = json.dumps(
+                {
+                    "error": {
+                        "message": f"The model `{model}` does not exist",
+                        "type": "invalid_request_error",
+                        "code": "model_not_found",
+                    }
+                }
+            ).encode("utf-8")
+            self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         body = {
             "id": "chatcmpl-mock",
             "object": "chat.completion",
@@ -145,6 +167,84 @@ def test_mock_chat_is_sent_and_history_persisted(
         task.conversations_dir / f"{conversation.conversation_id}.json"
     ).read_text(encoding="utf-8")
     assert "sk-test-" not in stored
+
+
+def test_model_provider_prefix_is_stripped_before_mock_request(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_openai: type[_MockOpenAIHandler],
+) -> None:
+    """带 openai-chat: 前缀时请求体只发去掉前缀的标识。"""
+    monkeypatch.setenv("MODEL", "openai-chat:mock-model")
+    task = create_task(tmp_path, "前缀任务", task_id="chat-prefix")
+    conversation = create_conversation(task, title="前缀对话")
+
+    result = run_chat_turn(task, conversation.conversation_id, "请确认前缀已剥离")
+
+    assert result["reply"].startswith("收到。")
+    assert len(mock_openai.requests) == 1
+    assert mock_openai.requests[0]["payload"]["model"] == "mock-model"
+
+
+def test_model_identifier_helper_only_strips_leading_scheme() -> None:
+    """只去掉开头一段 scheme:，不误伤模型名中间的冒号。"""
+    assert model_identifier_for_request("openai-chat:deepseek-chat") == "deepseek-chat"
+    assert model_identifier_for_request("openai:gpt-4.1") == "gpt-4.1"
+    assert model_identifier_for_request("deepseek-chat") == "deepseek-chat"
+    assert model_identifier_for_request("ollama:llama3:8b") == "llama3:8b"
+
+
+def test_system_proxy_is_normalized_only_when_environment_has_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """开关打开时，请求期间能看到规范化代理；没有变量时上下文不假启用。"""
+    seen: list[dict[str, str]] = []
+
+    class FakeResult:
+        output = "完成"
+
+    class FakeAgent:
+        def run_sync(self, prompt: str, **kwargs: object) -> FakeResult:
+            seen.append(dict(os.environ))
+            return FakeResult()
+
+    monkeypatch.setenv("RSAGENT_USE_SYSTEM_PROXY", "1")
+    monkeypatch.setenv("ALL_PROXY", "socks://127.0.0.1:7890/")
+    task = create_task(tmp_path, "代理任务", task_id="chat-proxy")
+    conversation = create_conversation(task)
+
+    run_chat_turn(
+        task,
+        conversation.conversation_id,
+        "代理测试",
+        agent_factory=lambda _name: FakeAgent(),
+    )
+
+    assert seen
+    assert seen[0]["ALL_PROXY"] == "http://127.0.0.1:7890/"
+
+    empty_env: dict[str, str] = {}
+    with proxy_environment(empty_env, enabled=True) as active:
+        assert active is False
+        assert not any(name in empty_env for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"))
+
+
+def test_unsupported_model_error_is_actionable_and_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """404/UnsupportedModel 给出可行动中文，且不回显假密钥。"""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-secret-value")
+    message = safe_error_message(
+        RuntimeError(
+            "UnsupportedModel: status_code: 404, model_name: openai-chat:missing, "
+            "body: {'error': {'message': 'The model does not exist'}} "
+            "api_key=sk-test-secret-value"
+        )
+    )
+    assert "前缀" in message
+    assert "openai-chat" in message
+    assert "sk-test-secret-value" not in message
+    assert "UnsupportedModel" not in message
 
 
 def test_chat_without_model_never_calls_network(

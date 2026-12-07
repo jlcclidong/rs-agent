@@ -196,6 +196,24 @@ def use_system_proxy(environ: Mapping[str, str] | None = None) -> bool:
     return value in {"1", "true", "yes", "on"}
 
 
+def detect_proxy_environment(
+    environ: Mapping[str, str] | None = None,
+) -> dict[str, str]:
+    """返回当前环境里真实存在、且已规范化的代理变量。
+
+    只读取既有代理变量，不猜测桌面系统设置。返回空字典表示没有可注入的
+    代理；调用方应据此诚实提示，而不是把开关显示成已经生效。值里可能含
+    账号密码，调用方不得打印或写入日志。
+    """
+    environment = os.environ if environ is None else environ
+    values: dict[str, str] = {}
+    for name in PROXY_ENVIRONMENT_NAMES:
+        value = str(environment.get(name, "") or "").strip()
+        if value:
+            values[name] = normalize_proxy_url(value)
+    return values
+
+
 def normalize_proxy_url(url: str) -> str:
     """把 httpx 默认不支持的 socks 代理改成同主机同端口的 http 代理。
 

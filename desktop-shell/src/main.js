@@ -10,6 +10,7 @@ const { defaultWorkspaceRoot } = require('./workspace');
 const {
   loadStartupEnvironment,
   modelSummary,
+  proxyEnvironment,
   readModelConfigValues,
   modelConfigPath: modelConfigPathForUserData,
   safeConfigErrorMessage,
@@ -1055,6 +1056,9 @@ function registerIpc() {
         ok: true,
         configPath: body.env_path || modelConfigPath,
         config: body.config || modelSummary(process.env),
+        // sidecar 只在真实检测到代理变量时给 proxy_active；warning 用于诚实提示。
+        proxyActive: body.proxy_active === true,
+        warning: typeof body.warning === 'string' ? body.warning : '',
       };
     } catch (error) {
       return { ok: false, message: safeConfigErrorMessage(error) };
@@ -1777,7 +1781,11 @@ app.whenReady().then(() => {
 
   Menu.setApplicationMenu(null);
   if (!SMOKE_TEST) {
-    sidecar = createSidecar({ pythonPath: resolvePython() });
+    // 只注入本进程真实存在的代理变量；没有代理时不伪造任何值。
+    sidecar = createSidecar({
+      pythonPath: resolvePython(),
+      env: { ...process.env, ...proxyEnvironment(process.env) },
+    });
     sidecar.onStatusChange((status) => {
       console.log(`[sidecar] ${status.state}: ${status.detail}`);
       broadcastSidecarStatus(status);

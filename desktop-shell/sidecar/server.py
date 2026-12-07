@@ -661,11 +661,24 @@ def _save_model_config(payload: Mapping[str, Any]) -> dict[str, Any]:
             modules["safe_config_error_message"](exc, os.environ),
             code="config_save_failed",
         ) from exc
-    return {
+
+    # 开关只对进程里真实存在的代理变量生效；没有变量时如实提示，
+    # 不把“已保存开关”说成代理已经启用。
+    from rs_agent.desktop.env import detect_proxy_environment  # noqa: PLC0415
+
+    proxy_active = bool(detect_proxy_environment(os.environ))
+    response = {
         "ok": True,
         "env_path": str(target),
         "config": config.as_dialog_payload(),
+        "proxy_active": bool(use_proxy and proxy_active),
     }
+    if use_proxy and not proxy_active:
+        response["warning"] = (
+            "当前环境未检测到可用的系统代理变量；已保存开关，"
+            "但对话请求不会使用虚假代理。请关闭开关或改用接口可达的网络。"
+        )
+    return response
 
 
 def _task_endpoint(pathname: str, payload: Mapping[str, Any]) -> dict[str, Any]:

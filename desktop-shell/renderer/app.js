@@ -714,9 +714,15 @@
       applyModelSummary(response.config);
       fillModelForm(response.config, response.configPath, '');
       closeModelConfig();
-      showToast(modelConfigured
-        ? '模型配置已保存；离线本地计算仍可用'
-        : '模型标识已清空，发送已禁用；本地计算仍可用');
+      const warning = typeof response.warning === 'string' ? response.warning.trim() : '';
+      if (warning) {
+        // 开关已落盘但缺少真实代理变量时，必须把“未生效”说清楚。
+        showToast(warning);
+      } else {
+        showToast(modelConfigured
+          ? '模型配置已保存；离线本地计算仍可用'
+          : '模型标识已清空，发送已禁用；本地计算仍可用');
+      }
       return true;
     } catch (error) {
       showModelFormError(error?.message || '保存模型配置失败。');

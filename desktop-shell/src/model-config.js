@@ -177,8 +177,24 @@ function normalizeProxyUrl(url) {
   if (!parsed.protocol.toLowerCase().startsWith('socks')) {
     return text;
   }
-  parsed.protocol = 'http:';
-  return parsed.toString();
+  // URL 对象不支持把 socks* 直接改成 http，手动替换 scheme，保留凭证、主机和端口。
+  const colon = text.indexOf(':');
+  return colon >= 0 ? `http:${text.slice(colon + 1)}` : text;
+}
+
+/**
+ * 只提取当前进程里真实存在的代理变量，并把 socks* 规范化为 http。
+ * 空对象表示无法可靠注入代理，调用方不得把它当作“已启用”。
+ */
+function proxyEnvironment(environ = process.env) {
+  const values = {};
+  for (const name of PROXY_ENVIRONMENT_NAMES) {
+    const value = String(environ[name] || '').trim();
+    if (value) {
+      values[name] = normalizeProxyUrl(value);
+    }
+  }
+  return values;
 }
 
 function safeConfigErrorMessage(error, environ = process.env) {
@@ -217,6 +233,7 @@ module.exports = {
   readModelConfigValues,
   modelConfigPath,
   proxyEnabled,
+  proxyEnvironment,
   normalizeProxyUrl,
   safeConfigErrorMessage,
 };

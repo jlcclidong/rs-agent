@@ -27,7 +27,7 @@ from rs_agent.desktop.conversations import (
 )
 from rs_agent.desktop.env import (
     PROXY_ENVIRONMENT_NAMES,
-    normalize_proxy_url,
+    detect_proxy_environment,
     use_system_proxy,
 )
 from rs_agent.desktop.tasks import Task, list_layers
@@ -114,22 +114,25 @@ def proxy_environment(
     """在模型请求期间应用代理策略，结束后恢复原环境变量。
 
     默认不使用系统代理，从而避免 ``ALL_PROXY=socks://...`` 被 httpx 当成
-    不支持的 scheme。用户明确选择使用系统代理时，把 socks 地址改写成同主机
-    同端口的 http 地址；整个过程只处理环境变量，不记录或展示密钥。
+    不支持的 scheme。用户明确选择使用系统代理时，只应用当前环境里真实存在
+    的代理变量，并把 socks 地址改写成同主机同端口的 http 地址。若没有任何
+    代理变量，上下文产出的 ``active`` 为 False，表示开关并未真正生效。
+    整个过程只处理环境变量，不记录或展示密钥。
     """
     environment = os.environ if environ is None else environ
     allow_proxy = use_system_proxy(environment) if enabled is None else bool(enabled)
     saved = {name: environment.get(name) for name in PROXY_ENVIRONMENT_NAMES}
+    active = False
     try:
         if allow_proxy:
-            for name in PROXY_ENVIRONMENT_NAMES:
-                value = environment.get(name)
-                if value:
-                    environment[name] = normalize_proxy_url(value)
+            proxy_values = detect_proxy_environment(environment)
+            for name, value in proxy_values.items():
+                environment[name] = value
+            active = bool(proxy_values)
         else:
             for name in PROXY_ENVIRONMENT_NAMES:
                 environment.pop(name, None)
-        yield allow_proxy
+        yield active
     finally:
         for name, value in saved.items():
             if value is None:
@@ -186,6 +189,21 @@ def safe_error_message(exc: BaseException) -> str:
             "无法连接代理服务器。请检查代理地址和端口，或在「编辑 → 模型配置…」中"
             "关闭“使用系统代理”后重试。"
         )
+    if (
+        "unsupportedmodel" in lowered
+        or "unsupported model" in lowered
+        or "model_not_found" in lowered
+        or "model not found" in lowered
+        or "invalid model" in lowered
+        or "no such model" in lowered
+        or ("404" in lowered and "model" in lowered)
+        or ("does not exist" in lowered and "model" in lowered)
+    ):
+        return (
+            "模型接口不接受当前模型标识。请去掉 openai-chat: 一类提供方前缀，"
+            "并确认模型标识与当前接口支持的模型一致；然后在「编辑 → 模型配置…」"
+            "中保存配置后重试。"
+        )
     if "timed out" in lowered or "timeout" in lowered:
         return "模型接口请求超时。请检查网络、接口地址和代理设置后重试。"
     if any(
@@ -221,13 +239,27 @@ class ChatNotConfigured(RuntimeError):
     """没有可用于发送的模型标识。"""
 
 
-def _build_model(model_name: str | None = None) -> Any:
-    """按当前进程环境构造 OpenAI 兼容模型，不在 import 时联网。"""
+# 只剥离开头的 ``scheme:`` 一次，保留 ``llama3:8b`` 这类中间冒号。
+_MODEL_SCHEME_PREFIX = re.compile(r"^[A-Za-z][A-Za-z0-9+._-]*:")
+
+
+def model_identifier_for_request(model_name: str | None = None) -> str:
+    """返回真正发给 OpenAI 兼容接口的模型标识。
+
+    用户配置里的 ``MODEL`` 可能带 ``openai-chat:`` 一类提供方前缀；落盘和
+    界面仍保留原值，只在构造请求模型时去掉开头的一段 ``scheme:``。
+    """
     chosen = resolve_model(model_name)
     if not chosen:
         raise ChatNotConfigured(
             "未配置 MODEL，无法开始对话。请在「编辑 → 模型配置…」中填写模型标识。"
         )
+    return _MODEL_SCHEME_PREFIX.sub("", chosen, count=1).strip() or chosen
+
+
+def _build_model(model_name: str | None = None) -> Any:
+    """按当前进程环境构造 OpenAI 兼容模型，不在 import 时联网。"""
+    chosen = model_identifier_for_request(model_name)
 
     from pydantic_ai.models.openai import OpenAIChatModel  # noqa: PLC0415
     from pydantic_ai.providers.openai import OpenAIProvider  # noqa: PLC0415
@@ -348,6 +380,7 @@ __all__ = [
     "ChatNotConfigured",
     "conversation_history_to_messages",
     "create_chat_agent",
+    "model_identifier_for_request",
     "proxy_environment",
     "run_chat_turn",
     "safe_error_message",

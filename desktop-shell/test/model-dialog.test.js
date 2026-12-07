@@ -53,6 +53,12 @@ async function runModelProbe({ work, modelEnv, steps }) {
   delete env.OPENAI_BASE_URL;
   delete env.OPENAI_API_KEY;
   delete env.RSAGENT_USE_SYSTEM_PROXY;
+  for (const name of [
+    'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY',
+    'http_proxy', 'https_proxy', 'all_proxy',
+  ]) {
+    delete env[name];
+  }
 
   const code = await launch({
     appPath: ROOT,
@@ -159,6 +165,38 @@ test('隐藏窗：未配置禁用发送，保存后状态诚实，清空 MODEL �
   const infoAfterClear = steps[6].info;
   assert.equal(infoAfterClear.model.configured, false);
   assert.equal(JSON.stringify(infoAfterClear).includes('sk-test-old'), false);
+});
+
+test('隐藏窗：无代理变量时开启系统代理给出诚实提示', {
+  timeout: 180000,
+}, async (t) => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-model-proxy-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const modelEnv = path.join(work, 'user-config', 'config', 'model.env');
+
+  const run = await runModelProbe({
+    work,
+    modelEnv,
+    steps: [{
+      type: 'modelDialogSave',
+      config: {
+        model: 'fake:model',
+        baseUrl: 'https://example.invalid/v1',
+        apiKey: 'sk-test-proxy',
+        useSystemProxy: true,
+      },
+    }],
+  });
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const saved = run.payload.steps[0];
+  assert.equal(saved.modelConfigured, true);
+  assert.match(saved.toastText, /未检测到可用的系统代理变量/);
+  assert.match(saved.toastText, /不会使用虚假代理/);
+  assert.equal(saved.toastText.includes('sk-test-proxy'), false, '提示不能回显密钥');
+  const text = fs.readFileSync(modelEnv, 'utf8');
+  assert.match(text, /RSAGENT_USE_SYSTEM_PROXY=1/, '开关本身仍应如实落盘');
+  assert.equal(/^(HTTP|HTTPS|ALL)_PROXY=/m.test(text), false, '不能伪造代理变量');
 });
 
 test('隐藏窗：启动读取用户目录配置，已保存配置也算已配置', {

@@ -16,6 +16,7 @@ const { spawn } = require('node:child_process');
 const {
   loadStartupEnvironment,
   modelSummary,
+  proxyEnvironment,
   readModelConfigValues,
 } = require('../src/model-config');
 const { postJson } = require('../src/sidecar-client');
@@ -136,13 +137,34 @@ test('对话框回填值不含密钥，只给是否已配置', () => {
   }
 });
 
+test('代理环境只规范化真实存在的变量，没有变量时为空', () => {
+  assert.deepEqual(proxyEnvironment({}), {});
+  const values = proxyEnvironment({
+    ALL_PROXY: 'socks5://127.0.0.1:1080',
+    HTTP_PROXY: 'http://127.0.0.1:7890/',
+    NO_PROXY: 'localhost',
+  });
+  assert.equal(values.ALL_PROXY, 'http://127.0.0.1:1080');
+  assert.equal(values.HTTP_PROXY, 'http://127.0.0.1:7890/');
+  assert.equal('NO_PROXY' in values, false);
+  assert.equal(JSON.stringify(values).includes('socks'), false);
+});
+
 test('sidecar 模型配置接口写用户目录、0600、空密钥不覆盖、可清空 MODEL', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-model-sidecar-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const envPath = path.join(dir, 'config', 'model.env');
+  const sidecarEnv = { ...process.env, OPENAI_API_KEY: '' };
+  // 隔离真实桌面代理，确保“无代理变量”分支可复现。
+  for (const name of [
+    'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY',
+    'http_proxy', 'https_proxy', 'all_proxy',
+  ]) {
+    delete sidecarEnv[name];
+  }
   const proc = spawn(pythonPath(), [SIDECAR, '--host', '127.0.0.1', '--port', '0'], {
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, OPENAI_API_KEY: '' },
+    env: sidecarEnv,
   });
   t.after(() => {
     if (!proc.killed) {
@@ -185,4 +207,17 @@ test('sidecar 模型配置接口写用户目录、0600、空密钥不覆盖、�
   assert.equal(loaded.body.config.configured, false);
   assert.equal(loaded.body.config.apiKeyConfigured, true);
   assert.equal(JSON.stringify(loaded.body).includes('sk-test-old'), false);
+
+  const proxyOn = await postJson(listening.port, '/config/model/save', {
+    env_path: envPath,
+    model: 'fake:proxy',
+    base_url: 'https://example.invalid/v1',
+    api_key: '',
+    use_system_proxy: true,
+  }, { timeout: 5000 });
+  assert.equal(proxyOn.body.ok, true);
+  assert.equal(proxyOn.body.proxy_active, false, '没有代理变量时不能标记为生效');
+  assert.match(proxyOn.body.warning, /未检测到可用的系统代理变量/);
+  assert.match(proxyOn.body.warning, /不会使用虚假代理/);
+  assert.equal(JSON.stringify(proxyOn.body).includes('sk-test-old'), false);
 });

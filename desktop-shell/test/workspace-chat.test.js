@@ -58,6 +58,22 @@ function startMockOpenAI(reply) {
         payload = {};
       }
       requests.push({ url: req.url, payload });
+      if (String(payload.model || '').includes(':')) {
+        // 与真实接口一致：带提供方前缀的标识会被拒绝，钉住去前缀行为。
+        const error = JSON.stringify({
+          error: {
+            message: `The model \`${payload.model}\` does not exist`,
+            type: 'invalid_request_error',
+            code: 'model_not_found',
+          },
+        });
+        res.writeHead(404, {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(error),
+        });
+        res.end(error);
+        return;
+      }
       const data = JSON.stringify({
         id: 'chatcmpl-desktop-mock',
         object: 'chat.completion',
@@ -127,7 +143,8 @@ async function runWorkspace(steps, options = {}) {
 
 function mockEnv(mockUrl) {
   return {
-    MODEL: 'mock-model',
+    // 桌面配置允许带提供方前缀；请求侧应只发送剥离后的标识。
+    MODEL: 'openai-chat:mock-model',
     OPENAI_BASE_URL: mockUrl,
     OPENAI_API_KEY: `sk-test-${randomUUID()}`,
     RSAGENT_USE_SYSTEM_PROXY: '0',
@@ -192,6 +209,8 @@ test('隐藏窗：方案卡先于 LLM，非指数对话经 mock 真发并按对�
   const chat = steps[6].snapshot;
   assert.equal(steps[7].chatRequests.length, 1, '非指数输入应经 sidecar 真发');
   assert.equal(steps[7].chatRequests[0].message, '请说明这个任务适合做什么');
+  assert.equal(mock.requests.length, 1);
+  assert.equal(mock.requests[0].payload.model, 'mock-model', '请求体应去掉 openai-chat: 前缀');
   assert.match(chat.liveText, /mock 回复：这里只说明任务用途/);
   assert.equal(chat.openState, 'opened', '对话不能清掉已打开影像');
   assert.equal(chat.hasLiveResult, true, '对话不能清掉已有结果');
