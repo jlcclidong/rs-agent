@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('rsAgent', {
   // 打开真实影像：菜单走系统对话框；openRaster 供拖放与隐藏窗测试跳过对话框。
   openRasterDialog: () => ipcRenderer.invoke('scene:open-dialog'),
   openRaster: (absolutePath) => ipcRenderer.invoke('scene:open-raster', absolutePath),
+  // 文件夹点选只预览：走独立的 IPC，不改主进程的开算来源。
+  previewRaster: (absolutePath) => ipcRenderer.invoke('scene:preview-raster', absolutePath),
   // 方案卡确认后由渲染进程调用；主进程会再次检查影像已打开和 confirmed 标记。
   computeIndex: (request) => ipcRenderer.invoke('index:compute', request),
   // 工作区 / 任务 / 对话：主进程只转发 sidecar DTO，任务落盘由 Python 完成。
@@ -35,6 +37,9 @@ contextBridge.exposeInMainWorld('rsAgent', {
   listConversations: (taskRoot) => ipcRenderer.invoke('conversation:list', taskRoot),
   getConversation: (taskRoot, conversationId) =>
     ipcRenderer.invoke('conversation:get', { taskRoot, conversationId }),
+  listTaskLayers: (taskRoot) => ipcRenderer.invoke('layer:list', { taskRoot }),
+  registerLayer: (taskRoot, path, options) =>
+    ipcRenderer.invoke('layer:register', { taskRoot, path, ...(options || {}) }),
   getPathForFile: (file) => webUtils.getPathForFile(file),
   onSceneOpened: (callback) => subscribe('scene:opened', callback),
   onSceneOpenFailed: (callback) => subscribe('scene:open-failed', callback),

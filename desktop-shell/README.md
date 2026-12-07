@@ -5,7 +5,8 @@
 本版包含：
 
 - 菜单只有「文件 | 编辑 | 视图 | 帮助」，不再有「指数」菜单；
-- 三栏工作区：任务与对话列表 | 对话（第一工作区）| 核对画布与数据架；
+- 三栏工作区：任务与对话列表 | 对话（第一工作区）| 文件夹 / 核对画布分段；
+- 右栏一次只显示一个全高视图，用分段控件在「文件夹」和「核对画布」间切换；
 - 左栏任务像文件夹一样可展开，展开后只挂对话，不挂影像；
 - 先给可执行方案，确认后再开算；
 - 方案卡先写数据、指数、波段、云掩膜四项决策，公式与还原细节收进「计算细节」；
@@ -48,7 +49,7 @@ npm start
 2. `POST /scene/open`，请求体为 `{"path":"/abs/foo.tif"}`；
 3. 在应用 `userData/previews/<会话ID>/open-<序号>-<时间戳>/` 下创建本次打开专用的 `results_dir`；
 4. `POST /preview`，请求体为 `{"source_path":"/abs/foo.tif","results_dir":"...","png":true}`；预览 GeoTIFF 和 PNG 都是新文件，不覆盖源影像；
-5. 把 sidecar 返回的 PNG 读成 `data:image/png;base64,...`，广播给渲染进程更新画布和数据架。
+5. 把 sidecar 返回的 PNG 读成 `data:image/png;base64,...`，广播给渲染进程更新画布与来源信息。
 
 这一步只预览，不调用 `/index/compute`，也不发送 `roles_confirmed`。打开失败（路径不存在、`raster_unreadable`、sidecar 未就绪或预览失败）时，画布显示「未能打开影像」并给出原因，不会回退成长春示意静帧。
 
@@ -65,7 +66,7 @@ npm start
 3. 只有用户点主按钮时，渲染进程才通过 `rsAgent.computeIndex()` 请求主进程，主进程再 `POST /index/compute`；
 4. 主进程显式把 `roles_confirmed` 设为 JSON 布尔 `true`，并使用已打开影像的绝对路径和用户确认的波段号；
 5. 计算与结果预览都显式传入本轮唯一的 `results_dir`（`userData/previews/<会话ID>/compute-<序号>-<时间戳>/`），输出新 GeoTIFF，不覆盖源影像；
-6. 成功后，结果卡的有效像元、最小/最大、均值、标准差和输出路径都来自这次计算结果；画布、总览和数据架改用本次结果经 `POST /preview`（`png: true`）生成的真实 PNG。
+6. 成功后，结果卡的有效像元、最小/最大、均值、标准差和输出路径都来自这次计算结果；画布与总览改用本次结果经 `POST /preview`（`png: true`）生成的真实 PNG，右栏自动切到「核对画布」。
 
 没有点确认、或还没有打开真实影像时，主进程只返回停问，不访问 sidecar。整数 DN 缺少已确认的 `scale`/`offset`、不同 CRS、缺蓝光的 EVI 等 `NeedsInput` 会直接在对话里展示，不会暗降为 NDVI，也不会写出假结果。NDVI 结果卡使用「绿度代理」措辞，不把它说成植被覆盖度百分比。
 
@@ -87,7 +88,16 @@ Electron **不用** `app.getPath('userData')`（通常 `~/.config/rs-agent-deskt
 - 左栏可滚动列出工作区内多个任务；任务行像文件夹，展开后只显示该任务的对话。当前任务和当前对话分别高亮。
 - 「＋ 新对话 / 新建对话」只对当前任务调用 `conversations.create_conversation`；它**不会**清掉已打开影像、结果或右侧画布。切换任务时对话列表跟着换，旧任务的影像会从画布清掉；主进程同时清空 `openedRaster`，不会拿上一个任务的影像继续开算。
 - 启动时先恢复当前任务：`recent-tasks.json` 中仍位于当前工作区且 `task.json` 可读的最近一项优先，否则选工作区列表里最近创建的任务；工作区为空才保持无当前任务。左栏会选中并高亮同一个任务。
-- 没有任务时打开影像，主进程先经 sidecar 建「未命名任务」，再走 `/scene/open` → `/preview`；已有任务（含启动恢复的任务）时打开影像不会新建第二个任务。工作区根不会作为 `extra_roots` 传给图层扫描。
+- 没有任务时打开影像，主进程先经 sidecar 建「未命名任务」，再走 `/scene/open` → `/preview`；已有任务（含启动恢复的任务）时打开影像不会新建第二个任务，只把影像 `register_layer` 进当前任务；追加第二景不会清空该任务已有真结果或对话。工作区根不会作为 `extra_roots` 传给图层扫描。
+
+### 右栏文件夹与核对画布（切片 A3）
+
+- 右栏用分段控件在「文件夹」和「核对画布」两个全高视图间切换，一次只显示一个；旧的底部常驻数据架已移除，画布底部只保留「查看任务文件夹」。
+- 文件夹页按当前任务的 `input/`、`results/`、`reports/` 列真实文件；`reports/` 可以为空组。没有任务或空的「未命名任务」默认停在真实文件夹空态，不编造假文件，也不拿空画布撑满。
+- 切换任务时右栏重新列出新当前任务的文件夹，同时清掉上一任务的画布、预览与主进程 `openedRaster`；新对话仍不清影像和结果。
+- 文件夹里点选影像只经 sidecar `/scene/open` + `/preview` 生成预览并自动切到「核对画布」；它**不是**「设为计算来源」，不会写入主进程 `openedRaster`，也不会进入 `/index/compute` 的开算路径。
+- 开算来源仍只来自「文件 → 打开影像…」后在方案卡上确认；成功写出真实结果后右栏自动切到核对画布。本切片计算结果仍写到 `userData/previews`，文件夹页只列任务目录里真实存在的结果文件，不扫描预览缓存。
+- sidecar 新增 `POST /layer/list` 与 `POST /layer/register`：前者返回图层注册表和三类目录的真实文件，后者调用 `tasks.register_layer`，只登记路径，不复制、移动或覆盖原始影像。打开任务时可用已有的 `register_discovered_layers` 补登记任务 `input/results` 中未登记的 GeoTIFF，范围不含工作区根和预览缓存。
 
 主进程、preload 与渲染进程只传递 sidecar DTO，不写 `task.json`、`layers.json` 或对话文件。sidecar 在 `ThreadingHTTPServer` 外围用一把全局任务写锁串行化任务 JSON 的读改写。
 
@@ -153,7 +163,7 @@ RS_AGENT_SHELL_STATE=compare npm start
 
 在 `desktop-shell/` 下用隐藏窗口或正常启动逐态核对。建议先看结构，再看细节：
 
-1. **01-empty.png（空态）**：左栏只有「+ 新对话」「任务」和一句空态说明，没有假历史；中栏标题「新对话」，正文「打开一景影像，开始核对」；作曲框占位「也可以先问我能做什么」；右栏画井里只有「打开影像后，这里用来预览画面、核对计算结果。」；数据架写「还没有图层。打开 GeoTIFF 后会出现在这里。」；窗底按真实模型 / 服务状态显示「未配置模型 · 本地计算服务未就绪」或「未配置模型，可用离线指数指令 · 本地计算服务已连接」。
+1. **01-empty.png（空态）**：左栏只有「+ 新对话」「任务」和一句空态说明，没有假历史；中栏标题「新对话」，正文「打开一景影像，开始核对」；作曲框占位「也可以先问我能做什么」；右栏默认停在「文件夹」页并显示真实空态「还没有任务。新建任务，或打开一景影像开始；这里会列出任务的 input、results 与 reports 文件。」；窗底按真实模型 / 服务状态显示「未配置模型 · 本地计算服务未就绪」或「未配置模型，可用离线指数指令 · 本地计算服务已连接」。
 2. **02-nomodel.png（未配置模型）**：左栏仍只有空态说明，不展示与磁盘任务无关的示意历史；中栏说明已打开 `S2L2A_20260918_Changchun.tif` 且「当前未配置对话模型」；作曲框上方出现「看看植被情况」「看看水体」；右栏显示真彩长春示意图、「真彩 · 源影像」、`拉伸 · 线性 2-98%`、`真彩 · B4/B3/B2`；窗底显示「未配置模型，可用离线指数指令 · 本地计算服务已连接 · 已打开影像」（服务未就绪时如实写未就绪）。
 3. **03-plan.png（方案确认）**：中栏先给 NDVI 方案；方案卡四行决策为数据、指数、波段、云掩膜；「计算细节」默认折叠，里面才有公式、DN 还原、`QUANTIFICATION_VALUE`、NoData 和输出路径；主按钮「按 NDVI 开算」，旁边弱文本「调整波段」；下方一行「若要换一种算法，直接在下面说即可。」。
 4. **03b-plan-bands.png**：在方案卡下出现「调整波段」面板，红光默认 `B4（665 nm，第 3 波段）`，近红外默认 `B8（842 nm，第 4 波段）`。
@@ -333,7 +343,13 @@ POST /task/create         {"workspace_root?": "/abs/workspace","name":"任务名
   -> {"ok":true,"workspace_root":"...","task":{...},"conversations":[]}
 
 POST /workspace/open      {"task_dir":"/abs/workspace/<task_id>"}
-  -> {"ok":true,"task":{...},"conversations":[...],"layers":[...],"warnings":[]}
+  -> {"ok":true,"task":{...},"conversations":[...],"layers":[...],"files_by_kind":{...},"warnings":[]}
+
+POST /layer/list          {"task_root":"/abs/task"}
+  -> {"ok":true,"task":{...},"layers":[...],"files_by_kind":{"input":[...],"results":[...],"reports":[...]},"warnings":[]}
+
+POST /layer/register      {"task_root":"/abs/task","path":"/abs/scene.tif","display_name?":"...","role?":"input"}
+  -> {"ok":true,"task":{...},"layer":{...},"created":true,"layers":[...]}
 
 POST /conversation/create {"task_root":"/abs/task","title?":"第一段"}
   -> {"ok":true,"task":{...},"conversation":{"conversation_id":...,"title":...,"messages":[]}}
@@ -342,7 +358,7 @@ POST /conversation/list   {"task_root":"/abs/task"} -> {"ok":true,"task":{...},"
 POST /conversation/get    {"task_root":"/abs/task","conversation_id":"..."} -> {"ok":true,"task":{...},"conversation":{...}}
 ```
 
-`/workspace/list` 只扫描工作区下一层含 `task.json` 的目录；坏目录跳过并写入 `warnings`。`/workspace/open` 只扫任务自身，不把工作区根当作额外扫描根。并发任务/对话请求在同一 sidecar 进程内串行执行，避免 `index.json` 被并发读改写覆盖。
+`/workspace/list` 只扫描工作区下一层含 `task.json` 的目录；坏目录跳过并写入 `warnings`。`/workspace/open`、`/layer/list` 只扫任务自身，不把工作区根当作额外扫描根，也不扫描 `userData/previews`。`/layer/register` 对同一路径去重，只登记路径，不复制、移动或覆盖原始影像。并发任务/对话请求在同一 sidecar 进程内串行执行，避免 `index.json` 被并发读改写覆盖。
 
 sidecar 起不来、健康检查超时或中途退出时，Electron 窗口不会崩溃，静态界面仍可继续显示。
 
@@ -368,12 +384,13 @@ QT_QPA_PLATFORM=offscreen ./.venv/bin/pytest -q tests/test_sidecar_service.py
 - 四个指数经 `/index/compute` 写出真实 GeoTIFF，不覆盖输入，默认结果路径唯一；
 - 波段角色未确认、EVI 缺蓝光不暗降、`max_pixels` 超限都返回结构化 `needs_input`；
 - `/preview` 从真实景或本次计算结果生成预览，不覆盖源文件；`png: true` 额外写出可显示 PNG；
-- 隐藏 Electron 窗口用 `rsAgent.openRaster()` 打开临时夹具 GeoTIFF，断言画布用 sidecar PNG、数据架用真实文件名，且不是示意静帧；
+- 隐藏 Electron 窗口用 `rsAgent.openRaster()` 打开临时夹具 GeoTIFF，断言画布用 sidecar PNG、来源信息用真实文件名，且不是示意静帧；
 - 隐藏 Electron 窗口打开不存在的路径，断言出现明确失败态且不把示意静帧当作已打开文件；
 - 隐藏 Electron 窗口打开临时浮点反射率夹具，提交 NDVI / NDWI / EVI / SAVI 意图，断言先出方案卡、确认后才计算、结果卡与画布使用本次输出；
 - sidecar 工作区/任务/对话接口用临时 `RS_AGENT_WORKSPACE_ROOT` 跑通：任务目录与 `task.json` / `layers.json` 落盘、多任务枚举、并发对话写锁、坏目录只记 warning；
 - 隐藏窗口断言左栏可列多个任务、展开只挂对话；新对话不清已打开影像或结果；无任务开影像才建「未命名任务」，已有任务不重复建；
-- 隔离重启断言同一工作区再次启动会恢复命名任务，已有任务时打开影像不再建「未命名任务」；切换任务后渲染画布、主进程 `openedRaster` 与旧路径开算请求一起失效；
+- 隐藏窗口断言右栏文件夹按 `input/results/reports` 列真实文件；点选只预览并切画布，不写 `openedRaster`；无任务或空「未命名任务」停在文件夹空态；追加第二景不清结果与对话；开算成功后自动切画布；
+- 隔离重启断言同一工作区再次启动会恢复命名任务，已有任务时打开影像不再建「未命名任务」；切换任务后渲染画布、预览、主进程 `openedRaster` 与旧路径开算请求一起失效，右栏列出新任务文件夹；
 - 默认工作区根对齐 `$XDG_DATA_HOME/rs-agent/rs-agent/workspace`，测试覆盖根回传到 DTO，且不使用 Electron userData 或仓库路径；
 - EVI 缺蓝光时确认后停问，未确认直接请求计算返回 `band_roles_unconfirmed`，未打开影像时不会拿示意数据开算；
 - sidecar 管理器的启动、就绪与停止；
@@ -381,7 +398,7 @@ QT_QPA_PLATFORM=offscreen ./.venv/bin/pytest -q tests/test_sidecar_service.py
 - 服务未启动时健康检查返回失败而不是崩溃；
 - 六个评审状态由 `renderer/states.js` 统一提供，默认空态；
 - 菜单只有文件、编辑、视图、帮助，且不再有「指数」菜单或并列的「改用 SAVI / EVI」按钮；
-- 六张效果图对应的关键文案、方案卡/结果卡结构、数据架和窗底状态；
+- 六张效果图对应的关键文案、方案卡/结果卡结构、右栏文件夹/画布分段和窗底状态；
 - 画布顶栏没有把「100%」夹在缩放按钮中间，分屏文案为「退出分屏」；
 - 空态无假历史，产品窗口没有审阅切换栏；
 - 第二版色板、34rem 画布列宽、24px 芯片与示意静帧都在仓库内；
@@ -434,6 +451,7 @@ desktop-shell/
     ├── open-raster.test.js   # 隐藏窗 IPC 打开真实夹具/失败态测试
     ├── workspace-task.test.js # 工作区/任务/对话 sidecar 接口与并发写锁
     ├── workspace-ui.test.js  # 隐藏窗任务列表、新对话保影像与未命名任务
+    ├── workspace-folder.test.js # 右栏文件夹、点选预览与追加影像不清结果
     ├── workspace-restart.test.js # 隔离重启恢复当前任务与切任务清开算来源
     ├── layout-probe.js       # 隐藏窗布局探测脚本
     └── fixture-raster.js     # 测试用临时 GeoTIFF 生成器（含浮点反射率夹具）
@@ -454,6 +472,8 @@ python -m rs_agent.desktop
 
 - 评审态里的对话、方案、统计值仍是效果图里的静态示意数据，和刚打开的真实文件无关，并保留「评审示意」标记；
 - 打开真实影像后只展示 sidecar 快视图，不在打开流程里计算指数，也不设置 `roles_confirmed`；
+- 文件夹点选只预览，不会自动成为开算来源；「设为计算来源」入口本切片不做，开算仍只从方案卡确认进入；
+- 计算结果仍写到 `userData/previews`，尚未拆分到任务 `results/`；文件夹页只列任务目录里真实存在的文件，不把预览缓存扫进任务；
 - 对话意图只做关键词/规则识别，不接大模型；生成报告、WebGL 分块画布和推送仍不在本片范围，结果卡也不保留报告假入口；
 - 核对画布的缩放只是对预览图做 CSS 缩放，不代表真实地图引擎；
 - 对比 / 分屏只在结果与分屏状态之间切换，不产生真实像素对比；

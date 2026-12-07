@@ -349,6 +349,27 @@ async function getConversationOnDisk(taskRoot, conversationId) {
   return response.body;
 }
 
+async function listTaskLayersOnDisk(taskRoot) {
+  const response = await postSidecar('/layer/list', { task_root: taskRoot });
+  if (!response.body?.ok) {
+    return responseFailure(response, '读取任务文件夹失败');
+  }
+  return response.body;
+}
+
+async function registerLayerOnDisk(taskRoot, layerPath, options = {}) {
+  const response = await postSidecar('/layer/register', {
+    task_root: taskRoot,
+    path: layerPath,
+    ...(options.displayName ? { display_name: options.displayName } : {}),
+    ...(options.role ? { role: options.role } : {}),
+  });
+  if (!response.body?.ok) {
+    return responseFailure(response, '登记图层失败');
+  }
+  return response.body;
+}
+
 /**
  * 无当前任务时打开影像才建「未命名任务」；工作区已有任务时先恢复最近任务。
  * 并发打开共用同一个恢复/创建请求。
@@ -413,13 +434,7 @@ function describeFailure(error) {
   return message || '打开影像失败';
 }
 
-/**
- * 打开真实栅格的唯一路径：先 /scene/open 检查可读性，再 /preview 生成新预览。
- *
- * 这里显式传入本次打开专用的 results_dir，且只请求预览、不调用
- * /index/compute，也不发送 roles_confirmed。
- */
-async function openRasterPath(inputPath) {
+function resolveRasterPath(inputPath) {
   const raw = typeof inputPath === 'string' ? inputPath.trim() : '';
   if (!raw || !path.isAbsolute(raw)) {
     throw new Error('打开影像需要绝对路径');
@@ -434,10 +449,16 @@ async function openRasterPath(inputPath) {
   if (!stat.isFile()) {
     throw new Error(`不是普通文件：${absolute}`);
   }
+  return absolute;
+}
 
-  // 有任务时直接沿用；没有任务才先经 sidecar 建「未命名任务」，再走 open/preview。
-  const task = await ensureTaskForRaster();
-
+/**
+ * 生成一景真实快视图：先 /scene/open 检查可读性，再 /preview 生成新预览。
+ *
+ * 这里显式传入本次预览专用的 results_dir，只请求预览、不调用
+ * /index/compute，也不发送 roles_confirmed。
+ */
+async function buildRasterPreview(absolute) {
   const ready = await waitForSidecarReady();
   const sceneResponse = await postJson(ready.port, '/scene/open', { path: absolute });
   if (!sceneResponse.body?.ok) {
@@ -470,8 +491,6 @@ async function openRasterPath(inputPath) {
     sourcePath: absolute,
     fileName: path.basename(absolute),
     resultsDir,
-    task,
-    workspaceRoot: WORKSPACE_ROOT,
     scene: sceneResponse.body.scene ?? null,
     preview: {
       previewPath: preview.preview_path,
@@ -487,6 +506,48 @@ async function openRasterPath(inputPath) {
     },
     previewDataUrl: dataUrl,
   };
+}
+
+/**
+ * 文件菜单 / 拖放打开：登记到当前任务，并把这一景作为后续方案卡的开算来源。
+ *
+ * 追加第二景时只新增图层与预览，不清空该任务已有真结果或对话；清空与否由
+ * 渲染进程按「是否首开」决定。
+ */
+async function openRasterPath(inputPath) {
+  const absolute = resolveRasterPath(inputPath);
+
+  // 有任务时直接沿用；没有任务才先经 sidecar 建「未命名任务」，再走 open/preview。
+  const task = await ensureTaskForRaster();
+  const bundle = await buildRasterPreview(absolute);
+
+  let layer = null;
+  let layerWarning = '';
+  try {
+    const registered = await registerLayerOnDisk(task.root, absolute);
+    if (registered.ok) {
+      layer = registered.layer || null;
+    } else {
+      layerWarning = registered.message || '登记图层失败';
+    }
+  } catch (error) {
+    // 登记失败不阻断预览；明确记录原因，不假装已登记。
+    layerWarning = describeFailure(error);
+  }
+
+  return {
+    ...bundle,
+    task,
+    layer,
+    layerWarning,
+    workspaceRoot: WORKSPACE_ROOT,
+  };
+}
+
+/** 文件夹点选只生成预览，不修改主进程 openedRaster，也不登记为计算来源。 */
+async function previewRasterPath(inputPath) {
+  const absolute = resolveRasterPath(inputPath);
+  return buildRasterPreview(absolute);
 }
 
 async function handleOpenRaster(inputPath) {
@@ -506,6 +567,21 @@ async function handleOpenRaster(inputPath) {
     };
     broadcastSceneOpenFailed(failure);
     return failure;
+  }
+}
+
+async function handlePreviewRaster(inputPath) {
+  const sourcePath = typeof inputPath === 'string' ? inputPath : '';
+  try {
+    return await previewRasterPath(inputPath);
+  } catch (error) {
+    return {
+      ok: false,
+      canceled: false,
+      previewOnly: true,
+      sourcePath,
+      message: describeFailure(error),
+    };
   }
 }
 
@@ -725,6 +801,8 @@ function registerIpc() {
   ipcMain.handle('sidecar:status', () => sidecar?.getStatus() ?? null);
   // 测试钩子：跳过系统对话框，直接走与菜单相同的 /scene/open + /preview 路径。
   ipcMain.handle('scene:open-raster', (_event, absolutePath) => handleOpenRaster(absolutePath));
+  // 文件夹点选只预览：不改主进程 openedRaster，也不写计算来源。
+  ipcMain.handle('scene:preview-raster', (_event, absolutePath) => handlePreviewRaster(absolutePath));
   // 只有渲染进程在用户确认方案卡后才会带 confirmed: true 调到这里。
   ipcMain.handle('index:compute', (_event, request) => handleComputeIndex(request || {}));
   ipcMain.handle('scene:open-dialog', async () => {
@@ -820,6 +898,40 @@ function registerIpc() {
   ipcMain.handle('conversation:get', async (_event, request = {}) => {
     try {
       return await getConversationOnDisk(request.taskRoot, request.conversationId);
+    } catch (error) {
+      return { ok: false, message: describeFailure(error) };
+    }
+  });
+  ipcMain.handle('layer:list', async (_event, request = {}) => {
+    const taskRoot = typeof request.taskRoot === 'string' && request.taskRoot
+      ? request.taskRoot
+      : currentTask?.root;
+    if (!taskRoot) {
+      return { ok: false, message: '当前没有任务', files_by_kind: { input: [], results: [], reports: [] } };
+    }
+    try {
+      return await listTaskLayersOnDisk(taskRoot);
+    } catch (error) {
+      return {
+        ok: false,
+        task_root: taskRoot,
+        files_by_kind: { input: [], results: [], reports: [] },
+        message: describeFailure(error),
+      };
+    }
+  });
+  ipcMain.handle('layer:register', async (_event, request = {}) => {
+    const taskRoot = typeof request.taskRoot === 'string' && request.taskRoot
+      ? request.taskRoot
+      : currentTask?.root;
+    if (!taskRoot) {
+      return { ok: false, message: '当前没有任务' };
+    }
+    try {
+      return await registerLayerOnDisk(taskRoot, request.path, {
+        displayName: request.displayName,
+        role: request.role,
+      });
     } catch (error) {
       return { ok: false, message: describeFailure(error) };
     }
@@ -956,9 +1068,18 @@ const PROBE_SNAPSHOT_JS = `(() => {
     split: document.getElementById('viewport')?.classList.contains('is-split') || false,
     workspaceRoot: document.body.dataset.workspaceRoot || '',
     currentTaskId: document.body.dataset.taskId || '',
+    currentTaskRoot: document.body.dataset.taskRoot || '',
     currentConversationId: document.body.dataset.conversationId || '',
     openSourcePath: document.body.dataset.openSourcePath || '',
     openedRasterPath: document.body.dataset.openSourcePath || '',
+    viewingRasterPath: document.body.dataset.viewingSourcePath || '',
+    previewOnly: document.body.dataset.previewOnly === 'true',
+    liveResultRetained: document.body.dataset.liveResultRetained === 'true',
+    rightPaneMode: document.body.dataset.rightPaneMode || '',
+    folderPaneVisible: visible(document.getElementById('folderPane')),
+    canvasPaneVisible: visible(document.getElementById('canvasPane')),
+    folderEmptyVisible: visible(document.getElementById('folderEmpty')),
+    folderItemCount: document.querySelectorAll('#folderGroups [data-folder-file]').length,
     taskRowCount: document.querySelectorAll('#taskList .task-item').length,
     taskNames: [...document.querySelectorAll('#taskList .task-name')].map((node) => node.textContent || ''),
     currentTaskName: document.querySelector('#taskList .task-row.is-current .task-name')?.textContent || '',
@@ -1052,6 +1173,26 @@ async function probeStep(step) {
   if (step.type === 'conversationOpen') {
     return js.executeJavaScript(
       `window.rsAgentProbe.openConversation(${JSON.stringify(step.conversationId || '')})`,
+    );
+  }
+  if (step.type === 'folderList') {
+    return js.executeJavaScript('window.rsAgentProbe.listFolder()');
+  }
+  if (step.type === 'folderSelect') {
+    return js.executeJavaScript(
+      `window.rsAgentProbe.selectFolderFile(${JSON.stringify(step.path || '')})`,
+    );
+  }
+  if (step.type === 'rightPane') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.setRightPane(${JSON.stringify(step.mode || 'folder')})`,
+      ),
+    };
+  }
+  if (step.type === 'preview') {
+    return js.executeJavaScript(
+      `window.rsAgentProbe.previewRaster(${JSON.stringify(step.path || '')})`,
     );
   }
   if (step.type === 'workspace') {

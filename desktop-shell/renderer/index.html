@@ -285,137 +285,123 @@
 
         <div class="splitter" id="resizer" title="拖曳调整核对画布宽度" role="separator" aria-orientation="vertical" aria-label="拖曳调整核对画布宽度"></div>
 
-        <section class="instrument" id="inspect" aria-label="核对画布与数据架">
-          <div class="instr-head">
-            <div class="instr-title">
-              <h2>核对画布</h2>
-              <p class="instr-layer">
-                <span data-states="nomodel plan plan-bands opened" id="instrLayerSource">真彩 · 源影像</span>
-                <span data-states="result">NDVI · 结果图层</span>
-                <span data-states="compare">真彩 · NDVI</span>
-                <span id="liveLayerLabel" hidden></span>
-                <span class="review-flag" data-states="resultlike">评审示意 · 不是真实结果</span>
-              </p>
-            </div>
-            <p class="instr-hint">拖曳边缘可调宽</p>
+        <section class="instrument" id="inspect" aria-label="文件夹与核对画布">
+          <div class="instr-switch" id="rightPaneTabs" role="tablist" aria-label="右栏视图">
+            <button class="instr-tab is-active" id="folderTab" type="button" role="tab" data-pane-tab="folder" aria-selected="true" aria-controls="folderPane">文件夹</button>
+            <button class="instr-tab" id="canvasTab" type="button" role="tab" data-pane-tab="canvas" aria-selected="false" aria-controls="canvasPane">核对画布</button>
           </div>
 
-          <div class="toolbar" id="canvasToolbar">
-            <div class="tool-zoom">
-              <button class="chip chip-sq" id="zoomOut" type="button" title="缩小" aria-label="缩小">−</button>
-              <button class="chip chip-sq" id="zoomIn" type="button" title="放大" aria-label="放大">+</button>
-              <button class="chip" id="fitBtn" type="button">适应</button>
+          <div class="right-pane folder-pane" id="folderPane" data-right-pane="folder" role="tabpanel" aria-labelledby="folderTab">
+            <div class="instr-head">
+              <div class="instr-title">
+                <h2>文件夹</h2>
+                <p class="instr-layer" id="folderTaskLabel">还没有任务</p>
+              </div>
+              <p class="instr-hint">按任务目录列真实文件</p>
             </div>
-            <div class="tool-display" data-states="scene opened">
-              <span class="chip">拉伸 · 线性 2-98%</span>
-              <span class="chip" data-states="nomodel plan plan-bands opened" id="displayChip">真彩 · B4/B3/B2</span>
-              <span class="chip" data-states="resultlike">伪彩色 · NDVI</span>
-              <span class="chip" id="liveDisplayChip" hidden></span>
-            </div>
-            <div class="tool-check" data-states="scene">
-              <button class="tool-text" id="compareBtn" type="button">对比</button>
-              <button class="tool-text" id="splitBtn" type="button" aria-pressed="false">分屏</button>
+            <div class="folder-body">
+              <p class="folder-empty" id="folderEmpty">还没有任务。新建任务，或打开一景影像开始；这里会列出任务的 input、results 与 reports 文件。</p>
+              <div class="folder-groups" id="folderGroups" hidden></div>
             </div>
           </div>
 
-          <div class="well" id="canvasEl">
-            <div class="well-hud" data-states="scene opened">
-              <span>快视图 <span id="zoomLabel">100</span>% · 10 m</span>
-              <span data-states="resultlike"> · 显示拉伸不影响数据值</span>
+          <div class="right-pane canvas-pane" id="canvasPane" data-right-pane="canvas" role="tabpanel" aria-labelledby="canvasTab" hidden>
+            <div class="instr-head">
+              <div class="instr-title">
+                <h2>核对画布</h2>
+                <p class="instr-layer">
+                  <span data-states="nomodel plan plan-bands opened" id="instrLayerSource">真彩 · 源影像</span>
+                  <span data-states="result">NDVI · 结果图层</span>
+                  <span data-states="compare">真彩 · NDVI</span>
+                  <span id="liveLayerLabel" hidden></span>
+                  <span class="review-flag" data-states="resultlike">评审示意 · 不是真实结果</span>
+                </p>
+              </div>
+              <p class="instr-hint">拖曳边缘可调宽</p>
             </div>
 
-            <div class="viewport" id="viewport">
-              <div class="pane" id="sourcePane" data-states="nomodel plan plan-bands compare opened">
-                <p class="pane-name" data-states="compare">真彩</p>
-                <div class="raster-hold">
-                  <img class="scene" id="scenePlan" src="assets/scene-truecolor.png" alt="长春 Sentinel-2 真彩预览" />
+            <div class="toolbar" id="canvasToolbar">
+              <div class="tool-zoom">
+                <button class="chip chip-sq" id="zoomOut" type="button" title="缩小" aria-label="缩小">−</button>
+                <button class="chip chip-sq" id="zoomIn" type="button" title="放大" aria-label="放大">+</button>
+                <button class="chip" id="fitBtn" type="button">适应</button>
+              </div>
+              <div class="tool-display" data-states="scene opened">
+                <span class="chip">拉伸 · 线性 2-98%</span>
+                <span class="chip" data-states="nomodel plan plan-bands opened" id="displayChip">真彩 · B4/B3/B2</span>
+                <span class="chip" data-states="resultlike">伪彩色 · NDVI</span>
+                <span class="chip" id="liveDisplayChip" hidden></span>
+              </div>
+              <div class="tool-check" data-states="scene">
+                <button class="tool-text" id="compareBtn" type="button">对比</button>
+                <button class="tool-text" id="splitBtn" type="button" aria-pressed="false">分屏</button>
+              </div>
+            </div>
+
+            <div class="well" id="canvasEl">
+              <div class="well-hud" data-states="scene opened">
+                <span>快视图 <span id="zoomLabel">100</span>% · 10 m</span>
+                <span data-states="resultlike"> · 显示拉伸不影响数据值</span>
+              </div>
+
+              <div class="viewport" id="viewport">
+                <div class="pane" id="sourcePane" data-states="nomodel plan plan-bands compare opened">
+                  <p class="pane-name" data-states="compare">真彩</p>
+                  <div class="raster-hold">
+                    <img class="scene" id="scenePlan" src="assets/scene-truecolor.png" alt="长春 Sentinel-2 真彩预览" />
+                  </div>
+                </div>
+                <div class="pane" id="resultPane" data-states="result compare">
+                  <p class="pane-name" id="resultPaneName" data-states="compare">NDVI</p>
+                  <p class="pane-name" id="liveResultPaneName" hidden></p>
+                  <div class="raster-hold">
+                    <img class="scene" id="sceneResult" src="assets/scene-ndvi.png" alt="长春 NDVI 伪彩色预览" />
+                  </div>
                 </div>
               </div>
-              <div class="pane" id="resultPane" data-states="result compare">
-                <p class="pane-name" id="resultPaneName" data-states="compare">NDVI</p>
-                <p class="pane-name" id="liveResultPaneName" hidden></p>
-                <div class="raster-hold">
-                  <img class="scene" id="sceneResult" src="assets/scene-ndvi.png" alt="长春 NDVI 伪彩色预览" />
+
+              <div class="well-empty" data-states="empty">
+                <p>打开影像后，这里用来预览画面、核对计算结果。</p>
+              </div>
+
+              <div class="well-failure" id="openFailure" hidden role="status">
+                <p class="well-failure-title">未能打开影像</p>
+                <p class="well-failure-detail" id="openFailureText">请检查文件路径或格式后重试。</p>
+              </div>
+
+              <div class="well-footer" data-states="scene opened">
+                <div class="scale">
+                  <span class="scale-bar"></span>
+                  <span>1 km</span>
+                </div>
+                <div class="ramp" data-states="resultlike">
+                  <img src="assets/ndvi-colorbar.png" alt="NDVI 色带" />
+                  <div class="ramp-ticks"><span>−0.2</span><span>0</span><span>0.4</span><span>0.8</span></div>
+                </div>
+                <div class="ramp" id="liveRamp" hidden>
+                  <img id="liveRampImg" src="assets/ndvi-colorbar.png" alt="指数色带" />
+                  <div class="ramp-ticks" id="liveRampTicks"><span>—</span><span>—</span><span>—</span><span>—</span></div>
                 </div>
               </div>
-            </div>
 
-            <div class="well-empty" data-states="empty">
-              <p>打开影像后，这里用来预览画面、核对计算结果。</p>
-            </div>
-
-            <div class="well-failure" id="openFailure" hidden role="status">
-              <p class="well-failure-title">未能打开影像</p>
-              <p class="well-failure-detail" id="openFailureText">请检查文件路径或格式后重试。</p>
-            </div>
-
-            <div class="well-footer" data-states="scene opened">
-              <div class="scale">
-                <span class="scale-bar"></span>
-                <span>1 km</span>
-              </div>
-              <div class="ramp" data-states="resultlike">
-                <img src="assets/ndvi-colorbar.png" alt="NDVI 色带" />
-                <div class="ramp-ticks"><span>−0.2</span><span>0</span><span>0.4</span><span>0.8</span></div>
-              </div>
-              <div class="ramp" id="liveRamp" hidden>
-                <img id="liveRampImg" src="assets/ndvi-colorbar.png" alt="指数色带" />
-                <div class="ramp-ticks" id="liveRampTicks"><span>—</span><span>—</span><span>—</span><span>—</span></div>
+              <div class="overview" data-states="scene opened">
+                <div id="overviewSourceBox" data-states="nomodel plan plan-bands opened"><img id="overviewSourceImg" src="assets/overview-truecolor.png" alt="真彩总览" /></div>
+                <div data-states="resultlike"><img src="assets/overview-ndvi.png" alt="NDVI 总览" /></div>
+                <div id="liveOverviewResult" hidden><img id="liveOverviewResultImg" alt="计算结果总览" /></div>
+                <div class="box"></div>
               </div>
             </div>
 
-            <div class="overview" data-states="scene opened">
-              <div id="overviewSourceBox" data-states="nomodel plan plan-bands opened"><img id="overviewSourceImg" src="assets/overview-truecolor.png" alt="真彩总览" /></div>
-              <div data-states="resultlike"><img src="assets/overview-ndvi.png" alt="NDVI 总览" /></div>
-              <div id="liveOverviewResult" hidden><img id="liveOverviewResultImg" alt="计算结果总览" /></div>
-              <div class="box"></div>
+            <div class="canvas-foot">
+              <span class="canvas-source">
+                <img class="canvas-thumb" id="sourceLayerThumb" src="assets/overview-truecolor.png" alt="" />
+                <span class="canvas-source-copy">
+                  <span class="layer-name" id="sourceLayerName">S2L2A_20260918_Changchun.tif</span>
+                  <span class="layer-desc" id="sourceLayerDesc">Sentinel-2 L2A 地表反射率，10 m</span>
+                </span>
+              </span>
+              <button class="btn-quiet" id="viewFolderBtn" type="button">查看任务文件夹</button>
             </div>
-          </div>
-
-          <div class="shelf">
-            <h3>数据架</h3>
-            <p class="shelf-empty" data-states="empty">还没有图层。打开 GeoTIFF 后会出现在这里。</p>
-            <ul class="shelf-list" data-states="scene opened">
-              <li data-states="nomodel plan plan-bands opened">
-                <button class="layer is-current" type="button" data-command="select-layer" data-layer="source">
-                  <img class="layer-thumb" id="sourceLayerThumb" src="assets/overview-truecolor.png" alt="" />
-                  <span class="layer-copy">
-                    <span class="layer-name" id="sourceLayerName">S2L2A_20260918_Changchun.tif</span>
-                    <span class="layer-desc" id="sourceLayerDesc">Sentinel-2 L2A 地表反射率，10 m</span>
-                  </span>
-                  <span class="layer-state">当前</span>
-                </button>
-              </li>
-              <li data-states="resultlike">
-                <button class="layer is-current" type="button" data-command="select-layer" data-layer="ndvi">
-                  <img class="layer-thumb" src="assets/overview-ndvi.png" alt="" />
-                  <span class="layer-copy">
-                    <span class="layer-name">NDVI_S2L2A_20260918_Changchun.tif</span>
-                    <span class="layer-desc">NDVI，Float32，NoData = −9999</span>
-                  </span>
-                  <span class="layer-state">结果</span>
-                </button>
-              </li>
-              <li data-states="resultlike">
-                <button class="layer" type="button" data-command="select-layer" data-layer="source">
-                  <img class="layer-thumb" src="assets/overview-truecolor.png" alt="" />
-                  <span class="layer-copy">
-                    <span class="layer-name">S2L2A_20260918_Changchun.tif</span>
-                    <span class="layer-desc">Sentinel-2 L2A 地表反射率，10 m</span>
-                  </span>
-                </button>
-              </li>
-              <li id="liveResultShelf" hidden>
-                <button class="layer" type="button" data-command="select-layer" data-layer="live-result">
-                  <img class="layer-thumb" id="liveResultThumb" alt="" />
-                  <span class="layer-copy">
-                    <span class="layer-name" id="liveResultName">计算结果</span>
-                    <span class="layer-desc" id="liveResultDesc">本地计算输出</span>
-                  </span>
-                  <span class="layer-state">结果</span>
-                </button>
-              </li>
-            </ul>
           </div>
         </section>
       </div>

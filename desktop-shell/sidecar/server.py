@@ -16,6 +16,8 @@ HTTP 接口（请求与响应都是 JSON）：
 * ``POST /workspace/list`` 列出工作区中的任务（一层含 ``task.json`` 的目录）。
 * ``POST /task/create``    用 ``rs_agent.desktop.tasks.create_task`` 落盘新任务。
 * ``POST /workspace/open`` 打开已有任务，返回任务、对话和图层。
+* ``POST /layer/list``     列出任务 ``input/`` / ``results/`` / ``reports/`` 中的真实文件。
+* ``POST /layer/register`` 调 ``tasks.register_layer`` 登记一景已有文件，不复制源影像。
 * ``POST /conversation/*`` 复用 ``rs_agent.desktop.conversations`` 做对话 CRUD。
 
 任务与对话的唯一约定在 Python 侧（``tasks.py`` / ``conversations.py``）；本模块
@@ -61,6 +63,8 @@ _TASK_ENDPOINTS = frozenset(
         "/conversation/create",
         "/conversation/list",
         "/conversation/get",
+        "/layer/list",
+        "/layer/register",
     }
 )
 
@@ -118,6 +122,8 @@ def _task_modules() -> dict[str, Any]:
                 "create_task": tasks_module.create_task,
                 "open_task": tasks_module.open_task,
                 "list_layers": tasks_module.list_layers,
+                "register_layer": tasks_module.register_layer,
+                "register_discovered_layers": tasks_module.register_discovered_layers,
                 "create_conversation": conversations_module.create_conversation,
                 "list_conversations": conversations_module.list_conversations,
                 "load_conversation": conversations_module.load_conversation,
@@ -173,6 +179,52 @@ def _task_summary(task: Any) -> dict[str, Any]:
 
 def _conversation_summary(conversation: Any) -> dict[str, Any]:
     return conversation.to_dict()
+
+
+def _task_file_entry(path: Path, task_root: Path, kind: str) -> dict[str, Any]:
+    """把任务子目录里的一个真实文件转成只读 DTO，不读取影像内容。"""
+    try:
+        stat = path.stat()
+        relative = str(path.relative_to(task_root))
+    except (OSError, ValueError):
+        stat = None
+        relative = path.name
+    modules = _task_modules()
+    suffix = path.suffix.lower()
+    return {
+        "path": str(path.resolve()),
+        "name": path.name,
+        "relative_path": relative,
+        "kind": kind,
+        "suffix": suffix,
+        "is_raster": suffix in modules["tasks"].RASTER_EXTENSIONS,
+        "size": None if stat is None else stat.st_size,
+    }
+
+
+def _task_files_by_kind(task: Any) -> dict[str, list[dict[str, Any]]]:
+    """只扫任务自身 input/results/reports，不扫工作区其它任务或预览缓存。"""
+    result: dict[str, list[dict[str, Any]]] = {"input": [], "results": [], "reports": []}
+    directories = (
+        ("input", task.input_dir),
+        ("results", task.results_dir),
+        ("reports", task.reports_dir),
+    )
+    for kind, directory in directories:
+        if not directory.is_dir():
+            continue
+        try:
+            candidates = sorted(directory.rglob("*"))
+        except OSError:
+            continue
+        for path in candidates:
+            if path.is_file() and not path.name.startswith("."):
+                result[kind].append(_task_file_entry(path, task.root, kind))
+    return result
+
+
+def _layer_summaries(task: Any) -> list[dict[str, Any]]:
+    return [item.to_dict() for item in _task_modules()["list_layers"](task)]
 
 
 def _optional_text(value: Any, *, field: str) -> str | None:
@@ -278,8 +330,13 @@ def _open_workspace_task(payload: Mapping[str, Any]) -> dict[str, Any]:
                 {"path": str(task.root / modules["conversations"].CONVERSATIONS_DIRECTORY), "message": str(exc)}
             )
         try:
-            # 只扫任务自身；绝不把工作区根当作 extra_roots 传进去。
-            layers = [item.to_dict() for item in modules["list_layers"](task)]
+            # 只扫任务自身的 input/results；绝不把工作区根当作 extra_roots，
+            # 也不扫描 userData/previews 里的预览缓存。
+            modules["register_discovered_layers"](task)
+        except (ValueError, OSError) as exc:
+            warnings.append({"path": str(task.layer_registry_path), "message": str(exc)})
+        try:
+            layers = _layer_summaries(task)
         except (ValueError, OSError) as exc:
             layers = []
             warnings.append({"path": str(task.layer_registry_path), "message": str(exc)})
@@ -287,6 +344,7 @@ def _open_workspace_task(payload: Mapping[str, Any]) -> dict[str, Any]:
             "task": _task_summary(task),
             "conversations": conversations,
             "layers": layers,
+            "files_by_kind": _task_files_by_kind(task),
             "warnings": warnings,
         }
 
@@ -354,6 +412,70 @@ def _get_conversation(payload: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _list_task_layers(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """返回任务图层注册表与三类目录里的真实文件。
+
+    顺手用 ``register_discovered_layers`` 把任务 input/results 里尚未登记的
+    GeoTIFF 补进注册表；范围始终限于任务目录，不接收 extra_roots。
+    """
+    modules = _task_modules()
+    task_root = _task_root(payload)
+    warnings: list[dict[str, str]] = []
+
+    with _TASK_LOCK:
+        task = _run_task_operation(lambda: modules["open_task"](task_root))
+        try:
+            modules["register_discovered_layers"](task)
+        except (ValueError, OSError) as exc:
+            warnings.append({"path": str(task.layer_registry_path), "message": str(exc)})
+        try:
+            layers = _layer_summaries(task)
+        except (ValueError, OSError) as exc:
+            layers = []
+            warnings.append({"path": str(task.layer_registry_path), "message": str(exc)})
+    return {
+        "ok": True,
+        "task": _task_summary(task),
+        "layers": layers,
+        "files_by_kind": _task_files_by_kind(task),
+        "warnings": warnings,
+    }
+
+
+def _register_task_layer(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """登记一景已有文件；路径已被登记时直接返回原图层，不重复追加。"""
+    modules = _task_modules()
+    task_root = _task_root(payload)
+    source = _resolve_path(payload.get("path"), field="path")
+    display_name = _optional_text(payload.get("display_name"), field="display_name")
+    role = _optional_text(payload.get("role"), field="role") or modules["tasks"].DEFAULT_LAYER_ROLE
+
+    def register() -> tuple[Any, Any, bool]:
+        task = modules["open_task"](task_root)
+        if not source.is_file():
+            raise ValueError(f"要登记的图层不是可读文件：{source}")
+        for existing in modules["list_layers"](task):
+            if Path(existing.path).expanduser().resolve() == source:
+                return task, existing, False
+        layer = modules["register_layer"](
+            task,
+            source,
+            display_name=display_name,
+            role=role,
+        )
+        return task, layer, True
+
+    with _TASK_LOCK:
+        task, layer, created = _run_task_operation(register)
+    return {
+        "ok": True,
+        "task": _task_summary(task),
+        "layer": layer.to_dict(),
+        "created": created,
+        "layers": _layer_summaries(task),
+    }
+
+
 def _task_endpoint(pathname: str, payload: Mapping[str, Any]) -> dict[str, Any]:
     if pathname == "/workspace/list":
         return _list_workspace(payload)
@@ -367,6 +489,10 @@ def _task_endpoint(pathname: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         return _list_conversations(payload)
     if pathname == "/conversation/get":
         return _get_conversation(payload)
+    if pathname == "/layer/list":
+        return _list_task_layers(payload)
+    if pathname == "/layer/register":
+        return _register_task_layer(payload)
     raise RequestError(f"未知任务接口：{pathname}", code="not_found", status=404)
 
 

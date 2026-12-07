@@ -1050,13 +1050,48 @@ details.folds[open] > summary::before {
   background: var(--color-ink-faint);
 }
 
-/* ---------- 右栏：核对画布与数据架 ---------- */
+/* ---------- 右栏：文件夹 / 核对画布分段 ---------- */
 .instrument {
   min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
   background: var(--color-shelf);
+}
+
+.instr-switch {
+  flex: 0 0 auto;
+  display: flex;
+  gap: 4px;
+  padding: 8px 12px 0;
+}
+
+.instr-tab {
+  height: 1.75rem;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-s);
+  font-size: 12px;
+  color: var(--color-ink-soft);
+  background: transparent;
+}
+
+.instr-tab:hover {
+  color: var(--color-ink);
+}
+
+.instr-tab.is-active {
+  border-color: var(--color-line);
+  background: var(--color-paper-bright);
+  color: var(--color-ink);
+}
+
+.right-pane {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 
 .instr-head {
@@ -1373,27 +1408,62 @@ button.chip:hover {
   pointer-events: none;
 }
 
-/* ---------- 数据架 ---------- */
-.shelf {
-  flex: 0 0 auto;
-  padding: 10px 12px 12px;
+/* ---------- 文件夹视图 ---------- */
+.folder-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 12px 12px;
 }
 
-.shelf h3 {
-  margin: 0 0 8px;
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--color-ink-faint);
-}
-
-.shelf-empty {
-  margin: 0;
-  font-size: 12px;
+.folder-empty {
+  margin: 8px 0 0;
+  max-width: 20rem;
+  font-size: 12.5px;
+  line-height: 1.7;
   color: var(--color-ink-soft);
 }
 
-.shelf-list {
+.folder-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.folder-group {
+  min-width: 0;
+}
+
+.folder-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px 4px;
+  border-bottom: 1px solid var(--color-line);
+}
+
+.folder-group h3 {
   margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-ink-soft);
+}
+
+.folder-count {
+  font-size: 10.5px;
+  color: var(--color-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.folder-group-empty {
+  margin: 6px 4px 0;
+  font-size: 11.5px;
+  color: var(--color-ink-faint);
+}
+
+.folder-list {
+  margin: 6px 0 0;
   padding: 0;
   list-style: none;
   display: flex;
@@ -1401,30 +1471,90 @@ button.chip:hover {
   gap: 4px;
 }
 
-.layer {
+.folder-file {
   width: 100%;
-  min-height: 2.8rem;
+  min-height: 2.5rem;
   display: grid;
-  grid-template-columns: 2rem minmax(0, 1fr) auto;
+  grid-template-columns: 2.3rem minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
-  padding: 5px 6px;
+  padding: 4px 6px;
   border: 1px solid transparent;
   border-radius: var(--radius-s);
-  background: var(--color-paper);
+  background: var(--color-paper-bright);
   text-align: left;
 }
 
-.layer:hover {
+.folder-file:hover {
   border-color: var(--color-line);
+  background: var(--color-paper);
 }
 
-.layer.is-current {
-  background: var(--color-result-well);
-  border-color: color-mix(in srgb, var(--color-mark) 26%, var(--color-result-well));
+.folder-badge {
+  display: grid;
+  place-items: center;
+  width: 2.3rem;
+  height: 1.65rem;
+  border-radius: 0.2rem;
+  background: var(--color-well);
+  color: var(--color-well-ink);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
 }
 
-.layer-thumb {
+.folder-file-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.folder-file-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-ink);
+}
+
+.folder-file-meta {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--color-ink-faint);
+}
+
+.folder-file-action {
+  font-size: 10.5px;
+  color: var(--color-ink-faint);
+  white-space: nowrap;
+}
+
+/* ---------- 画布底：来源与返回文件夹 ---------- */
+.canvas-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px 12px;
+}
+
+.canvas-source {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.canvas-thumb {
+  flex: 0 0 auto;
   width: 2rem;
   height: 1.65rem;
   border-radius: 0.2rem;
@@ -1432,11 +1562,10 @@ button.chip:hover {
   background: var(--color-well);
 }
 
-.layer-copy {
+.canvas-source-copy {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
   gap: 1px;
 }
 
@@ -1457,13 +1586,6 @@ button.chip:hover {
   white-space: nowrap;
   font-size: 10.5px;
   color: var(--color-ink-faint);
-}
-
-.layer-state {
-  flex: 0 0 auto;
-  font-size: 10.5px;
-  color: var(--color-ink-faint);
-  white-space: nowrap;
 }
 
 /* ---------- 窗底唯一状态栏 ---------- */

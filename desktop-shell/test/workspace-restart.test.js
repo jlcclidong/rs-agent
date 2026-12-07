@@ -190,8 +190,10 @@ test('切换任务：清掉渲染画布与主进程 openedRaster，旧 sourcePat
   assert.equal(afterSwitch.currentTaskName, '任务乙');
   assert.equal(afterSwitch.currentTaskId, taskB.task_id);
   assert.equal(afterSwitch.openedRasterPath, '', '切任务后渲染侧不得保留上一景');
+  assert.equal(afterSwitch.viewingRasterPath, '', '切任务后不得保留上一景预览');
   assert.equal(afterSwitch.openState, '');
-  assert.equal(afterSwitch.emptyVisible, true, '切任务后画布应回到空态');
+  assert.equal(afterSwitch.rightPaneMode, 'folder', '切任务后右栏应列出新任务的文件夹');
+  assert.equal(afterSwitch.folderEmptyVisible, true, '新任务还没有文件时应是真实文件夹空态');
 
   const compute = second.payload.steps[3];
   assert.equal(compute.response.ok, false);

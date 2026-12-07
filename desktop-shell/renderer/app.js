@@ -40,6 +40,14 @@
   const liveResultThumb = document.getElementById('liveResultThumb');
   const liveResultName = document.getElementById('liveResultName');
   const liveResultDesc = document.getElementById('liveResultDesc');
+  const folderPane = document.getElementById('folderPane');
+  const canvasPane = document.getElementById('canvasPane');
+  const folderTab = document.getElementById('folderTab');
+  const canvasTab = document.getElementById('canvasTab');
+  const folderGroups = document.getElementById('folderGroups');
+  const folderEmpty = document.getElementById('folderEmpty');
+  const folderTaskLabel = document.getElementById('folderTaskLabel');
+  const viewFolderBtn = document.getElementById('viewFolderBtn');
   const taskListEl = document.getElementById('taskList');
   const railTasksEmpty = document.getElementById('railTasksEmpty');
   const newChatBtn = document.getElementById('newChatBtn');
@@ -61,11 +69,21 @@
   let modelConfigured = false;
   let dragStart = null;
   // 刚打开的真实栅格；为空表示仍是评审示意态。打开失败时单独记录原因。
+  // openedRaster 只是「文件 → 打开影像」确认过的开算来源；文件夹点选不能写这里。
   let openedRaster = null;
+  // 画布当前展示的预览对象，可能来自文件夹点选，不等同于开算来源。
+  let viewingRaster = null;
+  let previewOnly = false;
   let openFailure = null;
   // 只有用户确认方案并计算成功后，才记录这次真实结果。
   let liveResult = null;
   let liveCompare = false;
+  // 右栏是「文件夹 / 核对画布」两个全高视图之一，默认停在文件夹页。
+  let rightPaneMode = 'folder';
+  let folderListing = null;
+  let folderLoading = false;
+  let folderLoadPromise = null;
+  let folderLoadTaskId = '';
   let planCounter = 0;
   const pendingPlans = new Map();
   // 工作区 / 任务 / 对话只保存 sidecar 返回的 DTO；渲染进程不写任务 JSON。
@@ -114,8 +132,13 @@
     return !node.dataset.index || node.dataset.index === indexMode;
   }
 
+  function hasCanvasRaster() {
+    return Boolean(openedRaster || viewingRaster);
+  }
+
   function isOpenedView() {
-    return Boolean(openedRaster) && currentState === 'empty';
+    // 文件夹点选只更新 viewingRaster；画布可以显示它，但它不是开算来源。
+    return hasCanvasRaster() && currentState === 'empty';
   }
 
   function nodeMatchesState(node, state) {
@@ -131,7 +154,7 @@
   }
 
   function applyStateVisibility() {
-    // 已打开真实文件时复用 empty 状态外壳，但用 opened 令牌显示画布与数据架，
+    // 已打开真实文件或文件夹预览时复用 empty 状态外壳，但用 opened 令牌显示画布，
     // 避免把真实影像塞进 plan/result 等评审示意态。
     const effectiveState = isOpenedView() ? 'opened' : currentState;
     document.querySelectorAll('[data-states], [data-index]').forEach((node) => {
@@ -155,6 +178,7 @@
   function clearLiveResult() {
     liveResult = null;
     liveCompare = false;
+    body.dataset.liveResultRetained = '';
     document.body.classList.remove('has-live-result');
     if (liveLayerLabel) {
       liveLayerLabel.hidden = true;
@@ -195,7 +219,8 @@
   }
 
   function updateLiveResultChrome() {
-    const hasLiveResult = Boolean(liveResult) && isOpenedView();
+    // 文件夹点选只预览时，画布先展示这一景；liveResult 仍保留在对话里，不删除。
+    const hasLiveResult = Boolean(liveResult) && isOpenedView() && !previewOnly;
     document.body.classList.toggle('has-live-result', hasLiveResult);
     if (!hasLiveResult) {
       if (liveLayerLabel) {
@@ -288,12 +313,20 @@
       statusModel.textContent = `评审示意 · 不是真实结果 · ${base}`;
       return;
     }
+    if (previewOnly && viewingRaster) {
+      statusModel.textContent = `${base} · 正在预览 ${viewingRaster.fileName}（未设为开算来源）`;
+      return;
+    }
     if (liveResult) {
       statusModel.textContent = `${base} · 已完成本地 ${liveResult.indexName} 计算`;
       return;
     }
     if (openedRaster) {
       statusModel.textContent = `${base} · 已打开影像`;
+      return;
+    }
+    if (viewingRaster) {
+      statusModel.textContent = `${base} · 正在预览 ${viewingRaster.fileName}`;
       return;
     }
     statusModel.textContent = base;
@@ -326,17 +359,27 @@
   function setState(next, options = {}) {
     if (!options.keepOpened) {
       openedRaster = null;
+      viewingRaster = null;
+      previewOnly = false;
+      body.dataset.previewOnly = '';
       openFailure = null;
       clearLiveResult();
       clearLiveConversation();
       document.body.classList.remove('has-opened-raster', 'has-open-failure');
       body.dataset.openState = '';
       body.dataset.openSourcePath = '';
+      body.dataset.viewingSourcePath = '';
       restoreSampleAssets();
     }
     currentState = stateApi.normalizeState(next);
     for (const state of STATES) {
       body.classList.toggle(`state-${state}`, state === currentState);
+    }
+    // 评审态继续显示画布；产品空态默认停在文件夹页，有真实预览时才回到画布。
+    if (currentState === 'empty' && !hasCanvasRaster()) {
+      setRightPaneMode('folder', { refresh: false });
+    } else {
+      setRightPaneMode('canvas', { refresh: false });
     }
 
     applyStateVisibility();
@@ -419,6 +462,7 @@
   function setBodyTaskState() {
     body.dataset.workspaceRoot = workspaceRoot || '';
     body.dataset.taskId = taskIdOf(currentTask);
+    body.dataset.taskRoot = currentTask?.root || '';
     body.dataset.conversationId = currentConversation?.conversation_id || '';
   }
 
@@ -439,6 +483,200 @@
     }
     if (currentTask?.name) {
       homeTitle.textContent = currentTask.name;
+    }
+  }
+
+  // ---------- 右栏分段：文件夹 / 核对画布 ----------
+  function setRightPaneMode(mode, options = {}) {
+    rightPaneMode = mode === 'canvas' ? 'canvas' : 'folder';
+    body.dataset.rightPaneMode = rightPaneMode;
+    if (folderPane) {
+      folderPane.hidden = rightPaneMode !== 'folder';
+    }
+    if (canvasPane) {
+      canvasPane.hidden = rightPaneMode !== 'canvas';
+    }
+    folderTab?.classList.toggle('is-active', rightPaneMode === 'folder');
+    canvasTab?.classList.toggle('is-active', rightPaneMode === 'canvas');
+    folderTab?.setAttribute('aria-selected', String(rightPaneMode === 'folder'));
+    canvasTab?.setAttribute('aria-selected', String(rightPaneMode === 'canvas'));
+    if (rightPaneMode === 'folder' && options.refresh !== false) {
+      refreshFolderListing();
+    }
+  }
+
+  function formatFileSize(value) {
+    if (!Number.isFinite(Number(value))) {
+      return '—';
+    }
+    const size = Number(value);
+    if (size < 1024) {
+      return `${size} B`;
+    }
+    if (size < 1024 * 1024) {
+      return `${(size / 1024).toFixed(1)} KB`;
+    }
+    return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function folderFileEntry(file) {
+    const entry = makeNode('li', 'folder-file-item');
+    const button = makeNode('button', 'folder-file');
+    button.type = 'button';
+    button.dataset.folderFile = file.path || '';
+    button.dataset.folderKind = file.kind || '';
+    button.dataset.folderRaster = file.is_raster ? 'true' : 'false';
+    button.title = file.relative_path || file.path || file.name || '';
+    const suffix = String(file.suffix || '').replace(/^\./, '').toUpperCase();
+    button.appendChild(makeNode('span', 'folder-badge', suffix || 'FILE'));
+    const copy = makeNode('span', 'folder-file-copy');
+    copy.appendChild(makeNode('span', 'folder-file-name', file.name || baseName(file.path)));
+    copy.appendChild(makeNode(
+      'span',
+      'folder-file-meta',
+      `${file.relative_path || file.path || ''} · ${formatFileSize(file.size)}`,
+    ));
+    button.appendChild(copy);
+    button.appendChild(makeNode(
+      'span',
+      'folder-file-action',
+      file.is_raster ? '预览' : '文件',
+    ));
+    entry.appendChild(button);
+    return entry;
+  }
+
+  function renderFolderListing() {
+    if (!folderGroups || !folderEmpty) {
+      return;
+    }
+    const filesByKind = folderListing?.files_by_kind || {};
+    const kinds = [
+      ['input', '输入'],
+      ['results', '结果'],
+      ['reports', '报告'],
+    ];
+    const total = kinds.reduce(
+      (sum, [kind]) => sum + (Array.isArray(filesByKind[kind]) ? filesByKind[kind].length : 0),
+      0,
+    );
+
+    if (folderTaskLabel) {
+      folderTaskLabel.textContent = currentTask
+        ? `当前任务 · ${currentTask.name || currentTask.task_id}`
+        : '还没有任务';
+    }
+
+    if (!currentTask) {
+      folderEmpty.hidden = false;
+      folderEmpty.textContent = '还没有任务。新建任务，或打开一景影像开始；这里会列出任务的 input、results 与 reports 文件。';
+      folderGroups.hidden = true;
+      folderGroups.textContent = '';
+      return;
+    }
+
+    if (!total) {
+      folderEmpty.hidden = false;
+      folderEmpty.textContent = `「${currentTask.name || currentTask.task_id}」里还没有文件。打开影像会登记到任务；计算或报告文件落盘后也会出现在这里。`;
+      folderGroups.hidden = true;
+      folderGroups.textContent = '';
+      return;
+    }
+
+    folderEmpty.hidden = true;
+    folderGroups.hidden = false;
+    folderGroups.textContent = '';
+    for (const [kind, label] of kinds) {
+      const files = Array.isArray(filesByKind[kind]) ? filesByKind[kind] : [];
+      const group = makeNode('section', 'folder-group');
+      group.dataset.folderKind = kind;
+      const head = makeNode('div', 'folder-group-head');
+      head.appendChild(makeNode('h3', '', label));
+      head.appendChild(makeNode('span', 'folder-count', `${files.length} 个文件`));
+      group.appendChild(head);
+      if (!files.length) {
+        group.appendChild(makeNode('p', 'folder-group-empty', '空'));
+      } else {
+        const list = makeNode('ul', 'folder-list');
+        for (const file of files) {
+          list.appendChild(folderFileEntry(file));
+        }
+        group.appendChild(list);
+      }
+      folderGroups.appendChild(group);
+    }
+  }
+
+  async function refreshFolderListing() {
+    if (!bridge) {
+      folderListing = null;
+      renderFolderListing();
+      return null;
+    }
+    if (!currentTask?.root) {
+      folderListing = null;
+      renderFolderListing();
+      return null;
+    }
+    const taskId = taskIdOf(currentTask);
+    const taskRoot = currentTask.root;
+    if (folderLoading && folderLoadTaskId === taskId) {
+      return folderLoadPromise;
+    }
+    folderLoading = true;
+    folderLoadTaskId = taskId;
+    folderLoadPromise = (async () => {
+      try {
+        const response = await bridge.listTaskLayers(taskRoot);
+        // 任务在请求期间被切走时，不能把上一个任务的文件画到新任务下。
+        if (taskIdOf(currentTask) !== taskId) {
+          return folderListing;
+        }
+        if (response?.ok) {
+          folderListing = response;
+        } else {
+          folderListing = {
+            ok: false,
+            files_by_kind: { input: [], results: [], reports: [] },
+            message: response?.message || '读取任务文件夹失败',
+          };
+        }
+      } catch {
+        folderListing = {
+          ok: false,
+          files_by_kind: { input: [], results: [], reports: [] },
+          message: '读取任务文件夹失败',
+        };
+      } finally {
+        if (folderLoadTaskId === taskId) {
+          folderLoading = false;
+          folderLoadPromise = null;
+          renderFolderListing();
+        }
+      }
+      return folderListing;
+    })();
+    return folderLoadPromise;
+  }
+
+  async function selectFolderFile(filePath) {
+    if (!requireBridge('预览影像')) {
+      return { ok: false, message: 'bridge_unavailable' };
+    }
+    if (!filePath) {
+      return { ok: false, message: '缺少文件路径' };
+    }
+    try {
+      const result = await bridge.previewRaster(filePath);
+      if (!result?.ok) {
+        showToast(result?.message || '预览影像失败');
+        return result || { ok: false };
+      }
+      renderPreviewRaster(result);
+      return result;
+    } catch (error) {
+      showToast(error?.message || '预览影像失败');
+      return { ok: false, message: error?.message || '预览影像失败' };
     }
   }
 
@@ -612,7 +850,7 @@
             const previousTaskId = taskIdOf(currentTask);
             const opened = await bridge.openTask(restored.root);
             if (opened?.ok) {
-              applyOpenedTask(opened, previousTaskId);
+              await applyOpenedTask(opened, previousTaskId);
             } else {
               updateTaskTitle();
             }
@@ -636,8 +874,12 @@
   }
 
   function clearTaskCanvas() {
-    // 切换任务时画布属于上一个任务，清掉真实影像与结果，恢复空态。
+    // 切换任务时画布属于上一个任务，清掉真实影像、预览与结果，恢复空态。
+    viewingRaster = null;
+    previewOnly = false;
+    folderListing = null;
     setState('empty', { announce: false, updateUrl: false });
+    renderFolderListing();
   }
 
   function firstConversation(conversations) {
@@ -661,7 +903,7 @@
     return response;
   }
 
-  function applyOpenedTask(response, previousTaskId) {
+  async function applyOpenedTask(response, previousTaskId) {
     const task = response?.task;
     if (!task) {
       return response;
@@ -675,12 +917,15 @@
     if (changed) {
       clearTaskCanvas();
       currentConversation = firstConversation(conversations);
+      // 切任务后先回到文件夹页，列出新当前任务的真实目录。
+      setRightPaneMode('folder', { refresh: false });
     } else if (!currentConversation) {
       currentConversation = firstConversation(conversations);
     }
     renderTaskList();
+    await refreshFolderListing();
     if (currentConversation) {
-      openConversationById(currentConversation.conversation_id);
+      await openConversationById(currentConversation.conversation_id);
     } else {
       updateTaskTitle();
     }
@@ -742,7 +987,7 @@
         showToast(response?.message || '创建任务失败');
         return response || { ok: false };
       }
-      const applied = applyOpenedTask(response, previousTaskId);
+      const applied = await applyOpenedTask(response, previousTaskId);
       showToast(`已新建任务「${response.task?.name || chosen}」`);
       return applied;
     } catch (error) {
@@ -860,6 +1105,30 @@
       return;
     }
     await selectTaskById(id);
+  });
+
+  document.querySelectorAll('[data-pane-tab]').forEach((tab) => {
+    tab.addEventListener('click', () => {
+      setRightPaneMode(tab.dataset.paneTab);
+    });
+  });
+
+  viewFolderBtn?.addEventListener('click', () => {
+    setRightPaneMode('folder');
+    showToast('已切到任务文件夹');
+  });
+
+  folderGroups?.addEventListener('click', async (event) => {
+    const file = event.target.closest('[data-folder-file]');
+    if (!file) {
+      return;
+    }
+    event.preventDefault();
+    if (file.dataset.folderRaster !== 'true') {
+      showToast('当前只在画布预览栅格影像；报告文件暂不在这里打开');
+      return;
+    }
+    await selectFolderFile(file.dataset.folderFile);
   });
 
   function renderSidecar(status) {
@@ -1270,6 +1539,13 @@
       plan,
     };
     liveCompare = false;
+    previewOnly = false;
+    body.dataset.previewOnly = '';
+    body.dataset.liveResultRetained = 'true';
+    if (openedRaster) {
+      viewingRaster = openedRaster;
+      body.dataset.viewingSourcePath = openedRaster.sourcePath || '';
+    }
     if (response.previewDataUrl) {
       sceneResult.src = response.previewDataUrl;
       sceneResult.alt = `${openedRaster.fileName} 的 ${name} 计算结果`;
@@ -1299,6 +1575,8 @@
     }
     updateLiveResultChrome();
     updateStatusLine();
+    // 写出真实结果后，右栏自动切到核对画布。
+    setRightPaneMode('canvas', { refresh: false });
   }
 
   function appendBandPanel(plan) {
@@ -1533,40 +1811,30 @@
       newChatDisabled: Boolean(newChatBtn?.disabled),
       openedRasterPath: openedRaster?.sourcePath || '',
       openedRasterName: openedRaster?.fileName || '',
+      viewingRasterPath: viewingRaster?.sourcePath || '',
+      viewingRasterName: viewingRaster?.fileName || '',
+      previewOnly,
+      liveResultRetained: Boolean(liveResult),
+      rightPaneMode,
+      folderPaneVisible: visible(folderPane),
+      canvasPaneVisible: visible(canvasPane),
+      folderEmptyVisible: visible(folderEmpty),
+      folderTaskLabel: folderTaskLabel?.textContent || '',
+      folderListing: folderListing
+        ? {
+          input: (folderListing.files_by_kind?.input || []).map((file) => file.path),
+          results: (folderListing.files_by_kind?.results || []).map((file) => file.path),
+          reports: (folderListing.files_by_kind?.reports || []).map((file) => file.path),
+        }
+        : null,
+      folderItemCount: document.querySelectorAll('#folderGroups [data-folder-file]').length,
+      folderGroupCount: document.querySelectorAll('#folderGroups .folder-group').length,
       taskModalVisible: Boolean(taskModal && !taskModal.hidden),
       taskWorkspaceHint: taskWorkspaceHint?.textContent || '',
     };
   }
 
-  function renderOpenedRaster(result) {
-    if (!result || result.ok !== true) {
-      showOpenFailure(result?.message, result?.sourcePath);
-      return;
-    }
-    openedRaster = result;
-    openFailure = null;
-    clearLiveResult();
-    clearLiveConversation();
-    setState('empty', { keepOpened: true, updateUrl: false });
-    body.classList.add('has-opened-raster');
-    body.classList.remove('has-open-failure');
-    body.dataset.openState = 'opened';
-    body.dataset.openSourcePath = result.sourcePath || '';
-    if (result.task) {
-      // 主进程在没有任务时经 sidecar 建了「未命名任务」；这里只消费 DTO。
-      const isNewTask = taskIdOf(currentTask) !== result.task.task_id;
-      upsertTask(result.task);
-      currentTask = result.task;
-      expandedTaskIds.add(result.task.task_id);
-      if (!taskConversations.has(result.task.task_id)) {
-        taskConversations.set(result.task.task_id, []);
-      }
-      if (isNewTask) {
-        currentConversation = null;
-      }
-      renderTaskList();
-    }
-
+  function applyCanvasRaster(result) {
     const details = describeOpenedScene(result);
     scenePlan.src = result.previewDataUrl;
     scenePlan.alt = `${result.fileName} 的快视图`;
@@ -1607,15 +1875,88 @@
     if (size) {
       size.textContent = details.sizeText;
     }
+  }
+
+  /**
+   * 文件夹点选：只更新画布预览与显示态，不写 openedRaster、不登记计算来源。
+   */
+  function renderPreviewRaster(result) {
+    if (!result || result.ok !== true) {
+      showToast(result?.message || '预览影像失败');
+      return;
+    }
+    previewOnly = true;
+    body.dataset.previewOnly = 'true';
+    viewingRaster = result;
+    openFailure = null;
+    setState('empty', { keepOpened: true, updateUrl: false });
+    body.classList.add('has-opened-raster');
+    body.classList.remove('has-open-failure');
+    body.dataset.openState = openedRaster ? 'opened' : 'preview';
+    body.dataset.openSourcePath = openedRaster?.sourcePath || '';
+    body.dataset.viewingSourcePath = result.sourcePath || '';
+    applyCanvasRaster(result);
+    setZoom(100);
+    applyStateVisibility();
+    setRightPaneMode('canvas', { refresh: false });
+    showToast(`正在预览 ${result.fileName}（只更新画布，不改动开算来源）`);
+  }
+
+  function renderOpenedRaster(result) {
+    if (!result || result.ok !== true) {
+      showOpenFailure(result?.message, result?.sourcePath);
+      return;
+    }
+    const previousTaskId = taskIdOf(currentTask);
+    // 同一任务追加第二景时保留真结果与对话；首开仍按原行为清空。
+    const isAppend = Boolean(openedRaster)
+      && Boolean(result.task?.task_id)
+      && previousTaskId === result.task.task_id;
+    openedRaster = result;
+    viewingRaster = result;
+    previewOnly = false;
+    body.dataset.previewOnly = '';
+    openFailure = null;
+    if (!isAppend) {
+      clearLiveResult();
+      clearLiveConversation();
+    }
+    setState('empty', { keepOpened: true, updateUrl: false });
+    body.classList.add('has-opened-raster');
+    body.classList.remove('has-open-failure');
+    body.dataset.openState = 'opened';
+    body.dataset.openSourcePath = result.sourcePath || '';
+    body.dataset.viewingSourcePath = result.sourcePath || '';
+    if (result.task) {
+      // 主进程在没有任务时经 sidecar 建了「未命名任务」；这里只消费 DTO。
+      const isNewTask = previousTaskId !== result.task.task_id;
+      upsertTask(result.task);
+      currentTask = result.task;
+      expandedTaskIds.add(result.task.task_id);
+      if (!taskConversations.has(result.task.task_id)) {
+        taskConversations.set(result.task.task_id, []);
+      }
+      if (isNewTask) {
+        currentConversation = null;
+      }
+      renderTaskList();
+    }
+
+    applyCanvasRaster(result);
     homeTitle.textContent = result.fileName;
     composerInput.placeholder = composerInput.dataset.scenePlaceholder || '询问这景影像';
     setZoom(100);
     applyStateVisibility();
+    setRightPaneMode('canvas', { refresh: false });
+    refreshFolderListing();
     showToast(`已打开 ${result.fileName}（仅预览，尚未开算）`);
   }
 
   function showOpenFailure(message, sourcePath) {
     openedRaster = null;
+    viewingRaster = null;
+    previewOnly = false;
+    body.dataset.previewOnly = '';
     clearLiveResult();
     clearLiveConversation();
     openFailure = {
@@ -1627,6 +1968,7 @@
     body.classList.add('has-open-failure');
     body.dataset.openState = 'failed';
     body.dataset.openSourcePath = sourcePath || '';
+    body.dataset.viewingSourcePath = '';
     // 失败时清掉可能残留的真实预览与示意静帧，避免被误认为刚打开的那一景。
     scenePlan.removeAttribute('src');
     scenePlan.alt = '尚未打开影像';
@@ -1650,6 +1992,7 @@
     }
     homeTitle.textContent = '打开影像失败';
     composerInput.placeholder = '也可以先问我能做什么';
+    setRightPaneMode('canvas', { refresh: false });
     applyStateVisibility();
     showToast(`打开影像失败：${openFailure.message}`);
   }
@@ -1730,7 +2073,7 @@
         }
         bridge
           .openTaskDialog()
-          .then((response) => {
+          .then(async (response) => {
             if (response?.canceled) {
               return;
             }
@@ -1738,7 +2081,7 @@
               showToast(response?.message || '打开任务失败');
               return;
             }
-            applyOpenedTask(response, taskIdOf(currentTask));
+            await applyOpenedTask(response, taskIdOf(currentTask));
             showToast(`已打开任务「${response.task?.name || response.task?.task_id}」`);
           })
           .catch((error) => {
@@ -1800,6 +2143,7 @@
   indexMode = readInitialIndex();
   setState(readInitialState(), { updateUrl: false });
   setZoom(100);
+  setRightPaneMode(currentState === 'empty' ? 'folder' : 'canvas');
   renderTaskList();
   window.rsAgentWorkspaceReady = initWorkspace();
 
@@ -2049,6 +2393,28 @@
     },
     async openConversation(conversationId) {
       const response = await openConversationById(conversationId);
+      return { response, snapshot: probeSnapshot() };
+    },
+    async listFolder() {
+      const listing = await refreshFolderListing();
+      return { listing, snapshot: probeSnapshot() };
+    },
+    async selectFolderFile(filePath) {
+      const response = await selectFolderFile(filePath);
+      return { response, snapshot: probeSnapshot() };
+    },
+    setRightPane(mode) {
+      setRightPaneMode(mode);
+      return probeSnapshot();
+    },
+    async previewRaster(filePath) {
+      if (!bridge) {
+        return { ok: false, message: 'bridge_unavailable', snapshot: probeSnapshot() };
+      }
+      const response = await bridge.previewRaster(filePath);
+      if (response?.ok) {
+        renderPreviewRaster(response);
+      }
       return { response, snapshot: probeSnapshot() };
     },
     async listWorkspace() {

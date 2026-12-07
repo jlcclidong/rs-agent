@@ -1,0 +1,251 @@
+'use strict';
+
+/**
+ * 切片 A3：右栏「文件夹 / 核对画布」分段与任务真实文件的隐藏窗验收。
+ *
+ * 每个进程都用临时 RS_AGENT_WORKSPACE_ROOT，窗口 show:false，不发键鼠。
+ * 文件夹夹具全部现场生成，不依赖仓库里的样例大图或用户已有任务。
+ */
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { launch } = require('../src/launch');
+const { createReflectanceFixture } = require('./fixture-raster');
+
+const ROOT = path.resolve(__dirname, '..');
+
+function captureSink() {
+  let text = '';
+  return {
+    write(chunk) {
+      text += String(chunk);
+      return true;
+    },
+    text() {
+      return text;
+    },
+  };
+}
+
+function parseWorkspaceResult(output) {
+  const line = output
+    .split(/\r?\n/)
+    .find((item) => item.startsWith('WORKSPACE_RESULT '));
+  assert.ok(line, `隐藏窗钩子未输出 WORKSPACE_RESULT：\n${output}`);
+  return JSON.parse(line.slice('WORKSPACE_RESULT '.length));
+}
+
+async function runWorkspace(steps, { workspaceRoot, configHome } = {}) {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-a3-folder-'));
+  const root = workspaceRoot || path.join(work, 'workspace');
+  const spec = path.join(work, 'probe.json');
+  fs.writeFileSync(spec, JSON.stringify({ steps }), 'utf8');
+  const sink = captureSink();
+  const env = {
+    ...process.env,
+    RS_AGENT_WORKSPACE_ROOT: root,
+  };
+  if (configHome) {
+    env.XDG_CONFIG_HOME = configHome;
+  }
+  const code = await launch({
+    appPath: ROOT,
+    userArgs: [`--workspace-probe=${spec}`],
+    env,
+    stdout: sink,
+    stderr: sink,
+    forwardSignals: false,
+    logger: { info() {}, warn() {}, error() {} },
+  });
+  fs.rmSync(work, { recursive: true, force: true });
+  return { code, output: sink.text(), payload: parseWorkspaceResult(sink.text()) };
+}
+
+/**
+ * 直接按 tasks.py 的磁盘约定造一个任务，避免为了造夹具再拉一次 Electron。
+ */
+function seedTask(workspaceRoot, name, taskId) {
+  const root = path.join(workspaceRoot, taskId);
+  for (const directory of ['input', 'results', 'reports', 'conversations']) {
+    fs.mkdirSync(path.join(root, directory), { recursive: true });
+  }
+  const metadata = {
+    task_id: taskId,
+    name,
+    root,
+    created_at: new Date().toISOString(),
+  };
+  fs.writeFileSync(path.join(root, 'task.json'), `${JSON.stringify(metadata, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(path.join(root, 'layers.json'), '{"layers":[]}\n', 'utf8');
+  return root;
+}
+
+test('文件夹页按 input/results/reports 列真实文件；点选只预览并切到画布，不设开算来源', {
+  timeout: 240000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-a3-list-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const taskRoot = seedTask(workspaceRoot, '文件夹核对任务', 'task-a3-list');
+
+  const input = createReflectanceFixture(path.join(taskRoot, 'input', 'scene-in.tif'));
+  const result = path.join(taskRoot, 'results', 'scene-out.tif');
+  fs.copyFileSync(input, result);
+  const report = path.join(taskRoot, 'reports', '核对说明.txt');
+  fs.writeFileSync(report, '这是一份真实报告文件，不是示意数据。\n', 'utf8');
+
+  const run = await runWorkspace([
+    { type: 'workspace' },
+    { type: 'folderList' },
+    { type: 'folderSelect', path: input },
+    {
+      type: 'computeDirect',
+      request: {
+        index: 'ndvi',
+        sourcePath: input,
+        confirmed: true,
+        bands: { red: { band: 3 }, nir: { band: 4 } },
+      },
+    },
+  ], { workspaceRoot });
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const before = run.payload.steps[0].snapshot;
+  assert.equal(before.currentTaskName, '文件夹核对任务');
+  assert.equal(before.rightPaneMode, 'folder', '默认应停在文件夹页');
+  assert.equal(before.folderPaneVisible, true);
+  assert.equal(before.canvasPaneVisible, false);
+
+  const listing = run.payload.steps[1].snapshot;
+  assert.equal(listing.folderEmptyVisible, false, '有真实文件时不应再显示空态');
+  assert.equal(listing.folderPaneVisible, true);
+  assert.equal(listing.folderGroupCount, 3, '应同时出现 input / results / reports 三组');
+  assert.deepEqual(listing.folderListing.input, [input]);
+  assert.deepEqual(listing.folderListing.results, [result]);
+  assert.deepEqual(listing.folderListing.reports, [report]);
+  assert.equal(listing.folderItemCount, 3);
+
+  const preview = run.payload.steps[2];
+  assert.equal(preview.response.ok, true, `点选预览应成功：${JSON.stringify(preview.response)}`);
+  const afterSelect = preview.snapshot;
+  assert.equal(afterSelect.rightPaneMode, 'canvas', '点选文件后应自动切到核对画布');
+  assert.equal(afterSelect.canvasPaneVisible, true);
+  assert.equal(afterSelect.folderPaneVisible, false);
+  assert.equal(afterSelect.viewingRasterPath, input, '画布应显示被点选文件的快视图');
+  assert.equal(afterSelect.previewOnly, true, '点选是预览态');
+  assert.equal(afterSelect.openedRasterPath, '', '点选不得写入开算来源');
+  assert.equal(afterSelect.openState, 'preview', '主进程没有把这景设成已打开来源');
+  assert.equal(afterSelect.sceneSrcKind, 'data-url');
+
+  const computed = run.payload.steps[3];
+  assert.equal(computed.response.ok, false);
+  assert.equal(computed.response.needs_input, true);
+  assert.equal(computed.response.reason, 'raster_not_opened',
+    '文件夹点选不是开算来源，直接 compute 应停问');
+  assert.equal(computed.snapshot.openedRasterPath, '');
+  assert.equal(run.payload.computeRequests.length, 1);
+  assert.equal(run.payload.computeRequests[0].roles_confirmed, true);
+});
+
+test('没有任务或空的未命名任务默认停在文件夹空态，不编造假文件或空画布', {
+  timeout: 240000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-a3-empty-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+
+  const run = await runWorkspace([
+    { type: 'workspace' },
+    { type: 'taskCreate', name: '未命名任务' },
+    { type: 'folderList' },
+  ], { workspaceRoot });
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const withoutTask = run.payload.steps[0].snapshot;
+  assert.equal(withoutTask.currentTaskId, '');
+  assert.equal(withoutTask.rightPaneMode, 'folder');
+  assert.equal(withoutTask.folderPaneVisible, true);
+  assert.equal(withoutTask.canvasPaneVisible, false);
+  assert.equal(withoutTask.folderEmptyVisible, true);
+
+  const created = run.payload.steps[1];
+  assert.equal(created.response.ok, true);
+  const task = created.response.task;
+  for (const directory of ['input', 'results', 'reports', 'conversations']) {
+    const entries = fs.readdirSync(path.join(task.root, directory));
+    assert.deepEqual(entries, [], `${directory}/ 不应有假文件`);
+  }
+  assert.equal(created.snapshot.currentTaskName, '未命名任务');
+  assert.equal(created.snapshot.rightPaneMode, 'folder', '空的未命名任务仍停在文件夹页');
+  assert.equal(created.snapshot.folderEmptyVisible, true);
+  assert.equal(created.snapshot.canvasPaneVisible, false);
+
+  const listed = run.payload.steps[2].snapshot;
+  assert.equal(listed.folderEmptyVisible, true);
+  assert.equal(listed.folderItemCount, 0);
+  assert.equal(listed.folderGroupCount, 0, '空任务不伪造三类文件组');
+});
+
+test('同一任务追加第二景不清结果与对话；确认开算后自动切到核对画布', {
+  timeout: 240000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-a3-append-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const scenes = path.join(base, 'scenes');
+  const firstScene = createReflectanceFixture(path.join(scenes, 'scene-a.tif'));
+  const secondScene = createReflectanceFixture(path.join(scenes, 'scene-b.tif'));
+
+  const run = await runWorkspace([
+    { type: 'taskCreate', name: '追加影像任务' },
+    { type: 'conversationCreate', title: '保留这段对话' },
+    { type: 'open', path: firstScene },
+    { type: 'intent', text: '看看植被情况' },
+    { type: 'rightPane', mode: 'folder' },
+    { type: 'confirm' },
+    { type: 'open', path: secondScene },
+  ], { workspaceRoot });
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const steps = run.payload.steps;
+  const conversation = steps[1].snapshot;
+  const conversationId = conversation.currentConversationId;
+  assert.ok(conversationId, '应已创建一段真实对话');
+
+  const afterResult = steps[5].snapshot;
+  assert.equal(afterResult.hasLiveResult, true);
+  assert.equal(afterResult.resultVisible, true);
+  assert.equal(afterResult.resultIndex, 'ndvi');
+  assert.equal(afterResult.rightPaneMode, 'canvas', '写出真实结果后右栏应自动切到核对画布');
+  assert.equal(afterResult.currentConversationId, conversationId);
+  assert.match(afterResult.liveText, /已按确认的方案算完 NDVI/);
+  const conversationCount = afterResult.conversationItems.length;
+
+  const afterSecondOpen = steps[6].snapshot;
+  assert.equal(afterSecondOpen.taskRowCount, 1, '同一任务追加影像不得新建任务');
+  assert.equal(afterSecondOpen.currentTaskName, '追加影像任务');
+  assert.equal(afterSecondOpen.hasLiveResult, true, '追加第二景不得清掉真结果');
+  assert.equal(afterSecondOpen.liveResultRetained, true);
+  assert.equal(afterSecondOpen.resultVisible, true);
+  assert.equal(afterSecondOpen.currentConversationId, conversationId, '追加第二景不得清掉当前对话');
+  assert.equal(afterSecondOpen.conversationItems.length, conversationCount);
+  assert.equal(afterSecondOpen.liveText, afterResult.liveText, '追加第二景不得清空对话正文');
+  assert.equal(afterSecondOpen.openedRasterPath, secondScene, '后一次打开可作为后续方案卡的数据源');
+  assert.equal(afterSecondOpen.viewingRasterPath, secondScene);
+  assert.equal(afterSecondOpen.previewOnly, false);
+  assert.equal(afterSecondOpen.rightPaneMode, 'canvas');
+
+  // 打开第二景确实追加进任务图层，但源影像没有被复制或移动。
+  const taskRoot = afterSecondOpen.currentTaskRoot;
+  const layers = JSON.parse(fs.readFileSync(path.join(taskRoot, 'layers.json'), 'utf8')).layers;
+  const paths = layers.map((layer) => layer.path);
+  assert.ok(paths.includes(firstScene), '第一景应已登记进任务');
+  assert.ok(paths.includes(secondScene), '第二景应追加登记进任务');
+  assert.ok(fs.existsSync(firstScene));
+  assert.ok(fs.existsSync(secondScene));
+  assert.deepEqual(fs.readdirSync(path.join(taskRoot, 'input')), [], '登记不应复制源影像到 input/');
+  assert.equal(run.payload.computeRequests.length, 1);
+});

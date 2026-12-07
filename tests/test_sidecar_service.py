@@ -561,3 +561,84 @@ def test_preview_can_also_return_displayable_png(
     assert status == 200, legacy
     assert legacy["ok"] is True
     assert "preview_png_path" not in legacy
+
+
+def test_layer_list_reads_task_dirs_and_register_appends_without_copying(
+    sidecar: dict[str, Any], tmp_path: Path
+) -> None:
+    """A3：/layer/list 按 input/results/reports 列真实文件；/layer/register 只登记路径。"""
+    workspace = tmp_path / "layer-workspace"
+    status, created = _request(
+        sidecar["port"],
+        "POST",
+        "/task/create",
+        {"workspace_root": str(workspace), "name": "图层任务"},
+    )
+    assert status == 200, created
+    task_root = Path(created["task"]["root"])
+
+    input_scene = task_root / "input" / "scene-in.tif"
+    result_scene = task_root / "results" / "scene-out.tif"
+    report = task_root / "reports" / "核对说明.txt"
+    write_tif(input_scene, np.array([[1, 2], [3, 4]], dtype=np.uint16))
+    write_tif(result_scene, np.array([[2, 3], [4, 5]], dtype=np.uint16))
+    report.write_text("真实报告文件\n", encoding="utf-8")
+
+    status, listed = _request(
+        sidecar["port"], "POST", "/layer/list", {"task_root": str(task_root)}
+    )
+    assert status == 200, listed
+    assert listed["ok"] is True
+    files = listed["files_by_kind"]
+    assert [item["path"] for item in files["input"]] == [str(input_scene.resolve())]
+    assert [item["path"] for item in files["results"]] == [str(result_scene.resolve())]
+    assert [item["path"] for item in files["reports"]] == [str(report.resolve())]
+    assert files["input"][0]["is_raster"] is True
+    assert files["reports"][0]["is_raster"] is False
+    assert all(item["kind"] == "input" for item in files["input"])
+    # 打开/列出任务时只用 register_discovered_layers 扫任务自身 input/results。
+    assert {Path(item["path"]).name for item in listed["layers"]} == {
+        "scene-in.tif",
+        "scene-out.tif",
+    }
+
+    external = tmp_path / "external" / "another.tif"
+    external.parent.mkdir(parents=True, exist_ok=True)
+    write_tif(external, np.array([[6, 7], [8, 9]], dtype=np.uint16))
+    before = external.read_bytes()
+    status, registered = _request(
+        sidecar["port"],
+        "POST",
+        "/layer/register",
+        {"task_root": str(task_root), "path": str(external), "display_name": "外部影像"},
+    )
+    assert status == 200, registered
+    assert registered["ok"] is True
+    assert registered["created"] is True
+    assert registered["layer"]["path"] == str(external.resolve())
+    assert registered["layer"]["display_name"] == "外部影像"
+    assert external.read_bytes() == before
+    assert external.is_file()
+    assert not (task_root / "input" / external.name).exists()
+
+    # 同一路径重复登记不再追加；图层数量保持 3。
+    status, again = _request(
+        sidecar["port"],
+        "POST",
+        "/layer/register",
+        {"task_root": str(task_root), "path": str(external)},
+    )
+    assert status == 200, again
+    assert again["created"] is False
+    assert again["layer"]["layer_id"] == registered["layer"]["layer_id"]
+    assert len(again["layers"]) == 3
+
+    status, missing = _request(
+        sidecar["port"],
+        "POST",
+        "/layer/register",
+        {"task_root": str(task_root), "path": str(tmp_path / "不存在.tif")},
+    )
+    assert status == 400
+    assert missing["ok"] is False
+    assert missing["error"] == "task_error"

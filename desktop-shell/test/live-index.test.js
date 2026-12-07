@@ -113,7 +113,7 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   assert.equal(ndviResult.reviewFlagVisible, false, '真实结果不能被标成评审示意');
   assert.match(ndviResult.statusText, /已完成本地 NDVI 计算/, '真算完成后状态栏才写已完成计算');
   assert.doesNotMatch(ndviResult.statusText, /评审示意/, '真实结果不能写成评审示意');
-  assert.equal(ndviResult.liveShelfVisible, true, '数据架要新增本次结果图层');
+  assert.equal(ndviResult.rightPaneMode, 'canvas', '真实结果写出后右栏应自动切到核对画布');
   assert.ok(ndviResult.resultOutputPath, '结果卡必须带本次输出路径');
   assert.ok(fs.existsSync(ndviResult.resultOutputPath), '本次结果 GeoTIFF 应存在');
   assert.notEqual(path.resolve(ndviResult.resultOutputPath), path.resolve(fixture), '不能覆盖源影像');
@@ -190,7 +190,7 @@ test('隐藏窗：EVI 缺蓝光时确认后停问，不暗降 NDVI，也不写�
   assert.doesNotMatch(stopped.needsText, /按 NDVI 算完|暗降为 NDVI 后/);
   assert.equal(stopped.resultVisible, false, '停问时不得写出假结果卡');
   assert.equal(stopped.hasLiveResult, false);
-  assert.equal(stopped.liveShelfVisible, false);
+  assert.equal(stopped.liveResultRetained, false);
   assert.equal(run.payload.computeRequests.length, 1);
   assert.equal(run.payload.computeRequests[0].index, 'evi');
   // 结果目录可能已建，但结果卡与画布不得显示任何 EVI/NDVI 结果。
