@@ -84,7 +84,7 @@ $XDG_DATA_HOME/rs-agent/rs-agent/workspace
 Electron **不用** `app.getPath('userData')`（通常 `~/.config/rs-agent-desktop-shell`）当任务目录。主进程只在 userData 里保存最近任务路径偏好。测试或本地验收可用 `RS_AGENT_WORKSPACE_ROOT` 指向临时目录；省略时 sidecar 使用上面的 XDG 默认根，并在响应里回传实际使用的 `workspace_root`。
 
 - 「文件 → 新建任务…」在渲染进程弹出一个轻量命名对话框，提交后经 sidecar 调 `tasks.create_task`；任务目录固定包含 `input/`、`results/`、`reports/`、`conversations/`，并写出 `task.json` 与 `layers.json`。
-- 「文件 → 打开任务…」由主进程选择任务文件夹，经 sidecar 调 `tasks.open_task`；缺子目录会按需补齐，坏图层或坏对话只记 warning，不让整任务失败。
+- 「文件 → 打开任务…」和「文件 → 导入文件夹…」都选择任意文件夹：文件夹根已有本应用 `task.json` 时按已有任务打开，不重复导入；没有时经 sidecar `POST /task/import-folder` 在应用工作区新建任务，并用已有 `register_discovered_layers(task, extra_roots=[所选文件夹])` 只登记源文件夹根一层及其中 `input/`、`results/` 的栅格绝对路径。源文件夹不会多出 `task.json` 或子目录，也不会被复制、移动或链接原件到任务 `input/`。打开已有任务时缺子目录会按需补齐，坏图层或坏对话只记 warning，不让整任务失败。
 - 左栏可滚动列出工作区内多个任务；任务行像文件夹，展开后只显示该任务的对话。当前任务和当前对话分别高亮。
 - 「＋ 新对话 / 新建对话」只对当前任务调用 `conversations.create_conversation`；它**不会**清掉已打开影像、结果或右侧画布。切换任务时对话列表跟着换，旧任务的影像会从画布清掉；主进程同时清空 `openedRaster`，不会拿上一个任务的影像继续开算。
 - 启动时先恢复当前任务：`recent-tasks.json` 中仍位于当前工作区且 `task.json` 可读的最近一项优先，否则选工作区列表里最近创建的任务；工作区为空才保持无当前任务。左栏会选中并高亮同一个任务。
@@ -98,6 +98,7 @@ Electron **不用** `app.getPath('userData')`（通常 `~/.config/rs-agent-deskt
 - 文件夹里点选影像只经 sidecar `/scene/open` + `/preview` 生成预览并自动切到「核对画布」；它**不是**「设为计算来源」，不会写入主进程 `openedRaster`，也不会进入 `/index/compute` 的开算路径。
 - 开算来源来自「文件 → 打开影像…」后在方案卡上确认，或来自对话里 `@` 明确引用当前任务文件；成功写出真实结果后右栏自动切到核对画布。结果写到当前任务 `results/`，文件夹页列出任务目录真实文件与已登记图层，不扫描预览缓存。
 - sidecar 新增 `POST /layer/list` 与 `POST /layer/register`：前者返回图层注册表和三类目录的真实文件，后者调用 `tasks.register_layer`，只登记路径，不复制、移动或覆盖原始影像。打开任务时可用已有的 `register_discovered_layers` 补登记任务 `input/results` 中未登记的 GeoTIFF，范围不含工作区根和预览缓存。
+- 选取普通文件夹导入任务时，`POST /task/import-folder` 在工作区新建任务并调用 `register_discovered_layers(..., extra_roots=[源文件夹])`，只把源路径写入任务 `layers.json`；右栏文件夹页会把已登记图层与任务目录文件合并展示。源文件夹已有 `task.json` 时直接打开，不重复建任务。
 
 主进程、preload 与渲染进程只传递 sidecar DTO，不写 `task.json`、`layers.json` 或对话文件。sidecar 在 `ThreadingHTTPServer` 外围用一把全局任务写锁串行化任务 JSON 的读改写。
 
@@ -423,6 +424,7 @@ QT_QPA_PLATFORM=offscreen ./.venv/bin/pytest -q tests/test_sidecar_service.py
 - sidecar 工作区/任务/对话接口用临时 `RS_AGENT_WORKSPACE_ROOT` 跑通：任务目录与 `task.json` / `layers.json` 落盘、多任务枚举、并发对话写锁、坏目录只记 warning；
 - 隐藏窗口断言左栏可列多个任务、展开只挂对话；新对话不清已打开影像或结果；无任务开影像才建「未命名任务」，已有任务不重复建；
 - 隐藏窗口断言右栏文件夹按 `input/results/reports` 列真实文件并合并已登记图层（打开影像后不复制原件也能看到）；点选只预览并切画布，不写 `openedRaster`；无任务或空「未命名任务」停在文件夹空态；追加第二景不清结果与对话；开算成功后自动切画布；
+- 隐藏窗口断言选取没有 `task.json` 的普通文件夹能导入为任务：工作区新建任务、源文件夹不新增文件、任务 `input/` 为空、`layers.json` 只含源绝对路径且文件夹页列出这些影像；已有 `task.json` 的文件夹走打开，不重复导入或改写元数据；
 - 隔离重启断言同一工作区再次启动会恢复命名任务，已有任务时打开影像不再建「未命名任务」；切换任务后渲染画布、预览、主进程 `openedRaster` 与旧路径开算请求一起失效，右栏列出新任务文件夹；
 - 默认工作区根对齐 `$XDG_DATA_HOME/rs-agent/rs-agent/workspace`，测试覆盖根回传到 DTO，且不使用 Electron userData 或仓库路径；
 - EVI 缺蓝光时确认后停问，未确认直接请求计算返回 `band_roles_unconfirmed`，未打开影像时不会拿示意数据开算；

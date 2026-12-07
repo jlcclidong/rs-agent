@@ -272,6 +272,7 @@ test('主界面按第二版结构组织，菜单只有文件、编辑、视图�
     '还没有任务。新建任务，或打开一景影像开始。',
     '新建任务…',
     '打开任务…',
+    '导入文件夹…',
     '当前画布上已打开这景 Sentinel-2 L2A',
     'S2L2A_20260918_Changchun.tif，当前画布上的这一景',
     'NDVI，看绿度',
@@ -334,6 +335,7 @@ test('主界面按第二版结构组织，菜单只有文件、编辑、视图�
   assert.ok(app.includes('＋ 新对话'), '当前任务下应提供「＋ 新对话」');
   assert.ok(app.includes("case 'new-task':"), '文件菜单应接入新建任务');
   assert.ok(app.includes("case 'open-task':"), '文件菜单应接入打开任务');
+  assert.ok(app.includes("case 'import-folder':"), '文件菜单应接入导入文件夹');
   assert.ok(app.includes('createConversation('), '新对话应经 sidecar 落盘');
 
   // 产品窗口内部不应出现审阅切换栏。

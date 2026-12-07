@@ -15,6 +15,8 @@ HTTP 接口（请求与响应都是 JSON）：
 * ``POST /preview``        从真实影像/计算结果生成快视图并另存新文件。
 * ``POST /workspace/list`` 列出工作区中的任务（一层含 ``task.json`` 的目录）。
 * ``POST /task/create``    用 ``rs_agent.desktop.tasks.create_task`` 落盘新任务。
+* ``POST /task/import-folder`` 把任意文件夹导入为任务：有 ``task.json`` 就打开，
+  没有就在应用工作区新建任务，并用 ``extra_roots`` 只登记源文件夹里的栅格路径。
 * ``POST /workspace/open`` 打开已有任务，返回任务、对话和图层。
 * ``POST /layer/list``     列出任务 ``input/`` / ``results/`` / ``reports/`` 中的真实文件。
 * ``POST /layer/register`` 调 ``tasks.register_layer`` 登记一景已有文件，不复制源影像。
@@ -65,6 +67,7 @@ _TASK_ENDPOINTS = frozenset(
     {
         "/workspace/list",
         "/task/create",
+        "/task/import-folder",
         "/workspace/open",
         "/conversation/create",
         "/conversation/list",
@@ -338,50 +341,115 @@ def _create_task(payload: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _open_workspace_task(payload: Mapping[str, Any]) -> dict[str, Any]:
-    modules = _task_modules()
-    task_root = _task_dir(payload)
-    warnings: list[dict[str, str]] = []
+def _task_open_payload(
+    task: Any,
+    *,
+    extra_roots: list[Path] | None = None,
+    ensure_dirs: bool = True,
+) -> dict[str, Any]:
+    """组装打开任务后的统一 DTO：对话、图层与三类目录真实文件。
 
-    def open_task() -> dict[str, Any]:
-        task = modules["open_task"](task_root)
+    ``extra_roots`` 只用于「任意文件夹导入为任务」时登记源文件夹里的栅格；
+    始终只写任务自己的 layers.json，不往源文件夹写任何东西。
+    """
+    modules = _task_modules()
+    warnings: list[dict[str, str]] = []
+    if ensure_dirs:
         # 旧任务可能缺子目录；按需补齐，读不了的图层/对话只记警告，不拖垮整任务。
         for directory in modules["tasks"].TASK_SUBDIRECTORIES:
             try:
                 (task.root / directory).mkdir(parents=True, exist_ok=True)
             except OSError as exc:
                 warnings.append({"path": str(task.root / directory), "message": str(exc)})
-        try:
-            conversations = [
-                item.to_dict() for item in modules["list_conversations"](task)
-            ]
-        except (ValueError, OSError) as exc:
-            conversations = []
-            warnings.append(
-                {"path": str(task.root / modules["conversations"].CONVERSATIONS_DIRECTORY), "message": str(exc)}
-            )
-        try:
-            # 只扫任务自身的 input/results；绝不把工作区根当作 extra_roots，
-            # 也不扫描 userData/previews 里的预览缓存。
-            modules["register_discovered_layers"](task)
-        except (ValueError, OSError) as exc:
-            warnings.append({"path": str(task.layer_registry_path), "message": str(exc)})
-        try:
-            layers = _layer_summaries(task)
-        except (ValueError, OSError) as exc:
-            layers = []
-            warnings.append({"path": str(task.layer_registry_path), "message": str(exc)})
-        return {
-            "task": _task_summary(task),
-            "conversations": conversations,
-            "layers": layers,
-            "files_by_kind": _task_files_by_kind(task),
-            "warnings": warnings,
-        }
+    try:
+        conversations = [
+            item.to_dict() for item in modules["list_conversations"](task)
+        ]
+    except (ValueError, OSError) as exc:
+        conversations = []
+        warnings.append(
+            {"path": str(task.root / modules["conversations"].CONVERSATIONS_DIRECTORY), "message": str(exc)}
+        )
+    try:
+        # 只扫任务自身的 input/results，加上调用方明确给出的源文件夹；
+        # 绝不把工作区根当作 extra_roots，也不扫描 userData/previews 里的预览缓存。
+        modules["register_discovered_layers"](task, extra_roots=extra_roots)
+    except (ValueError, OSError) as exc:
+        warnings.append({"path": str(task.layer_registry_path), "message": str(exc)})
+    try:
+        layers = _layer_summaries(task)
+    except (ValueError, OSError) as exc:
+        layers = []
+        warnings.append({"path": str(task.layer_registry_path), "message": str(exc)})
+    return {
+        "task": _task_summary(task),
+        "conversations": conversations,
+        "layers": layers,
+        "files_by_kind": _task_files_by_kind(task),
+        "warnings": warnings,
+    }
+
+
+def _open_workspace_task(payload: Mapping[str, Any]) -> dict[str, Any]:
+    modules = _task_modules()
+    task_root = _task_dir(payload)
+
+    def open_task() -> dict[str, Any]:
+        task = modules["open_task"](task_root)
+        return _task_open_payload(task)
 
     with _TASK_LOCK:
         result = _run_task_operation(open_task)
     return {"ok": True, **result}
+
+
+def _import_folder_task(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """把用户选中的任意文件夹带入为任务。
+
+    - 文件夹根已有 ``task.json``：按已有任务打开，不重复导入，也不改写 task.json；
+    - 没有 ``task.json``：在应用工作区 ``create_task``，再用 ``extra_roots`` 只登记
+      源文件夹里的栅格绝对路径。源文件夹不写 task.json、不建子目录、不复制原件。
+    """
+    modules = _task_modules()
+    workspace_root = _workspace_root(payload)
+    raw_source = (
+        payload.get("source_dir")
+        or payload.get("folder")
+        or payload.get("import_dir")
+    )
+    source_dir = _resolve_path(raw_source, field="source_dir")
+    if not source_dir.is_dir():
+        raise RequestError(
+            f"选择的路径不是文件夹：{source_dir}",
+            code="invalid_source",
+        )
+    requested_name = _optional_text(payload.get("name"), field="name")
+
+    def import_or_open() -> dict[str, Any]:
+        metadata_path = source_dir / modules["tasks"].TASK_METADATA_FILE
+        if metadata_path.is_file():
+            task = modules["open_task"](source_dir)
+            result = _task_open_payload(task)
+            result.update({"imported": False, "opened": True})
+            return result
+        chosen_name = (requested_name or source_dir.name or "导入任务").strip() or "导入任务"
+        task = modules["create_task"](workspace_root, chosen_name)
+        result = _task_open_payload(
+            task,
+            extra_roots=[source_dir],
+            ensure_dirs=False,
+        )
+        result.update({"imported": True, "opened": False})
+        return result
+
+    with _TASK_LOCK:
+        result = _run_task_operation(import_or_open)
+    return {
+        "ok": True,
+        "source_dir": str(source_dir),
+        "workspace_root": str(workspace_root),
+        **result,
+    }
 
 
 def _create_conversation(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -686,6 +754,8 @@ def _task_endpoint(pathname: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         return _list_workspace(payload)
     if pathname == "/task/create":
         return _create_task(payload)
+    if pathname == "/task/import-folder":
+        return _import_folder_task(payload)
     if pathname == "/workspace/open":
         return _open_workspace_task(payload)
     if pathname == "/conversation/create":

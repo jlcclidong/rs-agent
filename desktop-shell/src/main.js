@@ -309,6 +309,26 @@ async function openTaskOnDisk(taskRoot) {
 }
 
 /**
+ * 把用户选中的任意文件夹带入为任务。
+ *
+ * 有 task.json 时 sidecar 走打开，不重复导入；没有时在应用工作区新建任务，
+ * 并由 Python 侧用 extra_roots 只登记源文件夹里的栅格绝对路径。主进程和
+ * sidecar 都不往源文件夹写 task.json、不建子目录、不复制原件。
+ */
+async function importTaskFolderOnDisk(folderPath, options = {}) {
+  const response = await postSidecar('/task/import-folder', {
+    workspace_root: options.workspaceRoot || WORKSPACE_ROOT,
+    source_dir: folderPath,
+    ...(options.name ? { name: options.name } : {}),
+  });
+  if (!response.body?.ok) {
+    return responseFailure(response, '导入任务文件夹失败');
+  }
+  applyCurrentTask(response.body.task);
+  return response.body;
+}
+
+/**
  * 启动恢复当前任务：最近的路径偏好仍落在当前工作区且 task.json 可读才采用，
  * 否则退回工作区列表里最近创建的任务（sidecar 已按 created_at 倒序）。
  */
@@ -1126,9 +1146,27 @@ function registerIpc() {
       return { ok: false, message: describeFailure(error) };
     }
   });
+  // 直接把绝对路径交给 sidecar：有 task.json 就打开，没有就导入为任务。
+  ipcMain.handle('task:import-folder', async (_event, request = {}) => {
+    const payload = request && typeof request === 'object' ? request : {};
+    const folderPath = typeof request === 'string'
+      ? request
+      : (typeof payload.folderPath === 'string' ? payload.folderPath : '');
+    if (!folderPath.trim()) {
+      return { ok: false, message: '导入任务需要选择文件夹' };
+    }
+    try {
+      return await importTaskFolderOnDisk(folderPath, {
+        name: typeof payload.name === 'string' ? payload.name : '',
+      });
+    } catch (error) {
+      return { ok: false, message: describeFailure(error) };
+    }
+  });
   ipcMain.handle('task:open-dialog', async () => {
+    // 同一个入口同时支持打开已有任务和导入普通文件夹；由 sidecar 按 task.json 分流。
     const options = {
-      title: '打开任务文件夹',
+      title: '打开或导入任务文件夹',
       properties: ['openDirectory'],
     };
     const result = mainWindow
@@ -1138,7 +1176,24 @@ function registerIpc() {
       return { ok: false, canceled: true };
     }
     try {
-      return await openTaskOnDisk(result.filePaths[0]);
+      return await importTaskFolderOnDisk(result.filePaths[0]);
+    } catch (error) {
+      return { ok: false, message: describeFailure(error) };
+    }
+  });
+  ipcMain.handle('task:import-folder-dialog', async () => {
+    const options = {
+      title: '导入文件夹为任务',
+      properties: ['openDirectory'],
+    };
+    const result = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, options)
+      : await dialog.showOpenDialog(options);
+    if (result.canceled || !result.filePaths?.length) {
+      return { ok: false, canceled: true };
+    }
+    try {
+      return await importTaskFolderOnDisk(result.filePaths[0]);
     } catch (error) {
       return { ok: false, message: describeFailure(error) };
     }
@@ -1567,6 +1622,11 @@ async function probeStep(step) {
   if (step.type === 'taskOpen') {
     return js.executeJavaScript(
       `window.rsAgentProbe.openTask(${JSON.stringify(step.taskRoot || '')})`,
+    );
+  }
+  if (step.type === 'taskImportFolder' || step.type === 'taskImport') {
+    return js.executeJavaScript(
+      `window.rsAgentProbe.importFolder(${JSON.stringify(step.path || '')})`,
     );
   }
   if (step.type === 'taskSelect') {

@@ -1682,6 +1682,36 @@
     }
   }
 
+  /**
+   * 选取任意文件夹导入为任务：有 task.json 由主进程按打开处理，没有则由
+   * sidecar 在工作区新建任务并登记源文件夹里的影像路径。源文件夹保持不动。
+   */
+  async function importFolderThroughUi(folderPath) {
+    if (!requireBridge('导入文件夹')) {
+      return { ok: false, message: 'bridge_unavailable' };
+    }
+    if (!folderPath) {
+      return { ok: false, message: 'folder_path 不能为空' };
+    }
+    const previousTaskId = taskIdOf(currentTask);
+    try {
+      const response = await bridge.importFolder(folderPath);
+      if (!response?.ok) {
+        showToast(response?.message || '导入任务文件夹失败');
+        return response || { ok: false };
+      }
+      const applied = await applyOpenedTask(response, previousTaskId);
+      const label = response.task?.name || response.task?.task_id || '';
+      showToast(response.imported
+        ? `已导入任务「${label}」`
+        : `已打开任务「${label}」`);
+      return applied;
+    } catch (error) {
+      showToast(error?.message || '导入任务文件夹失败');
+      return { ok: false, message: error?.message || '导入任务文件夹失败' };
+    }
+  }
+
   async function createTaskThroughUi(name) {
     if (!requireBridge('新建任务')) {
       return { ok: false, message: 'bridge_unavailable' };
@@ -3086,10 +3116,37 @@
               return;
             }
             await applyOpenedTask(response, taskIdOf(currentTask));
-            showToast(`已打开任务「${response.task?.name || response.task?.task_id}」`);
+            const label = response.task?.name || response.task?.task_id;
+            showToast(response.imported
+              ? `已导入任务「${label}」`
+              : `已打开任务「${label}」`);
           })
           .catch((error) => {
             showToast(error?.message || '打开任务失败');
+          });
+        break;
+      case 'import-folder':
+        if (!requireBridge('导入文件夹')) {
+          break;
+        }
+        bridge
+          .importFolderDialog()
+          .then(async (response) => {
+            if (response?.canceled) {
+              return;
+            }
+            if (!response?.ok) {
+              showToast(response?.message || '导入任务文件夹失败');
+              return;
+            }
+            await applyOpenedTask(response, taskIdOf(currentTask));
+            const label = response.task?.name || response.task?.task_id;
+            showToast(response.imported
+              ? `已导入任务「${label}」`
+              : `已打开任务「${label}」`);
+          })
+          .catch((error) => {
+            showToast(error?.message || '导入任务文件夹失败');
           });
         break;
       case 'new-chat':
@@ -3661,6 +3718,10 @@
     },
     async openTask(taskRoot) {
       const response = await openTaskThroughUi(taskRoot);
+      return { response, snapshot: probeSnapshot() };
+    },
+    async importFolder(folderPath) {
+      const response = await importFolderThroughUi(folderPath);
       return { response, snapshot: probeSnapshot() };
     },
     async selectTask(taskId) {
