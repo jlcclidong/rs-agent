@@ -40,6 +40,16 @@
   const liveResultThumb = document.getElementById('liveResultThumb');
   const liveResultName = document.getElementById('liveResultName');
   const liveResultDesc = document.getElementById('liveResultDesc');
+  const taskListEl = document.getElementById('taskList');
+  const railTasksEmpty = document.getElementById('railTasksEmpty');
+  const newChatBtn = document.getElementById('newChatBtn');
+  const taskModal = document.getElementById('taskModal');
+  const taskForm = document.getElementById('taskForm');
+  const taskNameInput = document.getElementById('taskNameInput');
+  const taskWorkspaceHint = document.getElementById('taskWorkspaceHint');
+  const taskModalClose = document.getElementById('taskModalClose');
+  const taskCancel = document.getElementById('taskCancel');
+  const taskSubmit = document.getElementById('taskSubmit');
 
   let currentState = stateApi.DEFAULT_STATE;
   // NDVI / NDWI 共用 plan / plan-bands 状态，用指数模式决定展示哪张方案卡。
@@ -58,6 +68,16 @@
   let liveCompare = false;
   let planCounter = 0;
   const pendingPlans = new Map();
+  // 工作区 / 任务 / 对话只保存 sidecar 返回的 DTO；渲染进程不写任务 JSON。
+  let workspaceRoot = '';
+  let tasks = [];
+  let currentTask = null;
+  let currentConversation = null;
+  let workspaceLoaded = false;
+  let workspaceLoading = false;
+  let workspaceReadyPromise = null;
+  const expandedTaskIds = new Set();
+  const taskConversations = new Map();
   const SAMPLE_SCENE_SRC = 'assets/scene-truecolor.png';
   const SAMPLE_RESULT_SRC = 'assets/scene-ndvi.png';
   const SAMPLE_OVERVIEW_SRC = 'assets/overview-truecolor.png';
@@ -311,6 +331,7 @@
       clearLiveConversation();
       document.body.classList.remove('has-opened-raster', 'has-open-failure');
       body.dataset.openState = '';
+      body.dataset.openSourcePath = '';
       restoreSampleAssets();
     }
     currentState = stateApi.normalizeState(next);
@@ -378,6 +399,455 @@
     return false;
   }
 
+  // ---------- 工作区、任务与对话（只消费 sidecar DTO） ----------
+  function taskIdOf(task) {
+    return task?.task_id || '';
+  }
+
+  function upsertTask(task) {
+    if (!task || !task.task_id) {
+      return;
+    }
+    const index = tasks.findIndex((item) => item.task_id === task.task_id);
+    if (index >= 0) {
+      tasks[index] = { ...tasks[index], ...task };
+    } else {
+      tasks = [task, ...tasks];
+    }
+  }
+
+  function setBodyTaskState() {
+    body.dataset.workspaceRoot = workspaceRoot || '';
+    body.dataset.taskId = taskIdOf(currentTask);
+    body.dataset.conversationId = currentConversation?.conversation_id || '';
+  }
+
+  function updateTaskChrome() {
+    if (newChatBtn) {
+      newChatBtn.disabled = !currentTask;
+    }
+    if (railTasksEmpty) {
+      railTasksEmpty.hidden = tasks.length > 0;
+    }
+    setBodyTaskState();
+  }
+
+  function updateTaskTitle() {
+    if (currentConversation?.title) {
+      homeTitle.textContent = currentConversation.title;
+      return;
+    }
+    if (currentTask?.name) {
+      homeTitle.textContent = currentTask.name;
+    }
+  }
+
+  function conversationSummary(conversation) {
+    if (!conversation) {
+      return null;
+    }
+    if (conversation.summary) {
+      return conversation.summary;
+    }
+    return {
+      conversation_id: conversation.conversation_id,
+      title: conversation.title,
+      created_at: conversation.created_at,
+      updated_at: conversation.updated_at,
+      message_count: Array.isArray(conversation.messages) ? conversation.messages.length : 0,
+    };
+  }
+
+  function renderConversation(conversation) {
+    clearLiveConversation();
+    const messages = Array.isArray(conversation?.messages) ? conversation.messages : [];
+    for (const message of messages) {
+      const turn = appendLiveTurn('turn live-turn');
+      turn.appendChild(makeNode('p', 'who', message.role === 'user' ? '你' : '助手'));
+      if (message.role === 'user') {
+        turn.appendChild(makeNode('div', 'bubble', message.content));
+      } else {
+        turn.appendChild(makeNode('p', 'prose', message.content));
+      }
+    }
+  }
+
+  function renderTaskList() {
+    if (!taskListEl) {
+      return;
+    }
+    taskListEl.textContent = '';
+    updateTaskChrome();
+    for (const task of tasks) {
+      const id = task.task_id;
+      const expanded = expandedTaskIds.has(id);
+      const isCurrentTask = taskIdOf(currentTask) === id;
+      const item = makeNode('li', 'task-item');
+      item.dataset.taskId = id;
+
+      const row = makeNode('button', `task-row${isCurrentTask ? ' is-current' : ''}`);
+      row.type = 'button';
+      row.dataset.taskCommand = 'select';
+      row.dataset.taskId = id;
+      row.title = task.root || task.name;
+      row.appendChild(makeNode('span', 'task-caret', expanded ? '▾' : '▸'));
+      const nameNode = makeNode('span', 'task-name', task.name || task.task_id);
+      nameNode.dataset.taskName = '';
+      row.appendChild(nameNode);
+      item.appendChild(row);
+
+      if (expanded) {
+        const conversations = taskConversations.get(id);
+        if (conversations === undefined) {
+          loadTaskConversations(task);
+        }
+        const list = makeNode('ul', 'conversation-list');
+        for (const conversation of conversations || []) {
+          const isCurrentConversation = isCurrentTask
+            && currentConversation?.conversation_id === conversation.conversation_id;
+          const button = makeNode(
+            'button',
+            `conversation-row${isCurrentConversation ? ' is-current' : ''}`,
+          );
+          button.type = 'button';
+          button.dataset.taskCommand = 'conversation';
+          button.dataset.conversationId = conversation.conversation_id;
+          button.dataset.taskId = id;
+          button.title = conversation.title || conversation.conversation_id;
+          button.appendChild(makeNode('span', 'conversation-dot'));
+          button.appendChild(makeNode(
+            'span',
+            'conversation-name',
+            conversation.title || '未命名对话',
+          ));
+          const entry = makeNode('li');
+          entry.appendChild(button);
+          list.appendChild(entry);
+        }
+        if (isCurrentTask) {
+          // 「＋ 新对话」只挂在当前任务下面，切换任务时跟着当前任务走。
+          const add = makeNode('button', 'conversation-add', '＋ 新对话');
+          add.type = 'button';
+          add.dataset.taskCommand = 'create-conversation';
+          add.dataset.taskId = id;
+          const entry = makeNode('li');
+          entry.appendChild(add);
+          list.appendChild(entry);
+        }
+        if (!(conversations || []).length && !isCurrentTask) {
+          const entry = makeNode('li');
+          entry.appendChild(makeNode('p', 'conversation-empty', '还没有对话'));
+          list.appendChild(entry);
+        }
+        item.appendChild(list);
+      }
+      taskListEl.appendChild(item);
+    }
+  }
+
+  async function loadTaskConversations(task) {
+    if (!bridge || !task?.root || taskConversations.has(task.task_id)) {
+      return;
+    }
+    const id = task.task_id;
+    taskConversations.set(id, []);
+    try {
+      const response = await bridge.listConversations(task.root);
+      if (response?.ok) {
+        taskConversations.set(id, response.conversations || []);
+      }
+    } catch {
+      // 单个任务的对话索引坏掉时只留空列表，不影响其它任务。
+    }
+    renderTaskList();
+  }
+
+  async function refreshWorkspace() {
+    if (!bridge || !workspaceLoaded) {
+      return;
+    }
+    try {
+      const listing = await bridge.listWorkspace({ workspaceRoot });
+      if (listing?.ok) {
+        workspaceRoot = listing.workspace_root || workspaceRoot;
+        tasks = Array.isArray(listing.tasks) ? listing.tasks : [];
+        renderTaskList();
+      }
+    } catch {
+      // 工作区暂时读不到时保留现有列表，不伪造任务。
+    }
+  }
+
+  async function initWorkspace() {
+    if (!bridge) {
+      return false;
+    }
+    if (workspaceLoaded) {
+      return true;
+    }
+    if (workspaceReadyPromise) {
+      return workspaceReadyPromise;
+    }
+    workspaceReadyPromise = (async () => {
+      workspaceLoading = true;
+      try {
+        const info = await bridge.getWorkspaceRoot();
+        if (info?.workspace_root) {
+          workspaceRoot = info.workspace_root;
+          if (taskWorkspaceHint) {
+            taskWorkspaceHint.textContent = `工作区：${workspaceRoot}`;
+          }
+        }
+        const listing = await bridge.listWorkspace({ workspaceRoot });
+        if (listing?.ok) {
+          workspaceRoot = listing.workspace_root || workspaceRoot;
+          tasks = Array.isArray(listing.tasks) ? listing.tasks : [];
+          workspaceLoaded = true;
+          renderTaskList();
+        }
+        return workspaceLoaded;
+      } catch {
+        // sidecar 未就绪时保持空态，状态栏会继续如实显示。
+        return false;
+      } finally {
+        workspaceLoading = false;
+        renderTaskList();
+        if (!workspaceLoaded) {
+          // 允许 sidecar 就绪后重试，而不是把失败结果永久缓存。
+          workspaceReadyPromise = null;
+        }
+      }
+    })();
+    return workspaceReadyPromise;
+  }
+
+  function clearTaskCanvas() {
+    // 切换任务时画布属于上一个任务，清掉真实影像与结果，恢复空态。
+    setState('empty', { announce: false, updateUrl: false });
+  }
+
+  function firstConversation(conversations) {
+    return Array.isArray(conversations) && conversations.length ? conversations[0] : null;
+  }
+
+  async function openConversationById(conversationId) {
+    if (!bridge || !currentTask || !conversationId) {
+      return { ok: false, message: '当前没有可读取的对话' };
+    }
+    const response = await bridge.getConversation(currentTask.root, conversationId);
+    if (!response?.ok) {
+      showToast(response?.message || '读取对话失败');
+      return response || { ok: false };
+    }
+    currentConversation = response.conversation;
+    expandedTaskIds.add(currentTask.task_id);
+    renderConversation(response.conversation);
+    renderTaskList();
+    updateTaskTitle();
+    return response;
+  }
+
+  function applyOpenedTask(response, previousTaskId) {
+    const task = response?.task;
+    if (!task) {
+      return response;
+    }
+    const changed = previousTaskId !== task.task_id;
+    upsertTask(task);
+    currentTask = task;
+    expandedTaskIds.add(task.task_id);
+    const conversations = Array.isArray(response.conversations) ? response.conversations : [];
+    taskConversations.set(task.task_id, conversations);
+    if (changed) {
+      clearTaskCanvas();
+      currentConversation = firstConversation(conversations);
+    } else if (!currentConversation) {
+      currentConversation = firstConversation(conversations);
+    }
+    renderTaskList();
+    if (currentConversation) {
+      openConversationById(currentConversation.conversation_id);
+    } else {
+      updateTaskTitle();
+    }
+    return response;
+  }
+
+  async function selectTaskById(taskId) {
+    const task = tasks.find((item) => item.task_id === taskId);
+    if (!task) {
+      return { ok: false, message: '找不到任务' };
+    }
+    if (!requireBridge('打开任务')) {
+      return { ok: false, message: 'bridge_unavailable' };
+    }
+    const previousTaskId = taskIdOf(currentTask);
+    try {
+      const response = await bridge.openTask(task.root);
+      if (!response?.ok) {
+        showToast(response?.message || '打开任务失败');
+        return response || { ok: false };
+      }
+      return applyOpenedTask(response, previousTaskId);
+    } catch (error) {
+      showToast(error?.message || '打开任务失败');
+      return { ok: false, message: error?.message || '打开任务失败' };
+    }
+  }
+
+  async function openTaskThroughUi(taskRoot) {
+    if (!requireBridge('打开任务')) {
+      return { ok: false, message: 'bridge_unavailable' };
+    }
+    if (!taskRoot) {
+      return { ok: false, message: 'task_root 不能为空' };
+    }
+    const previousTaskId = taskIdOf(currentTask);
+    try {
+      const response = await bridge.openTask(taskRoot);
+      if (!response?.ok) {
+        showToast(response?.message || '打开任务失败');
+        return response || { ok: false };
+      }
+      return applyOpenedTask(response, previousTaskId);
+    } catch (error) {
+      showToast(error?.message || '打开任务失败');
+      return { ok: false, message: error?.message || '打开任务失败' };
+    }
+  }
+
+  async function createTaskThroughUi(name) {
+    if (!requireBridge('新建任务')) {
+      return { ok: false, message: 'bridge_unavailable' };
+    }
+    const chosen = String(name || '').trim() || '未命名任务';
+    const previousTaskId = taskIdOf(currentTask);
+    try {
+      const response = await bridge.createTask(chosen);
+      if (!response?.ok) {
+        showToast(response?.message || '创建任务失败');
+        return response || { ok: false };
+      }
+      const applied = applyOpenedTask(response, previousTaskId);
+      showToast(`已新建任务「${response.task?.name || chosen}」`);
+      return applied;
+    } catch (error) {
+      showToast(error?.message || '创建任务失败');
+      return { ok: false, message: error?.message || '创建任务失败' };
+    }
+  }
+
+  /**
+   * 新对话只调用 sidecar create_conversation；不清当前影像、结果或画布。
+   */
+  async function startNewConversation(title) {
+    if (!requireBridge('新建对话')) {
+      return { ok: false, message: 'bridge_unavailable' };
+    }
+    if (!currentTask) {
+      showToast('当前还没有任务；请先新建任务或打开一景影像。');
+      return { ok: false, message: '尚未选择任务' };
+    }
+    try {
+      const response = await bridge.createConversation(
+        currentTask.root,
+        typeof title === 'string' && title.trim() ? title.trim() : undefined,
+      );
+      if (!response?.ok) {
+        showToast(response?.message || '新建对话失败');
+        return response || { ok: false };
+      }
+      if (response.task) {
+        currentTask = response.task;
+        upsertTask(response.task);
+      }
+      const summary = conversationSummary(response.conversation);
+      const existing = taskConversations.get(currentTask.task_id) || [];
+      if (summary && !existing.some((item) => item.conversation_id === summary.conversation_id)) {
+        taskConversations.set(currentTask.task_id, [...existing, summary]);
+      }
+      currentConversation = summary;
+      expandedTaskIds.add(currentTask.task_id);
+      // 只清对话区里的方案/结果卡；openedRaster、liveResult 与右侧画布保持不动。
+      clearLiveConversation();
+      composerInput.value = '';
+      renderTaskList();
+      updateTaskTitle();
+      showToast(`已新建「${summary?.title || '对话'}」`);
+      return response;
+    } catch (error) {
+      showToast(error?.message || '新建对话失败');
+      return { ok: false, message: error?.message || '新建对话失败' };
+    }
+  }
+
+  function openTaskModal() {
+    if (!requireBridge('新建任务')) {
+      return;
+    }
+    if (!taskModal) {
+      return;
+    }
+    if (!taskWorkspaceHint) {
+      return;
+    }
+    taskWorkspaceHint.textContent = workspaceRoot ? `工作区：${workspaceRoot}` : '工作区：正在读取…';
+    taskNameInput.value = '未命名任务';
+    taskModal.hidden = false;
+    taskNameInput.focus();
+    taskNameInput.select();
+  }
+
+  function closeTaskModal() {
+    if (taskModal) {
+      taskModal.hidden = true;
+    }
+  }
+
+  async function submitTaskForm(event) {
+    event?.preventDefault?.();
+    if (!taskModal || taskModal.hidden) {
+      return;
+    }
+    const name = taskNameInput?.value?.trim() || '未命名任务';
+    if (taskSubmit) {
+      taskSubmit.disabled = true;
+    }
+    const response = await createTaskThroughUi(name);
+    if (taskSubmit) {
+      taskSubmit.disabled = false;
+    }
+    if (response?.ok) {
+      closeTaskModal();
+    }
+  }
+
+  taskListEl?.addEventListener('click', async (event) => {
+    const add = event.target.closest('[data-task-command="create-conversation"]');
+    if (add) {
+      event.stopPropagation();
+      await startNewConversation();
+      return;
+    }
+    const conversation = event.target.closest('[data-conversation-id]');
+    if (conversation) {
+      event.stopPropagation();
+      await openConversationById(conversation.dataset.conversationId);
+      return;
+    }
+    const row = event.target.closest('[data-task-command="select"]');
+    if (!row) {
+      return;
+    }
+    const id = row.dataset.taskId;
+    if (taskIdOf(currentTask) === id && expandedTaskIds.has(id)) {
+      expandedTaskIds.delete(id);
+      renderTaskList();
+      return;
+    }
+    await selectTaskById(id);
+  });
+
   function renderSidecar(status) {
     sidecarStatus = status || null;
     const ready = Boolean(status?.ok);
@@ -392,6 +862,9 @@
       aboutSidecar.textContent = `${summary} — ${detail}`;
     }
     updateStatusLine();
+    if (ready) {
+      initWorkspace();
+    }
   }
 
   function setZoom(value) {
@@ -1024,6 +1497,30 @@
       liveShelfVisible: visible(liveResultShelf),
       liveShelfName: liveResultName?.textContent || '',
       split: document.getElementById('viewport')?.classList.contains('is-split') || false,
+      workspaceRoot,
+      currentTaskId: taskIdOf(currentTask),
+      currentTaskName: currentTask?.name || '',
+      currentTaskRoot: currentTask?.root || '',
+      currentConversationId: currentConversation?.conversation_id || '',
+      currentConversationTitle: currentConversation?.title || '',
+      taskRowCount: document.querySelectorAll('#taskList .task-item').length,
+      taskNames: [...document.querySelectorAll('#taskList .task-name')]
+        .map((node) => node.textContent || ''),
+      currentTaskRowName: document.querySelector('#taskList .task-row.is-current .task-name')
+        ?.textContent || '',
+      conversationItems: [...document.querySelectorAll('#taskList [data-conversation-id]')]
+        .map((node) => ({
+          id: node.dataset.conversationId || '',
+          title: node.querySelector('.conversation-name')?.textContent || '',
+          taskId: node.dataset.taskId || '',
+        })),
+      taskListText: document.getElementById('taskList')?.textContent || '',
+      taskRailEmptyVisible: visible(railTasksEmpty),
+      newChatDisabled: Boolean(newChatBtn?.disabled),
+      openedRasterPath: openedRaster?.sourcePath || '',
+      openedRasterName: openedRaster?.fileName || '',
+      taskModalVisible: Boolean(taskModal && !taskModal.hidden),
+      taskWorkspaceHint: taskWorkspaceHint?.textContent || '',
     };
   }
 
@@ -1040,6 +1537,21 @@
     body.classList.add('has-opened-raster');
     body.classList.remove('has-open-failure');
     body.dataset.openState = 'opened';
+    body.dataset.openSourcePath = result.sourcePath || '';
+    if (result.task) {
+      // 主进程在没有任务时经 sidecar 建了「未命名任务」；这里只消费 DTO。
+      const isNewTask = taskIdOf(currentTask) !== result.task.task_id;
+      upsertTask(result.task);
+      currentTask = result.task;
+      expandedTaskIds.add(result.task.task_id);
+      if (!taskConversations.has(result.task.task_id)) {
+        taskConversations.set(result.task.task_id, []);
+      }
+      if (isNewTask) {
+        currentConversation = null;
+      }
+      renderTaskList();
+    }
 
     const details = describeOpenedScene(result);
     scenePlan.src = result.previewDataUrl;
@@ -1081,10 +1593,6 @@
     if (size) {
       size.textContent = details.sizeText;
     }
-    const railOpened = document.getElementById('railOpened');
-    if (railOpened) {
-      railOpened.textContent = `已打开 ${result.fileName}，尚未发起计算。`;
-    }
     homeTitle.textContent = result.fileName;
     composerInput.placeholder = composerInput.dataset.scenePlaceholder || '询问这景影像';
     setZoom(100);
@@ -1104,6 +1612,7 @@
     body.classList.remove('has-opened-raster');
     body.classList.add('has-open-failure');
     body.dataset.openState = 'failed';
+    body.dataset.openSourcePath = sourcePath || '';
     // 失败时清掉可能残留的真实预览与示意静帧，避免被误认为刚打开的那一景。
     scenePlan.removeAttribute('src');
     scenePlan.alt = '尚未打开影像';
@@ -1198,9 +1707,32 @@
           composerInput.value = '@';
         }
         break;
+      case 'new-task':
+        openTaskModal();
+        break;
+      case 'open-task':
+        if (!requireBridge('打开任务')) {
+          break;
+        }
+        bridge
+          .openTaskDialog()
+          .then((response) => {
+            if (response?.canceled) {
+              return;
+            }
+            if (!response?.ok) {
+              showToast(response?.message || '打开任务失败');
+              return;
+            }
+            applyOpenedTask(response, taskIdOf(currentTask));
+            showToast(`已打开任务「${response.task?.name || response.task?.task_id}」`);
+          })
+          .catch((error) => {
+            showToast(error?.message || '打开任务失败');
+          });
+        break;
       case 'new-chat':
-        composerInput.value = '';
-        setState('empty', { announce: true });
+        startNewConversation();
         break;
       case 'open-image':
         if (!requireBridge('打开真实影像')) {
@@ -1254,6 +1786,8 @@
   indexMode = readInitialIndex();
   setState(readInitialState(), { updateUrl: false });
   setZoom(100);
+  renderTaskList();
+  window.rsAgentWorkspaceReady = initWorkspace();
 
   // ---------- 窗口控制 ----------
   const winMin = document.getElementById('winMin');
@@ -1478,9 +2012,51 @@
       clearLiveConversation();
       body.classList.remove('has-opened-raster', 'has-open-failure');
       body.dataset.openState = '';
+      body.dataset.openSourcePath = '';
       setIndexMode(index || 'ndvi');
       setState(STATES.includes(state) ? state : 'result', { updateUrl: false });
       return probeSnapshot();
+    },
+    async createTask(name) {
+      const response = await createTaskThroughUi(name);
+      return { response, snapshot: probeSnapshot() };
+    },
+    async openTask(taskRoot) {
+      const response = await openTaskThroughUi(taskRoot);
+      return { response, snapshot: probeSnapshot() };
+    },
+    async selectTask(taskId) {
+      const response = await selectTaskById(taskId);
+      return { response, snapshot: probeSnapshot() };
+    },
+    async newChat(title) {
+      const response = await startNewConversation(title);
+      return { response, snapshot: probeSnapshot() };
+    },
+    async openConversation(conversationId) {
+      const response = await openConversationById(conversationId);
+      return { response, snapshot: probeSnapshot() };
+    },
+    async listWorkspace() {
+      if (!bridge) {
+        return { ok: false, message: 'bridge_unavailable', snapshot: probeSnapshot() };
+      }
+      const listing = await bridge.listWorkspace({ workspaceRoot });
+      if (listing?.ok) {
+        workspaceRoot = listing.workspace_root || workspaceRoot;
+        tasks = Array.isArray(listing.tasks) ? listing.tasks : [];
+        workspaceLoaded = true;
+        renderTaskList();
+      }
+      return { listing, snapshot: probeSnapshot() };
+    },
+    async workspaceInfo() {
+      if (!bridge) {
+        return { ok: false, message: 'bridge_unavailable', snapshot: probeSnapshot() };
+      }
+      const info = await bridge.getWorkspaceRoot();
+      const listing = await bridge.listWorkspace({ workspaceRoot: info?.workspace_root });
+      return { info, listing, snapshot: probeSnapshot() };
     },
     snapshot: probeSnapshot,
   };
@@ -1524,11 +2100,20 @@
       closeAbout();
     }
   });
+  taskModalClose?.addEventListener('click', closeTaskModal);
+  taskCancel?.addEventListener('click', closeTaskModal);
+  taskForm?.addEventListener('submit', submitTaskForm);
+  taskModal?.addEventListener('click', (event) => {
+    if (event.target === taskModal) {
+      closeTaskModal();
+    }
+  });
 
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       closeMenus();
       closeAbout();
+      closeTaskModal();
     }
     // 评审用快捷键，不在产品界面显示切换栏。
     if ((event.ctrlKey || event.metaKey) && /^[1-6]$/.test(event.key)) {
@@ -1577,6 +2162,7 @@
     bridge.onSceneOpenFailed?.((payload) => {
       showOpenFailure(payload?.message, payload?.sourcePath);
     });
+    initWorkspace();
   } else {
     renderSidecar({
       state: 'unavailable',

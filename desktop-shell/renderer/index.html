@@ -32,6 +32,9 @@
         <div class="menu-wrap" data-menu="file">
           <button class="menu-trigger" type="button" aria-haspopup="true" aria-expanded="false">文件</button>
           <div class="menu-pop" role="menu">
+            <button type="button" role="menuitem" data-command="new-task">新建任务…</button>
+            <button type="button" role="menuitem" data-command="open-task">打开任务…</button>
+            <div class="menu-sep"></div>
             <button type="button" role="menuitem" data-command="new-chat">新建对话</button>
             <button type="button" role="menuitem" data-command="open-image">打开影像…</button>
             <div class="menu-sep"></div>
@@ -67,14 +70,14 @@
       </nav>
 
       <div class="workspace">
-        <aside class="rail" aria-label="对话列表">
-          <button class="btn-new" type="button" data-command="new-chat">
+        <aside class="rail" aria-label="任务与对话">
+          <button class="btn-new" type="button" data-command="new-chat" id="newChatBtn" disabled>
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 2v10M2 7h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
             新对话
           </button>
-          <h2 class="rail-heading">对话</h2>
-          <p class="rail-empty" data-states="empty">还没有对话。打开一景影像，或先在下面问我能做什么。</p>
-          <p class="rail-empty" data-states="opened" id="railOpened">已打开真实影像，尚未发起计算。</p>
+          <h2 class="rail-heading">任务</h2>
+          <p class="rail-empty" id="railTasksEmpty">还没有任务。新建任务，或打开一景影像开始。</p>
+          <ul class="task-list" id="taskList" aria-label="任务与对话"></ul>
         </aside>
 
         <main class="home">
@@ -431,6 +434,27 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <div class="modal-backdrop" id="taskModal" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="taskModalTitle">
+      <div class="modal-h">
+        <span id="taskModalTitle">新建任务</span>
+        <button class="modal-close" id="taskModalClose" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="task-modal-lead">任务由本地 Python 服务落盘，包含 input / results / reports / conversations 四个目录。</p>
+        <form id="taskForm">
+          <label class="field-label" for="taskNameInput">任务名称</label>
+          <input class="field-input" id="taskNameInput" name="taskName" maxlength="80" value="未命名任务" autocomplete="off" />
+          <p class="field-hint" id="taskWorkspaceHint">工作区：—</p>
+          <div class="modal-actions">
+            <button class="btn-quiet" id="taskCancel" type="button">取消</button>
+            <button class="btn-primary" id="taskSubmit" type="submit">创建任务</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
 
   <div class="modal-backdrop" id="aboutModal" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="aboutTitle">

@@ -6,6 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { app, BrowserWindow, Menu, dialog, ipcMain } = require('electron');
 const { createSidecar } = require('./sidecar');
 const { postJson } = require('./sidecar-client');
+const { defaultWorkspaceRoot } = require('./workspace');
 const { STATES, DEFAULT_STATE } = require('../renderer/states');
 
 const INDEX_HTML = path.join(__dirname, '..', 'renderer', 'index.html');
@@ -16,7 +17,11 @@ const WORKSPACE_PROBE_PATH = readArgValue('--workspace-probe');
 const SIDECAR_READY_TIMEOUT_MS = 8000;
 const PREVIEW_TIMEOUT_MS = 30000;
 const INDEX_TIMEOUT_MS = 120000;
+const TASK_TIMEOUT_MS = 15000;
 const INDEX_KEYS = new Set(['ndvi', 'ndwi', 'evi', 'savi']);
+// 与 Qt 桌面端对齐：$XDG_DATA_HOME/rs-agent/rs-agent/workspace。
+// 测试用 RS_AGENT_WORKSPACE_ROOT 指向临时目录；绝不使用 app.getPath('userData')。
+const WORKSPACE_ROOT = defaultWorkspaceRoot();
 // 每次应用启动使用一个新会话目录，打开文件时再在其下建唯一 results_dir。
 const SESSION_ID = `${Date.now()}-${randomUUID().slice(0, 8)}`;
 
@@ -29,6 +34,9 @@ let probeRunning = false;
 let workspaceProbeRunning = false;
 // 只有成功打开真实影像后才记录；计算请求必须与这景影像匹配。
 let openedRaster = null;
+// 当前任务只保存 sidecar 返回的 DTO 路径和元数据，主进程不写 task.json。
+let currentTask = null;
+let pendingTaskForOpen = null;
 // 验收钩子用：记录每次 /index/compute 请求的确认状态，便于断言。
 const computeRequests = [];
 
@@ -139,6 +147,143 @@ function waitForSidecarReady(timeoutMs = SIDECAR_READY_TIMEOUT_MS) {
   });
 }
 
+function recentTasksFile() {
+  return path.join(app.getPath('userData'), 'recent-tasks.json');
+}
+
+/**
+ * 最近任务只存路径偏好，不存任务正文；任务 JSON 始终由 Python sidecar 写。
+ */
+function readRecentTasks() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(recentTasksFile(), 'utf8'));
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    return raw.filter((item) => typeof item === 'string' && path.isAbsolute(item));
+  } catch {
+    return [];
+  }
+}
+
+function rememberRecentTask(taskRoot) {
+  if (typeof taskRoot !== 'string' || !path.isAbsolute(taskRoot)) {
+    return;
+  }
+  try {
+    const root = path.resolve(taskRoot);
+    const next = [root, ...readRecentTasks().filter((item) => item !== root)].slice(0, 12);
+    const file = recentTasksFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const temporary = `${file}.tmp`;
+    fs.writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+    fs.renameSync(temporary, file);
+  } catch {
+    // 最近任务只是偏好；写不进去也不影响真实任务落盘。
+  }
+}
+
+async function postSidecar(pathname, payload = {}, options = {}) {
+  const ready = await waitForSidecarReady();
+  return postJson(ready.port, pathname, payload, {
+    timeout: options.timeout ?? TASK_TIMEOUT_MS,
+  });
+}
+
+function responseFailure(response, fallback) {
+  return {
+    ok: false,
+    message: response?.body?.message || fallback,
+    error: response?.body?.error || 'task_error',
+  };
+}
+
+async function listWorkspaceOnDisk(workspaceRoot = WORKSPACE_ROOT) {
+  const response = await postSidecar('/workspace/list', {
+    workspace_root: workspaceRoot,
+  });
+  if (!response.body?.ok) {
+    return responseFailure(response, '无法列出工作区任务');
+  }
+  return response.body;
+}
+
+async function createTaskOnDisk(name, options = {}) {
+  const response = await postSidecar('/task/create', {
+    workspace_root: options.workspaceRoot || WORKSPACE_ROOT,
+    name,
+    ...(options.taskId ? { task_id: options.taskId } : {}),
+  });
+  if (!response.body?.ok) {
+    return responseFailure(response, '创建任务失败');
+  }
+  currentTask = response.body.task;
+  rememberRecentTask(currentTask.root);
+  return response.body;
+}
+
+async function openTaskOnDisk(taskRoot) {
+  const response = await postSidecar('/workspace/open', { task_dir: taskRoot });
+  if (!response.body?.ok) {
+    return responseFailure(response, '打开任务失败');
+  }
+  currentTask = response.body.task;
+  rememberRecentTask(currentTask.root);
+  return response.body;
+}
+
+async function createConversationOnDisk(taskRoot, title) {
+  const response = await postSidecar('/conversation/create', {
+    task_root: taskRoot,
+    ...(title === undefined ? {} : { title }),
+  });
+  if (!response.body?.ok) {
+    return responseFailure(response, '新建对话失败');
+  }
+  return response.body;
+}
+
+async function listConversationsOnDisk(taskRoot) {
+  const response = await postSidecar('/conversation/list', { task_root: taskRoot });
+  if (!response.body?.ok) {
+    return responseFailure(response, '读取对话失败');
+  }
+  return response.body;
+}
+
+async function getConversationOnDisk(taskRoot, conversationId) {
+  const response = await postSidecar('/conversation/get', {
+    task_root: taskRoot,
+    conversation_id: conversationId,
+  });
+  if (!response.body?.ok) {
+    return responseFailure(response, '读取对话失败');
+  }
+  return response.body;
+}
+
+/**
+ * 无当前任务时打开影像才建「未命名任务」；并发打开共用同一个创建请求。
+ */
+async function ensureTaskForRaster() {
+  if (currentTask) {
+    return currentTask;
+  }
+  if (!pendingTaskForOpen) {
+    pendingTaskForOpen = createTaskOnDisk('未命名任务')
+      .then((result) => {
+        if (!result.ok) {
+          throw new Error(result.message || '创建未命名任务失败');
+        }
+        return result.task;
+      })
+      .finally(() => {
+        pendingTaskForOpen = null;
+      });
+  }
+  return pendingTaskForOpen;
+}
+
 function createResultsDir() {
   openCounter += 1;
   const directory = path.join(
@@ -190,6 +335,9 @@ async function openRasterPath(inputPath) {
     throw new Error(`不是普通文件：${absolute}`);
   }
 
+  // 有任务时直接沿用；没有任务才先经 sidecar 建「未命名任务」，再走 open/preview。
+  const task = await ensureTaskForRaster();
+
   const ready = await waitForSidecarReady();
   const sceneResponse = await postJson(ready.port, '/scene/open', { path: absolute });
   if (!sceneResponse.body?.ok) {
@@ -222,6 +370,8 @@ async function openRasterPath(inputPath) {
     sourcePath: absolute,
     fileName: path.basename(absolute),
     resultsDir,
+    task,
+    workspaceRoot: WORKSPACE_ROOT,
     scene: sceneResponse.body.scene ?? null,
     preview: {
       previewPath: preview.preview_path,
@@ -462,6 +612,11 @@ function registerIpc() {
       configured: Boolean(String(process.env.MODEL || '').trim()),
     },
     sidecar: sidecar?.getStatus() ?? null,
+    workspace: {
+      root: WORKSPACE_ROOT,
+      current_task: currentTask,
+      overridden: Boolean(String(process.env.RS_AGENT_WORKSPACE_ROOT || '').trim()),
+    },
     state: readInitialState(),
   }));
   ipcMain.handle('sidecar:status', () => sidecar?.getStatus() ?? null);
@@ -485,6 +640,83 @@ function registerIpc() {
       return { ok: false, canceled: true };
     }
     return handleOpenRaster(result.filePaths[0]);
+  });
+
+  // ---------- 工作区 / 任务 / 对话：主进程只转发 DTO，不写任务 JSON ----------
+  ipcMain.handle('workspace:root', () => ({
+    ok: true,
+    workspace_root: WORKSPACE_ROOT,
+    current_task: currentTask,
+  }));
+  ipcMain.handle('workspace:list', async (_event, options = {}) => {
+    try {
+      return await listWorkspaceOnDisk(options?.workspaceRoot || WORKSPACE_ROOT);
+    } catch (error) {
+      return {
+        ok: false,
+        workspace_root: WORKSPACE_ROOT,
+        tasks: [],
+        message: describeFailure(error),
+      };
+    }
+  });
+  ipcMain.handle('workspace:recent', () => ({ ok: true, tasks: readRecentTasks() }));
+  ipcMain.handle('task:create', async (_event, request = {}) => {
+    const name = typeof request.name === 'string' ? request.name.trim() : '';
+    try {
+      return await createTaskOnDisk(name || '未命名任务', { taskId: request.taskId });
+    } catch (error) {
+      return { ok: false, message: describeFailure(error) };
+    }
+  });
+  ipcMain.handle('task:open', async (_event, taskRoot) => {
+    try {
+      return await openTaskOnDisk(taskRoot);
+    } catch (error) {
+      return { ok: false, message: describeFailure(error) };
+    }
+  });
+  ipcMain.handle('task:open-dialog', async () => {
+    const options = {
+      title: '打开任务文件夹',
+      properties: ['openDirectory'],
+    };
+    const result = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, options)
+      : await dialog.showOpenDialog(options);
+    if (result.canceled || !result.filePaths?.length) {
+      return { ok: false, canceled: true };
+    }
+    try {
+      return await openTaskOnDisk(result.filePaths[0]);
+    } catch (error) {
+      return { ok: false, message: describeFailure(error) };
+    }
+  });
+  ipcMain.handle('conversation:create', async (_event, request = {}) => {
+    try {
+      const taskRoot = typeof request.taskRoot === 'string' ? request.taskRoot : currentTask?.root;
+      if (!taskRoot) {
+        return { ok: false, message: '当前没有任务；请先新建任务或打开影像。' };
+      }
+      return await createConversationOnDisk(taskRoot, request.title);
+    } catch (error) {
+      return { ok: false, message: describeFailure(error) };
+    }
+  });
+  ipcMain.handle('conversation:list', async (_event, taskRoot) => {
+    try {
+      return await listConversationsOnDisk(taskRoot);
+    } catch (error) {
+      return { ok: false, conversations: [], message: describeFailure(error) };
+    }
+  });
+  ipcMain.handle('conversation:get', async (_event, request = {}) => {
+    try {
+      return await getConversationOnDisk(request.taskRoot, request.conversationId);
+    } catch (error) {
+      return { ok: false, message: describeFailure(error) };
+    }
   });
 }
 
@@ -616,6 +848,21 @@ const PROBE_SNAPSHOT_JS = `(() => {
     liveShelfName: document.getElementById('liveResultName')?.textContent || '',
     liveOverviewVisible: visible(document.getElementById('liveOverviewResult')),
     split: document.getElementById('viewport')?.classList.contains('is-split') || false,
+    workspaceRoot: document.body.dataset.workspaceRoot || '',
+    currentTaskId: document.body.dataset.taskId || '',
+    currentConversationId: document.body.dataset.conversationId || '',
+    openSourcePath: document.body.dataset.openSourcePath || '',
+    openedRasterPath: document.body.dataset.openSourcePath || '',
+    taskRowCount: document.querySelectorAll('#taskList .task-item').length,
+    taskNames: [...document.querySelectorAll('#taskList .task-name')].map((node) => node.textContent || ''),
+    currentTaskName: document.querySelector('#taskList .task-row.is-current .task-name')?.textContent || '',
+    conversationItems: [...document.querySelectorAll('#taskList [data-conversation-id]')].map((node) => ({
+      id: node.dataset.conversationId || '',
+      title: node.querySelector('.conversation-name')?.textContent || '',
+    })),
+    taskListText: document.getElementById('taskList')?.textContent || '',
+    taskRailEmptyVisible: visible(document.getElementById('railTasksEmpty')),
+    newChatDisabled: Boolean(document.getElementById('newChatBtn')?.disabled),
   };
 })()`;
 
@@ -673,6 +920,37 @@ async function probeStep(step) {
       ),
     };
   }
+  if (step.type === 'taskCreate') {
+    return js.executeJavaScript(
+      `window.rsAgentProbe.createTask(${JSON.stringify(step.name || '未命名任务')})`,
+    );
+  }
+  if (step.type === 'taskOpen') {
+    return js.executeJavaScript(
+      `window.rsAgentProbe.openTask(${JSON.stringify(step.taskRoot || '')})`,
+    );
+  }
+  if (step.type === 'taskSelect') {
+    return js.executeJavaScript(
+      `window.rsAgentProbe.selectTask(${JSON.stringify(step.taskId || '')})`,
+    );
+  }
+  if (step.type === 'taskList') {
+    return js.executeJavaScript('window.rsAgentProbe.listWorkspace()');
+  }
+  if (step.type === 'conversationCreate') {
+    return js.executeJavaScript(
+      `window.rsAgentProbe.newChat(${JSON.stringify(step.title || '')})`,
+    );
+  }
+  if (step.type === 'conversationOpen') {
+    return js.executeJavaScript(
+      `window.rsAgentProbe.openConversation(${JSON.stringify(step.conversationId || '')})`,
+    );
+  }
+  if (step.type === 'workspace') {
+    return js.executeJavaScript('window.rsAgentProbe.workspaceInfo()');
+  }
   return { error: `未知步骤：${step.type}` };
 }
 
@@ -689,6 +967,14 @@ async function runWorkspaceProbe() {
   try {
     const spec = JSON.parse(fs.readFileSync(WORKSPACE_PROBE_PATH, 'utf8'));
     const steps = Array.isArray(spec.steps) ? spec.steps : [];
+    // 等渲染进程完成首次工作区枚举，避免探针刚建的任务被启动时的空列表覆盖。
+    try {
+      await mainWindow.webContents.executeJavaScript(
+        'window.rsAgentWorkspaceReady || Promise.resolve(false)',
+      );
+    } catch {
+      // 初始工作区读取失败不阻塞后续探针步骤。
+    }
     const results = [];
     for (const step of steps) {
       let value = null;

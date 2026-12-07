@@ -1,11 +1,12 @@
 # rs-agent 新桌面壳（第二版 · 实验）
 
-这是「温润留白」桌面壳的第二版，按李东 2026-12-04 确认的六张效果图实现。Electron 承载界面，本地 sidecar 提供可被前端调用的本地计算服务：健康检查、打开/检查一景、经 `IndexService` 计算 NDVI / NDWI / EVI / SAVI，以及从真实影像或计算结果生成预览。现有 PySide6 桌面入口保持不变。切片 5 已把「打开文件 → 真实快视图」接到主进程和画布；切片 6 又把「看看植被/水体」等对话意图接到方案卡，**只有用户确认后才真正开算**，打开流程仍然不会自动计算。
+这是「温润留白」桌面壳的第二版，按李东 2026-12-04 确认的六张效果图实现。Electron 承载界面，本地 sidecar 提供可被前端调用的本地计算服务：健康检查、打开/检查一景、经 `IndexService` 计算 NDVI / NDWI / EVI / SAVI，以及从真实影像或计算结果生成预览。现有 PySide6 桌面入口保持不变。切片 5 已把「打开文件 → 真实快视图」接到主进程和画布；切片 6 又把「看看植被/水体」等对话意图接到方案卡，**只有用户确认后才真正开算**，打开流程仍然不会自动计算。切片 A2 把任务与对话落到真实工作区：任务 JSON 由 Python `tasks.py` / `conversations.py` 唯一约定，Electron 主进程和 sidecar 都不另写一套格式。
 
 本版包含：
 
 - 菜单只有「文件 | 编辑 | 视图 | 帮助」，不再有「指数」菜单；
-- 三栏工作区：对话列表 | 对话（第一工作区）| 核对画布与数据架；
+- 三栏工作区：任务与对话列表 | 对话（第一工作区）| 核对画布与数据架；
+- 左栏任务像文件夹一样可展开，展开后只挂对话，不挂影像；
 - 先给可执行方案，确认后再开算；
 - 方案卡先写数据、指数、波段、云掩膜四项决策，公式与还原细节收进「计算细节」；
 - 结果卡保留琥珀警示和「不能当作植被覆盖度百分比」声明；
@@ -70,6 +71,25 @@ npm start
 
 「与来源对比」使用本次真实源预览和本次真实结果图；结果卡只保留与来源对比，不提供尚未接线的报告入口。
 
+## 任务与对话（切片 A2）
+
+工作区根必须与 Qt 桌面端一致：
+
+```text
+$XDG_DATA_HOME/rs-agent/rs-agent/workspace
+# 默认即 ~/.local/share/rs-agent/rs-agent/workspace
+```
+
+Electron **不用** `app.getPath('userData')`（通常 `~/.config/rs-agent-desktop-shell`）当任务目录。主进程只在 userData 里保存最近任务路径偏好。测试或本地验收可用 `RS_AGENT_WORKSPACE_ROOT` 指向临时目录；省略时 sidecar 使用上面的 XDG 默认根，并在响应里回传实际使用的 `workspace_root`。
+
+- 「文件 → 新建任务…」在渲染进程弹出一个轻量命名对话框，提交后经 sidecar 调 `tasks.create_task`；任务目录固定包含 `input/`、`results/`、`reports/`、`conversations/`，并写出 `task.json` 与 `layers.json`。
+- 「文件 → 打开任务…」由主进程选择任务文件夹，经 sidecar 调 `tasks.open_task`；缺子目录会按需补齐，坏图层或坏对话只记 warning，不让整任务失败。
+- 左栏可滚动列出工作区内多个任务；任务行像文件夹，展开后只显示该任务的对话。当前任务和当前对话分别高亮。
+- 「＋ 新对话 / 新建对话」只对当前任务调用 `conversations.create_conversation`；它**不会**清掉已打开影像、结果或右侧画布。切换任务时对话列表跟着换，旧任务的影像会从画布清掉。
+- 没有任务时打开影像，主进程先经 sidecar 建「未命名任务」，再走 `/scene/open` → `/preview`；已有任务时打开影像不会新建第二个任务。工作区根不会作为 `extra_roots` 传给图层扫描。
+
+主进程、preload 与渲染进程只传递 sidecar DTO，不写 `task.json`、`layers.json` 或对话文件。sidecar 在 `ThreadingHTTPServer` 外围用一把全局任务写锁串行化任务 JSON 的读改写。
+
 ## 六个评审状态怎么切
 
 产品窗口里**没有**「审阅切换」栏。六个状态只用于对照第二版效果图，入口是启动参数、URL query / hash 和键盘快捷键。
@@ -132,7 +152,7 @@ RS_AGENT_SHELL_STATE=compare npm start
 
 在 `desktop-shell/` 下用隐藏窗口或正常启动逐态核对。建议先看结构，再看细节：
 
-1. **01-empty.png（空态）**：左栏只有「+ 新对话」「对话」和一句空态说明，没有假历史；中栏标题「新对话」，正文「打开一景影像，开始核对」；作曲框占位「也可以先问我能做什么」；右栏画井里只有「打开影像后，这里用来预览画面、核对计算结果。」；数据架写「还没有图层。打开 GeoTIFF 后会出现在这里。」；窗底按真实模型 / 服务状态显示「未配置模型 · 本地计算服务未就绪」或「未配置模型，可用离线指数指令 · 本地计算服务已连接」。
+1. **01-empty.png（空态）**：左栏只有「+ 新对话」「任务」和一句空态说明，没有假历史；中栏标题「新对话」，正文「打开一景影像，开始核对」；作曲框占位「也可以先问我能做什么」；右栏画井里只有「打开影像后，这里用来预览画面、核对计算结果。」；数据架写「还没有图层。打开 GeoTIFF 后会出现在这里。」；窗底按真实模型 / 服务状态显示「未配置模型 · 本地计算服务未就绪」或「未配置模型，可用离线指数指令 · 本地计算服务已连接」。
 2. **02-nomodel.png（未配置模型）**：左栏仍只有空态说明，不展示与磁盘任务无关的示意历史；中栏说明已打开 `S2L2A_20260918_Changchun.tif` 且「当前未配置对话模型」；作曲框上方出现「看看植被情况」「看看水体」；右栏显示真彩长春示意图、「真彩 · 源影像」、`拉伸 · 线性 2-98%`、`真彩 · B4/B3/B2`；窗底显示「未配置模型，可用离线指数指令 · 本地计算服务已连接 · 已打开影像」（服务未就绪时如实写未就绪）。
 3. **03-plan.png（方案确认）**：中栏先给 NDVI 方案；方案卡四行决策为数据、指数、波段、云掩膜；「计算细节」默认折叠，里面才有公式、DN 还原、`QUANTIFICATION_VALUE`、NoData 和输出路径；主按钮「按 NDVI 开算」，旁边弱文本「调整波段」；下方一行「若要换一种算法，直接在下面说即可。」。
 4. **03b-plan-bands.png**：在方案卡下出现「调整波段」面板，红光默认 `B4（665 nm，第 3 波段）`，近红外默认 `B8（842 nm，第 4 波段）`。
@@ -300,6 +320,29 @@ curl http://127.0.0.1:43127/health
 
 Chromium 的 `<img>` 不能直接显示 GeoTIFF，因此布尔字段 `"png": true` 会额外写出一份新 PNG（同样在 `results_dir` 下，文件名唯一），并在响应里返回 `preview_png_path`。字符串 `"true"` 不触发这个扩展，保持旧行为。
 
+#### 工作区 / 任务 / 对话
+
+这些接口只做 HTTP 适配，实际落盘始终复用 `rs_agent.desktop.tasks` 与 `rs_agent.desktop.conversations`。`workspace_root` / `task_root` / `task_dir` 都由调用方显式传入；省略 `workspace_root` 时使用与 Qt 对齐的默认工作区根。
+
+```text
+POST /workspace/list      {"workspace_root?": "/abs/workspace"}
+  -> {"ok":true,"workspace_root":"...","tasks":[{"task_id":...,"name":...,"root":...,"created_at":...}],"warnings":[]}
+
+POST /task/create         {"workspace_root?": "/abs/workspace","name":"任务名","task_id?":"可选"}
+  -> {"ok":true,"workspace_root":"...","task":{...},"conversations":[]}
+
+POST /workspace/open      {"task_dir":"/abs/workspace/<task_id>"}
+  -> {"ok":true,"task":{...},"conversations":[...],"layers":[...],"warnings":[]}
+
+POST /conversation/create {"task_root":"/abs/task","title?":"第一段"}
+  -> {"ok":true,"task":{...},"conversation":{"conversation_id":...,"title":...,"messages":[]}}
+
+POST /conversation/list   {"task_root":"/abs/task"} -> {"ok":true,"task":{...},"conversations":[...]}
+POST /conversation/get    {"task_root":"/abs/task","conversation_id":"..."} -> {"ok":true,"task":{...},"conversation":{...}}
+```
+
+`/workspace/list` 只扫描工作区下一层含 `task.json` 的目录；坏目录跳过并写入 `warnings`。`/workspace/open` 只扫任务自身，不把工作区根当作额外扫描根。并发任务/对话请求在同一 sidecar 进程内串行执行，避免 `index.json` 被并发读改写覆盖。
+
 sidecar 起不来、健康检查超时或中途退出时，Electron 窗口不会崩溃，静态界面仍可继续显示。
 
 ## 测试
@@ -327,6 +370,9 @@ QT_QPA_PLATFORM=offscreen ./.venv/bin/pytest -q tests/test_sidecar_service.py
 - 隐藏 Electron 窗口用 `rsAgent.openRaster()` 打开临时夹具 GeoTIFF，断言画布用 sidecar PNG、数据架用真实文件名，且不是示意静帧；
 - 隐藏 Electron 窗口打开不存在的路径，断言出现明确失败态且不把示意静帧当作已打开文件；
 - 隐藏 Electron 窗口打开临时浮点反射率夹具，提交 NDVI / NDWI / EVI / SAVI 意图，断言先出方案卡、确认后才计算、结果卡与画布使用本次输出；
+- sidecar 工作区/任务/对话接口用临时 `RS_AGENT_WORKSPACE_ROOT` 跑通：任务目录与 `task.json` / `layers.json` 落盘、多任务枚举、并发对话写锁、坏目录只记 warning；
+- 隐藏窗口断言左栏可列多个任务、展开只挂对话；新对话不清已打开影像或结果；无任务开影像才建「未命名任务」，已有任务不重复建；
+- 默认工作区根对齐 `$XDG_DATA_HOME/rs-agent/rs-agent/workspace`，测试覆盖根回传到 DTO，且不使用 Electron userData 或仓库路径；
 - EVI 缺蓝光时确认后停问，未确认直接请求计算返回 `band_roles_unconfirmed`，未打开影像时不会拿示意数据开算；
 - sidecar 管理器的启动、就绪与停止；
 - sidecar 启动失败时不抛异常、不打崩调用方；
@@ -362,20 +408,21 @@ desktop-shell/
 ├── package-lock.json         # 锁定 Electron 版本
 ├── README.md
 ├── sidecar/
-│   └── server.py             # 本地计算服务：health / scene / index / preview
+│   └── server.py             # 本地计算服务：health / scene / index / preview / workspace / task / conversation
 ├── src/
-│   ├── main.js               # Electron 主进程、窗口、IPC、sidecar 生命周期
+│   ├── main.js               # Electron 主进程、窗口、IPC、sidecar 生命周期、任务 DTO 转发
 │   ├── launch.js             # 启动器：沙箱检测、软件渲染重试、退出码透传
 │   ├── launch-utils.js       # 可单测的沙箱判定与参数构造
-│   ├── preload.js            # 受控暴露窗口控制、sidecar 状态与打开影像钩子
+│   ├── workspace.js          # 与 Qt 对齐的 XDG 工作区根（纯 Node，可单测）
+│   ├── preload.js            # 受控暴露窗口控制、sidecar 状态、影像与任务/对话钩子
 │   ├── sidecar-client.js     # 纯 Node 的 sidecar JSON HTTP 客户端
 │   └── sidecar.js            # 纯 Node sidecar 管理器与健康检查客户端
 ├── renderer/
-│   ├── index.html            # 第二版静态结构与六态共用 DOM
+│   ├── index.html            # 第二版静态结构与六态共用 DOM、任务命名对话框
 │   ├── states.js             # 六个评审状态的唯一清单
 │   ├── intent.js             # 关键词意图与波段角色的同一套规则
-│   ├── styles.css            # 窗纸色板、三栏布局、24px 芯片与画井
-│   ├── app.js                # 状态切换、菜单、拖宽、真实打开、方案确认与结果渲染
+│   ├── styles.css            # 窗纸色板、三栏布局、任务/对话列表、24px 芯片与画井
+│   ├── app.js                # 状态切换、菜单、任务/对话、真实打开、方案确认与结果渲染
 │   └── assets/               # 仅用于评审示意态的静帧
 └── test/
     ├── smoke.test.js         # 第二版结构/文案与 sidecar 冒烟测试
@@ -383,6 +430,8 @@ desktop-shell/
     ├── scene-open.test.js    # /scene/open + /preview（含 PNG）纯 Node 测试
     ├── live-index.test.js    # 隐藏窗意图 → 方案卡 → /index/compute 真算测试
     ├── open-raster.test.js   # 隐藏窗 IPC 打开真实夹具/失败态测试
+    ├── workspace-task.test.js # 工作区/任务/对话 sidecar 接口与并发写锁
+    ├── workspace-ui.test.js  # 隐藏窗任务列表、新对话保影像与未命名任务
     ├── layout-probe.js       # 隐藏窗布局探测脚本
     └── fixture-raster.js     # 测试用临时 GeoTIFF 生成器（含浮点反射率夹具）
 ```

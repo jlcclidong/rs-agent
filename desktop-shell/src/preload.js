@@ -23,6 +23,18 @@ contextBridge.exposeInMainWorld('rsAgent', {
   openRaster: (absolutePath) => ipcRenderer.invoke('scene:open-raster', absolutePath),
   // 方案卡确认后由渲染进程调用；主进程会再次检查影像已打开和 confirmed 标记。
   computeIndex: (request) => ipcRenderer.invoke('index:compute', request),
+  // 工作区 / 任务 / 对话：主进程只转发 sidecar DTO，任务落盘由 Python 完成。
+  getWorkspaceRoot: () => ipcRenderer.invoke('workspace:root'),
+  listWorkspace: (options) => ipcRenderer.invoke('workspace:list', options || {}),
+  getRecentTasks: () => ipcRenderer.invoke('workspace:recent'),
+  createTask: (name, options) => ipcRenderer.invoke('task:create', { name, ...(options || {}) }),
+  openTask: (taskRoot) => ipcRenderer.invoke('task:open', taskRoot),
+  openTaskDialog: () => ipcRenderer.invoke('task:open-dialog'),
+  createConversation: (taskRoot, title) =>
+    ipcRenderer.invoke('conversation:create', { taskRoot, title }),
+  listConversations: (taskRoot) => ipcRenderer.invoke('conversation:list', taskRoot),
+  getConversation: (taskRoot, conversationId) =>
+    ipcRenderer.invoke('conversation:get', { taskRoot, conversationId }),
   getPathForFile: (file) => webUtils.getPathForFile(file),
   onSceneOpened: (callback) => subscribe('scene:opened', callback),
   onSceneOpenFailed: (callback) => subscribe('scene:open-failed', callback),

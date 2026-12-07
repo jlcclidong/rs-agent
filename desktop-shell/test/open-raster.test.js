@@ -40,16 +40,18 @@ function parseOpenResult(output) {
 }
 
 async function runProbe(target) {
+  const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-open-workspace-'));
   const sink = captureSink();
   const code = await launch({
     appPath: ROOT,
     userArgs: [`--open-probe=${target}`],
-    env: { ...process.env },
+    env: { ...process.env, RS_AGENT_WORKSPACE_ROOT: workspace },
     stdout: sink,
     stderr: sink,
     forwardSignals: false,
     logger: { info() {}, warn() {}, error() {} },
   });
+  fs.rmSync(workspace, { recursive: true, force: true });
   return { code, output: sink.text() };
 }
 

@@ -13,6 +13,15 @@ HTTP 接口（请求与响应都是 JSON）：
 * ``POST /scene/open``     检查一景或多波段角色路径的元数据与可用性。
 * ``POST /index/compute``  薄封装 ``rs_agent.services.indices.IndexService``。
 * ``POST /preview``        从真实影像/计算结果生成快视图并另存新文件。
+* ``POST /workspace/list`` 列出工作区中的任务（一层含 ``task.json`` 的目录）。
+* ``POST /task/create``    用 ``rs_agent.desktop.tasks.create_task`` 落盘新任务。
+* ``POST /workspace/open`` 打开已有任务，返回任务、对话和图层。
+* ``POST /conversation/*`` 复用 ``rs_agent.desktop.conversations`` 做对话 CRUD。
+
+任务与对话的唯一约定在 Python 侧（``tasks.py`` / ``conversations.py``）；本模块
+只负责 HTTP 适配和把同一任务目录上的 JSON 读改写串行化。默认工作区根与 Qt
+桌面端对齐为 ``$XDG_DATA_HOME/rs-agent/rs-agent/workspace``，可用
+``RS_AGENT_WORKSPACE_ROOT`` 覆盖到临时目录做测试。
 
 本模块不读取或回写 ``.env``，也不把计算路径接到 Electron 渲染进程。
 """
@@ -26,6 +35,7 @@ import os
 import secrets
 import struct
 import sys
+import threading
 import time
 import traceback
 import zlib
@@ -39,6 +49,20 @@ MAX_REQUEST_BYTES = 16 * 1024 * 1024
 _EPSILON = 1e-12
 
 _MODULES: dict[str, Any] = {}
+_TASK_MODULES: dict[str, Any] = {}
+# tasks.py / conversations.py 本身没有锁；ThreadingHTTPServer 下在同一进程内
+# 用一把全局写锁把任务 JSON 的读改写串行化，避免并发请求互相覆盖索引。
+_TASK_LOCK = threading.Lock()
+_TASK_ENDPOINTS = frozenset(
+    {
+        "/workspace/list",
+        "/task/create",
+        "/workspace/open",
+        "/conversation/create",
+        "/conversation/list",
+        "/conversation/get",
+    }
+)
 
 
 class RequestError(ValueError):
@@ -79,6 +103,271 @@ def _lazy_modules() -> dict[str, Any]:
             }
         )
     return _MODULES
+
+
+def _task_modules() -> dict[str, Any]:
+    """惰性导入任务/对话模块，避免工作区请求拉起 rasterio 等重依赖。"""
+    if not _TASK_MODULES:
+        from rs_agent.desktop import conversations as conversations_module  # noqa: PLC0415
+        from rs_agent.desktop import tasks as tasks_module  # noqa: PLC0415
+
+        _TASK_MODULES.update(
+            {
+                "tasks": tasks_module,
+                "conversations": conversations_module,
+                "create_task": tasks_module.create_task,
+                "open_task": tasks_module.open_task,
+                "list_layers": tasks_module.list_layers,
+                "create_conversation": conversations_module.create_conversation,
+                "list_conversations": conversations_module.list_conversations,
+                "load_conversation": conversations_module.load_conversation,
+                "conversations_dir": conversations_module.conversations_dir,
+            }
+        )
+    return _TASK_MODULES
+
+
+def default_workspace_root() -> Path:
+    """与 Qt ``MainWindow.default_workspace_root()`` 对齐的默认工作区根。
+
+    Qt 在 organizationName / applicationName 都是 ``rs-agent`` 时把 AppDataLocation
+    放在 ``$XDG_DATA_HOME/rs-agent/rs-agent``，其下再建 ``workspace``。Electron
+    不能用 ``app.getPath('userData')`` 当任务目录，所以这里独立计算同一个路径；
+    测试可用 ``RS_AGENT_WORKSPACE_ROOT`` 覆盖。
+    """
+    override = str(os.environ.get("RS_AGENT_WORKSPACE_ROOT") or "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
+    xdg = str(os.environ.get("XDG_DATA_HOME") or "").strip()
+    if xdg and Path(xdg).expanduser().is_absolute():
+        base = Path(xdg).expanduser()
+    else:
+        base = Path.home() / ".local" / "share"
+    return (base / "rs-agent" / "rs-agent" / "workspace").resolve()
+
+
+def _workspace_root(payload: Mapping[str, Any]) -> Path:
+    value = payload.get("workspace_root")
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return default_workspace_root()
+    return _resolve_path(value, field="workspace_root")
+
+
+def _task_root(payload: Mapping[str, Any]) -> Path:
+    value = payload.get("task_root")
+    if not isinstance(value, str) or not value.strip():
+        raise RequestError("task_root 必须是非空路径字符串")
+    return Path(value).expanduser().resolve()
+
+
+def _task_dir(payload: Mapping[str, Any]) -> Path:
+    value = payload.get("task_dir") or payload.get("task_root")
+    if not isinstance(value, str) or not value.strip():
+        raise RequestError("task_dir 必须是非空路径字符串")
+    return Path(value).expanduser().resolve()
+
+
+def _task_summary(task: Any) -> dict[str, Any]:
+    return task.to_dict()
+
+
+def _conversation_summary(conversation: Any) -> dict[str, Any]:
+    return conversation.to_dict()
+
+
+def _optional_text(value: Any, *, field: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise RequestError(f"{field} 必须是字符串")
+    return value
+
+
+def _run_task_operation(operation: Any) -> dict[str, Any]:
+    """执行任务操作，把文件冲突/格式错误转成可读的 HTTP 错误。"""
+    try:
+        return operation()
+    except RequestError:
+        raise
+    except FileExistsError as exc:
+        raise RequestError(str(exc), code="already_exists", status=409) from exc
+    except (ValueError, OSError) as exc:
+        raise RequestError(str(exc), code="task_error") from exc
+
+
+def _list_workspace(payload: Mapping[str, Any]) -> dict[str, Any]:
+    modules = _task_modules()
+    workspace_root = _workspace_root(payload)
+    warnings: list[dict[str, str]] = []
+    tasks: list[dict[str, Any]] = []
+
+    def scan() -> None:
+        if not workspace_root.is_dir():
+            return
+        try:
+            candidates = sorted(workspace_root.iterdir(), key=lambda item: item.name)
+        except OSError as exc:
+            raise RequestError(
+                f"无法读取工作区：{workspace_root}（{exc}）",
+                code="workspace_unreadable",
+            ) from exc
+        for child in candidates:
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            if not (child / modules["tasks"].TASK_METADATA_FILE).is_file():
+                continue
+            try:
+                task = modules["open_task"](child)
+            except (ValueError, OSError) as exc:
+                warnings.append({"path": str(child), "message": str(exc)})
+                continue
+            tasks.append(_task_summary(task))
+
+    with _TASK_LOCK:
+        _run_task_operation(scan)
+    tasks.sort(key=lambda item: (str(item.get("created_at") or ""), str(item.get("name") or "")), reverse=True)
+    return {
+        "ok": True,
+        "workspace_root": str(workspace_root),
+        "tasks": tasks,
+        "warnings": warnings,
+    }
+
+
+def _create_task(payload: Mapping[str, Any]) -> dict[str, Any]:
+    modules = _task_modules()
+    workspace_root = _workspace_root(payload)
+    name = payload.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise RequestError("任务名称不能为空")
+    task_id = _optional_text(payload.get("task_id"), field="task_id")
+
+    def create() -> Any:
+        return modules["create_task"](workspace_root, name, task_id=task_id)
+
+    with _TASK_LOCK:
+        task = _run_task_operation(create)
+    return {
+        "ok": True,
+        "workspace_root": str(workspace_root),
+        "task": _task_summary(task),
+        "conversations": [],
+    }
+
+
+def _open_workspace_task(payload: Mapping[str, Any]) -> dict[str, Any]:
+    modules = _task_modules()
+    task_root = _task_dir(payload)
+    warnings: list[dict[str, str]] = []
+
+    def open_task() -> dict[str, Any]:
+        task = modules["open_task"](task_root)
+        # 旧任务可能缺子目录；按需补齐，读不了的图层/对话只记警告，不拖垮整任务。
+        for directory in modules["tasks"].TASK_SUBDIRECTORIES:
+            try:
+                (task.root / directory).mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                warnings.append({"path": str(task.root / directory), "message": str(exc)})
+        try:
+            conversations = [
+                item.to_dict() for item in modules["list_conversations"](task)
+            ]
+        except (ValueError, OSError) as exc:
+            conversations = []
+            warnings.append(
+                {"path": str(task.root / modules["conversations"].CONVERSATIONS_DIRECTORY), "message": str(exc)}
+            )
+        try:
+            # 只扫任务自身；绝不把工作区根当作 extra_roots 传进去。
+            layers = [item.to_dict() for item in modules["list_layers"](task)]
+        except (ValueError, OSError) as exc:
+            layers = []
+            warnings.append({"path": str(task.layer_registry_path), "message": str(exc)})
+        return {
+            "task": _task_summary(task),
+            "conversations": conversations,
+            "layers": layers,
+            "warnings": warnings,
+        }
+
+    with _TASK_LOCK:
+        result = _run_task_operation(open_task)
+    return {"ok": True, **result}
+
+
+def _create_conversation(payload: Mapping[str, Any]) -> dict[str, Any]:
+    modules = _task_modules()
+    task_root = _task_root(payload)
+    title = _optional_text(payload.get("title"), field="title")
+    conversation_id = _optional_text(
+        payload.get("conversation_id"), field="conversation_id"
+    )
+
+    def create() -> Any:
+        task = modules["open_task"](task_root)
+        return task, modules["create_conversation"](
+            task,
+            title=title,
+            conversation_id=conversation_id,
+        )
+
+    with _TASK_LOCK:
+        task, conversation = _run_task_operation(create)
+    return {
+        "ok": True,
+        "task": _task_summary(task),
+        "conversation": _conversation_summary(conversation),
+    }
+
+
+def _list_conversations(payload: Mapping[str, Any]) -> dict[str, Any]:
+    modules = _task_modules()
+    task_root = _task_root(payload)
+
+    def load() -> tuple[Any, list[dict[str, Any]]]:
+        task = modules["open_task"](task_root)
+        modules["conversations_dir"](task)
+        return task, [item.to_dict() for item in modules["list_conversations"](task)]
+
+    with _TASK_LOCK:
+        task, conversations = _run_task_operation(load)
+    return {"ok": True, "task": _task_summary(task), "conversations": conversations}
+
+
+def _get_conversation(payload: Mapping[str, Any]) -> dict[str, Any]:
+    modules = _task_modules()
+    task_root = _task_root(payload)
+    conversation_id = payload.get("conversation_id")
+    if not isinstance(conversation_id, str) or not conversation_id.strip():
+        raise RequestError("conversation_id 必须是非空字符串")
+
+    def load() -> tuple[Any, Any]:
+        task = modules["open_task"](task_root)
+        return task, modules["load_conversation"](task, conversation_id)
+
+    with _TASK_LOCK:
+        task, conversation = _run_task_operation(load)
+    return {
+        "ok": True,
+        "task": _task_summary(task),
+        "conversation": conversation.to_dict(),
+    }
+
+
+def _task_endpoint(pathname: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    if pathname == "/workspace/list":
+        return _list_workspace(payload)
+    if pathname == "/task/create":
+        return _create_task(payload)
+    if pathname == "/workspace/open":
+        return _open_workspace_task(payload)
+    if pathname == "/conversation/create":
+        return _create_conversation(payload)
+    if pathname == "/conversation/list":
+        return _list_conversations(payload)
+    if pathname == "/conversation/get":
+        return _get_conversation(payload)
+    raise RequestError(f"未知任务接口：{pathname}", code="not_found", status=404)
 
 
 def _json_ready(value: Any) -> Any:
@@ -723,6 +1012,8 @@ class SidecarHandler(BaseHTTPRequestHandler):
                 result = _compute_index(payload)
             elif path == "/preview":
                 result = _preview(payload)
+            elif path in _TASK_ENDPOINTS:
+                result = _task_endpoint(path, payload)
             else:
                 self._send_json(404, {"ok": False, "error": "not_found", "path": path})
                 return

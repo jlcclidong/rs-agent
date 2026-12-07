@@ -267,8 +267,9 @@ test('主界面按第二版结构组织，菜单只有文件、编辑、视图�
     '询问这景影像，或 @ 引用图层',
     '打开影像后，这里用来预览画面、核对计算结果。',
     '还没有图层。打开 GeoTIFF 后会出现在这里。',
-    '还没有对话。打开一景影像，或先在下面问我能做什么。',
-    '已打开真实影像，尚未发起计算。',
+    '还没有任务。新建任务，或打开一景影像开始。',
+    '新建任务…',
+    '打开任务…',
     '当前画布上已打开这景 Sentinel-2 L2A',
     'S2L2A_20260918_Changchun.tif，当前画布上的这一景',
     'NDVI，看绿度',
@@ -326,6 +327,12 @@ test('主界面按第二版结构组织，菜单只有文件、编辑、视图�
   assert.equal(html.includes('sidecarDot'), false);
   assert.equal(html.includes('sidecarText'), false);
   assert.equal(html.includes('长春 · Sentinel-2 L2A</title>'), false, '窗口标题应只是 rs-agent');
+
+  const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
+  assert.ok(app.includes('＋ 新对话'), '当前任务下应提供「＋ 新对话」');
+  assert.ok(app.includes("case 'new-task':"), '文件菜单应接入新建任务');
+  assert.ok(app.includes("case 'open-task':"), '文件菜单应接入打开任务');
+  assert.ok(app.includes('createConversation('), '新对话应经 sidecar 落盘');
 
   // 产品窗口内部不应出现审阅切换栏。
   for (const forbidden of ['审阅切换', 'review-dock', 'review-list', '此栏只给评审切换状态']) {

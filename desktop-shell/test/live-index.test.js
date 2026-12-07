@@ -48,7 +48,10 @@ async function runWorkspace(steps) {
   const code = await launch({
     appPath: ROOT,
     userArgs: [`--workspace-probe=${spec}`],
-    env: { ...process.env },
+    env: {
+      ...process.env,
+      RS_AGENT_WORKSPACE_ROOT: path.join(work, 'workspace'),
+    },
     stdout: sink,
     stderr: sink,
     forwardSignals: false,
