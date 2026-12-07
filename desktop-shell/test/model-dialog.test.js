@@ -113,7 +113,8 @@ test('隐藏窗：未配置禁用发送，保存后状态诚实，清空 MODEL �
   assert.doesNotMatch(initial.statusText, /模型已就绪/);
 
   const opened = steps[1];
-  assert.equal(opened.modelDialogVisible, true, '编辑菜单应能打开模型配置对话框');
+  assert.equal(opened.modelDialogVisible, true, '设置菜单应能打开模型配置对话框');
+  assert.equal(opened.openedFromMenu, 'settings', '模型配置应从「设置」菜单打开');
   assert.equal(opened.modelKeyState, '未配置');
   assert.equal(opened.modelApiKeyEmpty, true, '密钥输入框不能回显明文');
 
@@ -227,6 +228,7 @@ test('隐藏窗：启动读取用户目录配置，已保存配置也算已配�
 
   const opened = run.payload.steps[1];
   assert.equal(opened.modelDialogVisible, true);
+  assert.equal(opened.openedFromMenu, 'settings', '模型配置应从「设置」菜单打开');
   assert.equal(opened.modelKeyState, '已配置');
   assert.match(opened.modelKeyPlaceholder, /已保存/);
   assert.equal(opened.modelApiKeyEmpty, true, '已保存的密钥不能回显到输入框');

@@ -244,12 +244,25 @@ test('两套调整波段面板都随 plan-bands 展开，且不再用滚到底�
   assert.ok(ndwi.includes('aria-label="调整波段"'));
 });
 
-test('主界面按第二版结构组织，菜单只有文件、编辑、视图、帮助', () => {
+test('主界面按第二版结构组织，菜单为文件、视图、设置、帮助', () => {
   const html = fs.readFileSync(path.join(ROOT, 'renderer', 'index.html'), 'utf8');
+  const rendererApp = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
   const menuLabels = [...html.matchAll(/<button class="menu-trigger"[^>]*>([^<]+)<\/button>/g)]
     .map((match) => match[1]);
-  assert.deepEqual(menuLabels, ['文件', '编辑', '视图', '帮助']);
+  assert.deepEqual(menuLabels, ['文件', '视图', '设置', '帮助']);
+  assert.equal(html.includes('data-menu="edit"'), false, '不应再保留空的「编辑」菜单');
   assert.equal(html.includes('data-menu="indices"'), false, '不应再有「指数」菜单');
+  assert.equal(html.includes('data-command="placeholder"'), false, '不应再有静态占位入口');
+  for (const label of ['撤销', '重做', '复制', '粘贴']) {
+    assert.equal(html.includes(`>${label}<`), false, `编辑菜单不应再有「${label}」`);
+  }
+  assert.equal(rendererApp.includes("case 'placeholder'"), false, '不应再处理静态占位命令');
+  assert.equal(rendererApp.includes('该菜单项为静态占位'), false, '不应再弹出静态占位提示');
+  const settingsStart = html.indexOf('data-menu="settings"');
+  assert.notEqual(settingsStart, -1, '应有「设置」菜单');
+  const settingsPop = html.slice(settingsStart, html.indexOf('</div>', settingsStart));
+  assert.ok(settingsPop.includes('data-command="model-config"'), '设置菜单应提供模型配置');
+  assert.ok(settingsPop.includes('模型配置…'));
   assert.equal(html.includes('data-command="index-savi"'), false, '不应有「改用 SAVI」按钮');
   assert.equal(html.includes('data-command="index-evi"'), false, '不应有「改用 EVI」按钮');
   assert.equal(html.includes('>查看图层<'), false, '结果卡不应有「查看图层」');

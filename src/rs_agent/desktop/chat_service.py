@@ -171,22 +171,22 @@ def safe_error_message(exc: BaseException) -> str:
     lowered = message.lower()
 
     if "未配置 model" in lowered:
-        return "未配置 MODEL，无法开始对话。请在「编辑 → 模型配置…」中填写模型标识。"
+        return "未配置 MODEL，无法开始对话。请在「设置 → 模型配置…」中填写模型标识。"
     if "unknown scheme" in lowered and "proxy" in lowered:
         return (
-            "代理地址使用了不支持的协议（例如 socks://）。请在「编辑 → 模型配置…」"
+            "代理地址使用了不支持的协议（例如 socks://）。请在「设置 → 模型配置…」"
             "中关闭“使用系统代理”，或改用 http:// 代理地址。"
         )
     if "unsupported proxy" in lowered or "proxy scheme" in lowered:
         return (
-            "代理地址协议不受支持。请在「编辑 → 模型配置…」中关闭“使用系统代理”，"
+            "代理地址协议不受支持。请在「设置 → 模型配置…」中关闭“使用系统代理”，"
             "或改用 http:// 代理地址。"
         )
     if "proxy" in lowered and any(
         token in lowered for token in ("refused", "connect", "unreachable", "failed")
     ):
         return (
-            "无法连接代理服务器。请检查代理地址和端口，或在「编辑 → 模型配置…」中"
+            "无法连接代理服务器。请检查代理地址和端口，或在「设置 → 模型配置…」中"
             "关闭“使用系统代理”后重试。"
         )
     if (
@@ -201,7 +201,7 @@ def safe_error_message(exc: BaseException) -> str:
     ):
         return (
             "模型接口不接受当前模型标识。请去掉 openai-chat: 一类提供方前缀，"
-            "并确认模型标识与当前接口支持的模型一致；然后在「编辑 → 模型配置…」"
+            "并确认模型标识与当前接口支持的模型一致；然后在「设置 → 模型配置…」"
             "中保存配置后重试。"
         )
     if "timed out" in lowered or "timeout" in lowered:
@@ -252,7 +252,7 @@ def model_identifier_for_request(model_name: str | None = None) -> str:
     chosen = resolve_model(model_name)
     if not chosen:
         raise ChatNotConfigured(
-            "未配置 MODEL，无法开始对话。请在「编辑 → 模型配置…」中填写模型标识。"
+            "未配置 MODEL，无法开始对话。请在「设置 → 模型配置…」中填写模型标识。"
         )
     return _MODEL_SCHEME_PREFIX.sub("", chosen, count=1).strip() or chosen
 
@@ -326,7 +326,7 @@ def run_chat_turn(
     """
     if agent_factory is None and not model_available(model_name):
         raise ChatNotConfigured(
-            "未配置 MODEL，无法开始对话。请在「编辑 → 模型配置…」中填写模型标识。"
+            "未配置 MODEL，无法开始对话。请在「设置 → 模型配置…」中填写模型标识。"
         )
     text = str(message or "").strip()
     if not text:

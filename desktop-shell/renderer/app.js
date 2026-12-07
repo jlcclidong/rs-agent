@@ -3174,8 +3174,7 @@
         showToast('已重置核对画布宽度');
         break;
       case 'model-config':
-        openModelConfig();
-        break;
+        return openModelConfig();
       case 'about':
       case 'about-sidecar':
         openAbout();
@@ -3185,9 +3184,7 @@
           bridge.quit();
         }
         break;
-      case 'placeholder':
       default:
-        showToast('该菜单项为静态占位，本步不执行操作');
         break;
     }
   }
@@ -3324,6 +3321,7 @@
   });
 
   // ---------- 菜单 ----------
+  let lastCommandPromise = Promise.resolve();
   document.querySelectorAll('.menu-trigger').forEach((trigger) => {
     trigger.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -3347,7 +3345,7 @@
     node.addEventListener('click', (event) => {
       event.stopPropagation();
       closeMenus();
-      runCommand(node.dataset.command);
+      lastCommandPromise = Promise.resolve(runCommand(node.dataset.command));
     });
   });
 
@@ -3513,8 +3511,13 @@
       return { response, snapshot: probeSnapshot() };
     },
     async openModelDialog() {
-      await openModelConfig();
-      return probeSnapshot();
+      const item = document.querySelector('[data-menu="settings"] [data-command="model-config"]');
+      if (!item) {
+        return { ...probeSnapshot(), openedFromMenu: '', menuError: '未找到设置菜单中的模型配置项' };
+      }
+      item.click();
+      await lastCommandPromise;
+      return { ...probeSnapshot(), openedFromMenu: 'settings' };
     },
     async saveModelDialog(config) {
       const next = config || {};
