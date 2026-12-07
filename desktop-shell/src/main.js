@@ -29,7 +29,7 @@ let mainWindow = null;
 let sidecar = null;
 let smokeTimer = null;
 let openCounter = 0;
-let computeCounter = 0;
+let previewCounter = 0;
 let probeRunning = false;
 let workspaceProbeRunning = false;
 // 只有成功打开真实影像后才记录；计算请求必须与这景影像匹配。
@@ -417,14 +417,36 @@ function createResultsDir() {
   return directory;
 }
 
-function createComputeResultsDir() {
-  computeCounter += 1;
+/**
+ * 开算结果的快视图仍只是预览缓存，不能写进任务 results/。
+ * 目录沿用 userData/previews，只给 /preview 的 GeoTIFF/PNG 使用。
+ */
+function createPreviewCacheDir() {
+  previewCounter += 1;
   const directory = path.join(
     app.getPath('userData'),
     'previews',
     SESSION_ID,
-    `compute-${computeCounter}-${Date.now()}`,
+    `preview-${previewCounter}-${Date.now()}`,
   );
+  fs.mkdirSync(directory, { recursive: true });
+  return directory;
+}
+
+/**
+ * 当前任务的真实结果目录，与 tasks.Task.results_dir 一致（<task_root>/results）。
+ * 主进程只选择落盘位置并登记路径，不复制、移动或覆盖原始影像。
+ */
+function currentTaskResultsDir() {
+  if (!currentTask) {
+    return '';
+  }
+  const directory = currentTask.results_dir || (currentTask.root
+    ? path.join(currentTask.root, 'results')
+    : '');
+  if (!directory) {
+    return '';
+  }
   fs.mkdirSync(directory, { recursive: true });
   return directory;
 }
@@ -652,12 +674,20 @@ async function handleComputeIndex(request = {}) {
   if (normalized.error) {
     return needsInput('invalid_bands', normalized.error);
   }
+  // 真算结果只能落进当前任务 results/；没有任务时明确停问，不偷偷写 userData 或 cwd。
+  if (!currentTask?.root) {
+    return needsInput(
+      'task_required',
+      '还没有当前任务；请先新建任务或打开影像，再按确认的方案开算。',
+    );
+  }
 
   let resultsDir = null;
+  let previewDir = null;
   try {
-    const ready = await waitForSidecarReady();
-    resultsDir = createComputeResultsDir();
+    resultsDir = currentTaskResultsDir();
     requestRecord.results_dir = resultsDir;
+    const ready = await waitForSidecarReady();
     const bands = {};
     for (const [role, item] of Object.entries(normalized.bands)) {
       bands[role] = { path: openedRaster.sourcePath, band: item.band };
@@ -686,12 +716,32 @@ async function handleComputeIndex(request = {}) {
       };
     }
 
+    // 真算成功后把新写的 GeoTIFF 以 result 角色登记进当前任务；
+    // 只登记路径，不复制或移动文件。
+    let layer = null;
+    let layerWarning = '';
+    try {
+      const registered = await registerLayerOnDisk(currentTask.root, body.output_path, {
+        displayName: path.basename(body.output_path),
+        role: 'result',
+      });
+      if (registered.ok) {
+        layer = registered.layer || null;
+      } else {
+        layerWarning = registered.message || '登记结果图层失败';
+      }
+    } catch (error) {
+      layerWarning = describeFailure(error);
+    }
+
+    // 结果快视图只进预览缓存，不把 preview 的 .tif/.png 写进任务 results/。
+    previewDir = createPreviewCacheDir();
     const previewResponse = await postJson(
       ready.port,
       '/preview',
       {
         source_path: body.output_path,
-        results_dir: resultsDir,
+        results_dir: previewDir,
         png: true,
       },
       { timeout: PREVIEW_TIMEOUT_MS },
@@ -701,7 +751,7 @@ async function handleComputeIndex(request = {}) {
       return needsInput(
         'preview_failed',
         preview.message || '指数结果已写出，但生成结果快视图失败。',
-        { output_path: body.output_path, results_dir: resultsDir },
+        { output_path: body.output_path, results_dir: resultsDir, preview_dir: previewDir },
       );
     }
     const pngPath = preview.preview_png_path;
@@ -709,7 +759,7 @@ async function handleComputeIndex(request = {}) {
       return needsInput(
         'preview_failed',
         '本地计算服务未返回可显示的结果 PNG。',
-        { output_path: body.output_path, results_dir: resultsDir },
+        { output_path: body.output_path, results_dir: resultsDir, preview_dir: previewDir },
       );
     }
     const previewDataUrl = `data:image/png;base64,${fs.readFileSync(pngPath).toString('base64')}`;
@@ -719,10 +769,13 @@ async function handleComputeIndex(request = {}) {
       indexKey,
       roles_confirmed: true,
       results_dir: resultsDir,
+      preview_dir: previewDir,
       completedAt: new Date().toISOString(),
       result: body,
       statistics: body.statistics ?? null,
       outputPath: body.output_path,
+      layer,
+      layerWarning,
       preview: {
         previewPath: preview.preview_path,
         previewPngPath: pngPath,
@@ -738,14 +791,10 @@ async function handleComputeIndex(request = {}) {
       previewDataUrl,
     };
   } catch (error) {
-    if (!resultsDir) {
-      resultsDir = createComputeResultsDir();
-      requestRecord.results_dir = resultsDir;
-    }
     return needsInput(
       'compute_failed',
       describeFailure(error),
-      { results_dir: resultsDir },
+      { results_dir: resultsDir, preview_dir: previewDir },
     );
   }
 }
@@ -1069,6 +1118,7 @@ const PROBE_SNAPSHOT_JS = `(() => {
     workspaceRoot: document.body.dataset.workspaceRoot || '',
     currentTaskId: document.body.dataset.taskId || '',
     currentTaskRoot: document.body.dataset.taskRoot || '',
+    currentTaskResultsDir: document.body.dataset.taskResultsDir || '',
     currentConversationId: document.body.dataset.conversationId || '',
     openSourcePath: document.body.dataset.openSourcePath || '',
     openedRasterPath: document.body.dataset.openSourcePath || '',

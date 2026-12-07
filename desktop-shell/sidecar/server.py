@@ -174,7 +174,11 @@ def _task_dir(payload: Mapping[str, Any]) -> Path:
 
 
 def _task_summary(task: Any) -> dict[str, Any]:
-    return task.to_dict()
+    summary = task.to_dict()
+    # 结果目录沿用 tasks.Task.results_dir（<task_root>/results），只补进 DTO，
+    # 不改变 tasks.py 的磁盘约定。
+    summary.setdefault("results_dir", str(task.results_dir))
+    return summary
 
 
 def _conversation_summary(conversation: Any) -> dict[str, Any]:

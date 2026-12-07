@@ -463,6 +463,8 @@
     body.dataset.workspaceRoot = workspaceRoot || '';
     body.dataset.taskId = taskIdOf(currentTask);
     body.dataset.taskRoot = currentTask?.root || '';
+    body.dataset.taskResultsDir = currentTask?.results_dir
+      || (currentTask?.root ? `${currentTask.root}/results` : '');
     body.dataset.conversationId = currentConversation?.conversation_id || '';
   }
 
@@ -1533,6 +1535,9 @@
       indexKey: response.indexKey || plan.index,
       indexName: name,
       outputPath: response.outputPath || '',
+      resultsDir: response.results_dir || '',
+      previewPath: response.preview?.previewPath || '',
+      previewPngPath: response.preview?.previewPngPath || '',
       previewDataUrl: response.previewDataUrl || '',
       statistics: response.statistics || null,
       completedAt: response.completedAt || '',
@@ -1690,6 +1695,9 @@
         }
         appendResultCard(response, plan);
         applyLiveResult(response, plan);
+        // 真结果写进任务 results/ 后刷新文件夹，使右栏「结果」分组立刻列出新文件；
+        // 右栏仍停在刚切过去的核对画布。
+        await refreshFolderListing();
       } else {
         appendNeedsCard(response || {}, plan);
         if (button) {
@@ -1768,6 +1776,9 @@
       resultText: result?.textContent || '',
       resultStatsText: result?.querySelector('[data-live-stats]')?.textContent || '',
       resultOutputPath: result?.dataset.outputPath || '',
+      resultResultsDir: liveResult?.resultsDir || '',
+      resultPreviewPath: liveResult?.previewPath || '',
+      resultPreviewPngPath: liveResult?.previewPngPath || '',
       needsVisible: Boolean(need),
       needsReason: need?.dataset.reason || '',
       needsText: need?.textContent || '',
@@ -1793,6 +1804,7 @@
       currentTaskId: taskIdOf(currentTask),
       currentTaskName: currentTask?.name || '',
       currentTaskRoot: currentTask?.root || '',
+      currentTaskResultsDir: currentTask?.results_dir || '',
       currentConversationId: currentConversation?.conversation_id || '',
       currentConversationTitle: currentConversation?.title || '',
       taskRowCount: document.querySelectorAll('#taskList .task-item').length,
@@ -2358,6 +2370,10 @@
         };
       }
       const response = await bridge.computeIndex(request || {});
+      if (response?.ok) {
+        // 任何成功开算都应让文件夹结果分组读到新文件。
+        await refreshFolderListing();
+      }
       return { response, snapshot: probeSnapshot() };
     },
     runCommand(command) {
