@@ -943,6 +943,7 @@ details.folds[open] > summary::before {
 /* ---------- 作曲框：始终可用 ---------- */
 .composer-block {
   flex: 0 0 auto;
+  position: relative;
   padding: 6px 24px 10px;
 }
 
@@ -1036,6 +1037,109 @@ details.folds[open] > summary::before {
   max-width: var(--composer-w);
   margin: 6px auto 0;
   font-size: 11px;
+  color: var(--color-ink-faint);
+}
+
+/* ---------- @ 引用：芯片与任务文件候选 ---------- */
+.mention-chips {
+  width: 100%;
+  max-width: var(--composer-w);
+  margin: 0 auto 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.mention-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 999px;
+  background: var(--color-bubble);
+  color: var(--color-ink);
+  font-size: 12px;
+}
+
+.mention-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mention-chip-remove {
+  width: 1.15rem;
+  height: 1.15rem;
+  padding: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--color-ink-soft);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.mention-chip-remove:hover {
+  background: var(--color-select);
+  color: var(--color-ink);
+}
+
+.mention-menu {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% - 1.4rem);
+  z-index: 30;
+  width: min(var(--composer-w), calc(100% - 48px));
+  max-height: 15rem;
+  overflow: auto;
+  transform: translateX(-50%);
+  padding: 6px;
+  border: 1px solid var(--color-line-strong);
+  border-radius: var(--radius-m);
+  background: var(--color-paper-bright);
+  box-shadow: var(--shadow-menu);
+}
+
+.mention-group {
+  margin: 4px 8px 2px;
+  font-size: 11px;
+  color: var(--color-ink-faint);
+}
+
+.mention-item {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border-radius: var(--radius-s);
+  text-align: left;
+  color: var(--color-ink);
+}
+
+.mention-item:hover,
+.mention-item[aria-selected="true"] {
+  background: var(--color-select);
+}
+
+.mention-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mention-item-meta {
+  flex: 0 0 auto;
+  font-size: 11px;
+  color: var(--color-ink-faint);
+}
+
+.mention-empty {
+  padding: 10px;
+  font-size: 12px;
   color: var(--color-ink-faint);
 }
 

@@ -272,6 +272,7 @@
               <button type="button" data-command="intent-vegetation">看看植被情况</button>
               <button type="button" data-command="intent-water">看看水体</button>
             </div>
+            <div class="mention-chips" id="mentionChips" hidden></div>
             <div class="composer">
               <textarea class="composer-input" id="composerInput" rows="1" placeholder="也可以先问我能做什么" data-scene-placeholder="询问这景影像，或 @ 引用图层" aria-label="输入消息"></textarea>
               <div class="composer-tools">
@@ -281,7 +282,8 @@
                 </button>
               </div>
             </div>
-            <p class="trust">计算在本地完成，不上传影像</p>
+            <div class="mention-menu" id="mentionMenu" role="listbox" aria-label="当前任务文件" hidden></div>
+            <p class="trust">像素在本地处理；对话时文件路径与元数据会进入模型上下文</p>
           </div>
         </main>
 
@@ -491,7 +493,7 @@
       </div>
       <div class="modal-body">
         <p class="about-lead">rs-agent 桌面壳（实验）</p>
-        <p>第二版工作台界面。已经可以打开真实影像，并在用户确认方案后于本地计算 NDVI / NDWI / EVI / SAVI；计算在本地完成，不上传影像。仅 <code>start:result</code> / <code>start:compare</code> 等评审示意态仍使用打包静帧。</p>
+        <p>第二版工作台界面。已经可以打开真实影像，并在用户确认方案后于本地计算 NDVI / NDWI / EVI / SAVI；像素在本地处理，对话时文件路径与元数据会进入模型上下文。仅 <code>start:result</code> / <code>start:compare</code> 等评审示意态仍使用打包静帧。</p>
         <dl class="about-grid">
           <dt>本地计算</dt><dd id="aboutSidecar">正在检查…</dd>
           <dt>界面状态</dt><dd id="aboutState">空态</dd>

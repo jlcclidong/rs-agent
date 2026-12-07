@@ -40,6 +40,12 @@ contextBridge.exposeInMainWorld('rsAgent', {
   listConversations: (taskRoot) => ipcRenderer.invoke('conversation:list', taskRoot),
   getConversation: (taskRoot, conversationId) =>
     ipcRenderer.invoke('conversation:get', { taskRoot, conversationId }),
+  appendMessage: (taskRoot, conversationId, role, content) =>
+    ipcRenderer.invoke('conversation:append', { taskRoot, conversationId, role, content }),
+  // 对话真发：主进程只转发 sidecar /agent/chat，渲染进程不直接发模型 HTTP。
+  sendChat: (request) => ipcRenderer.invoke('chat:send', request || {}),
+  // @ 选中任务文件后，只读读取文件头，用于方案卡展示来源与波段。
+  inspectRaster: (absolutePath) => ipcRenderer.invoke('scene:inspect', absolutePath),
   listTaskLayers: (taskRoot) => ipcRenderer.invoke('layer:list', { taskRoot }),
   registerLayer: (taskRoot, path, options) =>
     ipcRenderer.invoke('layer:register', { taskRoot, path, ...(options || {}) }),

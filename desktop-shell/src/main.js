@@ -24,6 +24,7 @@ const WORKSPACE_PROBE_PATH = readArgValue('--workspace-probe');
 const SIDECAR_READY_TIMEOUT_MS = 8000;
 const PREVIEW_TIMEOUT_MS = 30000;
 const INDEX_TIMEOUT_MS = 120000;
+const CHAT_TIMEOUT_MS = 180000;
 const TASK_TIMEOUT_MS = 15000;
 const MODEL_CONFIG_TIMEOUT_MS = 15000;
 const INDEX_KEYS = new Set(['ndvi', 'ndwi', 'evi', 'savi']);
@@ -50,6 +51,8 @@ let pendingTaskForOpen = null;
 let restoreTaskPromise = null;
 // 验收钩子用：记录每次 /index/compute 请求的确认状态，便于断言。
 const computeRequests = [];
+// 验收钩子用：记录每次真正发往 sidecar /agent/chat 的请求，便于断言方案卡没有先打模型。
+const chatRequests = [];
 
 function readArgValue(prefix) {
   const inline = process.argv.find((arg) => arg.startsWith(`${prefix}=`));
@@ -376,6 +379,59 @@ async function getConversationOnDisk(taskRoot, conversationId) {
   return response.body;
 }
 
+async function appendConversationMessageOnDisk(taskRoot, conversationId, role, content) {
+  const response = await postSidecar('/conversation/append', {
+    task_root: taskRoot,
+    conversation_id: conversationId,
+    role,
+    content,
+  });
+  if (!response.body?.ok) {
+    return responseFailure(response, '写入对话历史失败');
+  }
+  return response.body;
+}
+
+/**
+ * 对话真发只走 sidecar：主进程不构造模型请求，也不接触密钥。
+ * selectedPaths 是用户本轮 @ 选入的任务内文件；sidecar 会再次校验归属。
+ */
+async function chatOnDisk(taskRoot, conversationId, message, selectedPaths = []) {
+  chatRequests.push({
+    taskRoot,
+    conversationId,
+    message,
+    selectedPaths: Array.isArray(selectedPaths) ? selectedPaths : [],
+    at: new Date().toISOString(),
+  });
+  const response = await postSidecar('/agent/chat', {
+    task_root: taskRoot,
+    conversation_id: conversationId,
+    message,
+    selected_paths: Array.isArray(selectedPaths) ? selectedPaths : [],
+  }, { timeout: CHAT_TIMEOUT_MS });
+  if (!response.body?.ok) {
+    return responseFailure(response, '对话请求失败');
+  }
+  return response.body;
+}
+
+/** @ 方案卡需要只读检查任务内文件；仍由 sidecar 读取真实文件头。 */
+async function inspectRasterOnDisk(inputPath) {
+  const absolute = resolveRasterPath(inputPath);
+  const ready = await waitForSidecarReady();
+  const response = await postJson(ready.port, '/scene/open', { path: absolute });
+  if (!response.body?.ok) {
+    throw new Error(response.body?.message || '读取影像元数据失败');
+  }
+  return {
+    ok: true,
+    sourcePath: absolute,
+    fileName: path.basename(absolute),
+    scene: response.body.scene ?? null,
+  };
+}
+
 async function listTaskLayersOnDisk(taskRoot) {
   const response = await postSidecar('/layer/list', { task_root: taskRoot });
   if (!response.body?.ok) {
@@ -654,12 +710,39 @@ function normalizeBands(rawBands) {
     if (!Number.isInteger(band) || band < 1) {
       return { error: `波段 ${role} 的波段号无效` };
     }
-    bands[role] = { band };
+    const entry = { band };
+    // 角色可带独立路径；没有路径时才回落到本次 sourcePath。
+    if (raw && typeof raw === 'object' && raw.path !== undefined) {
+      if (typeof raw.path !== 'string' || !raw.path.trim()) {
+        return { error: `波段 ${role} 的路径无效` };
+      }
+      entry.path = path.resolve(raw.path);
+    }
+    bands[role] = entry;
   }
   if (!Object.keys(bands).length) {
     return { error: '计算请求缺少波段角色' };
   }
   return { bands };
+}
+
+function pathWithinTask(taskRoot, candidate) {
+  if (!taskRoot || typeof candidate !== 'string' || !path.isAbsolute(candidate)) {
+    return false;
+  }
+  const relative = path.relative(path.resolve(taskRoot), path.resolve(candidate));
+  return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
+}
+
+function readableTaskFile(taskRoot, candidate) {
+  if (!pathWithinTask(taskRoot, candidate)) {
+    return false;
+  }
+  try {
+    return fs.statSync(path.resolve(candidate)).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -679,13 +762,23 @@ async function handleComputeIndex(request = {}) {
     confirmed,
     roles_confirmed: confirmed,
     results_dir: null,
+    bands: normalized.bands || null,
   };
   computeRequests.push(requestRecord);
 
   if (!INDEX_KEYS.has(indexKey)) {
     return needsInput('unknown_index', `不支持的指数：${request.index || '（空）'}`);
   }
-  if (!openedRaster || !sourcePath || openedRaster.sourcePath !== sourcePath) {
+  const taskRoot = currentTask?.root || '';
+  const matchesOpened = Boolean(
+    openedRaster && sourcePath && openedRaster.sourcePath === sourcePath,
+  );
+  // 方案卡可以从 @ 选中的当前任务文件开算；此时每个角色都必须带路径，
+  // 仅“文件夹里点选预览过”仍不能当开算来源。
+  const bandsCarryPaths = Boolean(normalized.bands)
+    && Object.values(normalized.bands).every((item) => Boolean(item.path));
+  const matchesTaskFile = bandsCarryPaths && readableTaskFile(taskRoot, sourcePath);
+  if (!sourcePath || (!matchesOpened && !matchesTaskFile)) {
     return needsInput(
       'raster_not_opened',
       '还没有打开这景真实影像；请先打开 GeoTIFF，确认方案后再开算。',
@@ -708,6 +801,22 @@ async function handleComputeIndex(request = {}) {
       '还没有当前任务；请先新建任务或打开影像，再按确认的方案开算。',
     );
   }
+  // 每个带路径的波段都必须属于当前任务；已打开影像沿用既有行为，
+  // 允许它登记在任务外。@ 指定的任务文件则必须真实落在任务目录内。
+  for (const [role, item] of Object.entries(normalized.bands)) {
+    if (!item.path) {
+      continue;
+    }
+    if (matchesOpened && item.path === sourcePath) {
+      continue;
+    }
+    if (!readableTaskFile(currentTask.root, item.path)) {
+      return needsInput(
+        'invalid_bands',
+        `波段 ${role} 的文件不属于当前任务或不可读：${item.path}`,
+      );
+    }
+  }
 
   let resultsDir = null;
   let previewDir = null;
@@ -717,7 +826,8 @@ async function handleComputeIndex(request = {}) {
     const ready = await waitForSidecarReady();
     const bands = {};
     for (const [role, item] of Object.entries(normalized.bands)) {
-      bands[role] = { path: openedRaster.sourcePath, band: item.band };
+      // 角色可带独立 path；没有时沿用本次方案卡说明的 sourcePath。
+      bands[role] = { path: item.path || sourcePath, band: item.band };
     }
     const computeResponse = await postJson(
       ready.port,
@@ -1050,6 +1160,57 @@ function registerIpc() {
       return { ok: false, message: describeFailure(error) };
     }
   });
+  ipcMain.handle('conversation:append', async (_event, request = {}) => {
+    const taskRoot = typeof request.taskRoot === 'string' && request.taskRoot
+      ? request.taskRoot
+      : currentTask?.root;
+    const conversationId = typeof request.conversationId === 'string'
+      ? request.conversationId
+      : '';
+    if (!taskRoot || !conversationId) {
+      return { ok: false, message: '当前没有可写入的对话' };
+    }
+    try {
+      return await appendConversationMessageOnDisk(
+        taskRoot,
+        conversationId,
+        request.role,
+        request.content,
+      );
+    } catch (error) {
+      return { ok: false, message: describeFailure(error) };
+    }
+  });
+  // 对话真发：渲染进程只给文本与 @ 路径，主进程只转发 sidecar。
+  ipcMain.handle('chat:send', async (_event, request = {}) => {
+    const taskRoot = typeof request.taskRoot === 'string' && request.taskRoot
+      ? request.taskRoot
+      : currentTask?.root;
+    const conversationId = typeof request.conversationId === 'string'
+      ? request.conversationId
+      : '';
+    const message = typeof request.message === 'string' ? request.message : '';
+    if (!taskRoot || !conversationId) {
+      return { ok: false, message: '当前没有可发送的对话' };
+    }
+    try {
+      return await chatOnDisk(
+        taskRoot,
+        conversationId,
+        message,
+        Array.isArray(request.selectedPaths) ? request.selectedPaths : [],
+      );
+    } catch (error) {
+      return { ok: false, message: describeFailure(error) };
+    }
+  });
+  ipcMain.handle('scene:inspect', async (_event, absolutePath) => {
+    try {
+      return await inspectRasterOnDisk(absolutePath);
+    } catch (error) {
+      return { ok: false, message: describeFailure(error) };
+    }
+  });
   ipcMain.handle('layer:list', async (_event, request = {}) => {
     const taskRoot = typeof request.taskRoot === 'string' && request.taskRoot
       ? request.taskRoot
@@ -1273,12 +1434,52 @@ async function probeStep(step) {
       })()`,
     );
   }
-  if (step.type === 'intent') {
+  if (step.type === 'intent' || step.type === 'submitIntent') {
     return {
       snapshot: await js.executeJavaScript(
         `window.rsAgentProbe.submitIntent(${JSON.stringify(step.text || '')})`,
       ),
     };
+  }
+  if (step.type === 'submitComposer') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.submitComposer(${JSON.stringify(step.text || '')})`,
+      ),
+    };
+  }
+  if (step.type === 'listMentions') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.listMentions(${JSON.stringify(step.query || '')})`,
+      ),
+    };
+  }
+  if (step.type === 'addMention') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.addMention(${JSON.stringify(step.path || '')})`,
+      ),
+    };
+  }
+  if (step.type === 'removeMention') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.removeMention(${JSON.stringify(step.path || '')})`,
+      ),
+    };
+  }
+  if (step.type === 'appendMessage') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.appendMessage(${JSON.stringify(step.role || 'user')}, ${JSON.stringify(step.content || '')})`,
+      ),
+    };
+  }
+  if (step.type === 'inspectRaster') {
+    return js.executeJavaScript(
+      `window.rsAgentProbe.inspectRaster(${JSON.stringify(step.path || '')})`,
+    );
   }
   if (step.type === 'confirm') {
     return {
@@ -1329,8 +1530,16 @@ async function probeStep(step) {
   }
   if (step.type === 'conversationOpen') {
     return js.executeJavaScript(
-      `window.rsAgentProbe.openConversation(${JSON.stringify(step.conversationId || '')})`,
+      step.conversationId
+        ? `window.rsAgentProbe.openConversation(${JSON.stringify(step.conversationId)})`
+        : 'window.rsAgentProbe.openFirstConversation()',
     );
+  }
+  if (step.type === 'chatInfo') {
+    return { chatRequests: chatRequests.map((item) => ({ ...item })) };
+  }
+  if (step.type === 'computeInfo') {
+    return { computeRequests: computeRequests.map((item) => ({ ...item })) };
   }
   if (step.type === 'folderList') {
     return js.executeJavaScript('window.rsAgentProbe.listFolder()');
@@ -1411,6 +1620,7 @@ async function runWorkspaceProbe() {
     output = {
       steps: results,
       computeRequests,
+      chatRequests,
       currentTaskId: currentTask?.task_id || '',
       currentTaskName: currentTask?.name || '',
       openedRasterPath: openedRaster?.sourcePath || '',
@@ -1419,6 +1629,7 @@ async function runWorkspaceProbe() {
     output = {
       error: describeFailure(error),
       computeRequests,
+      chatRequests,
       currentTaskId: currentTask?.task_id || '',
       currentTaskName: currentTask?.name || '',
       openedRasterPath: openedRaster?.sourcePath || '',

@@ -125,9 +125,26 @@ def build_agent_context(
             "绿光、蓝光、近红外等角色，或在一个多波段文件里选择对应波段；",
             "先按文件头预检网格，不一致时由用户确认重采样方向或先检查文件；",
             "整数影像先引导辐射定标，再计算指数并另存到任务 results/ 下的新图层。",
-            "正射、配准与大气校正也通过桌面登记表启动，并在后台线程调用已有工具。",
-            "也可以按文件路径调用下列已注册工具，读取或写出 GeoTIFF：",
-            "  " + "、".join(names),
+        ]
+    )
+    scene_tools = {
+        "orthorectify",
+        "orthorectify_and_register",
+        "match_reference_image",
+        "refine_with_gcps",
+        "atmospheric_correction_landsat8",
+        "atmospheric_correction_sentinel2",
+        "atmospheric_correction_gf",
+        "apply_landsat8_atmosphere",
+        "apply_reflectance_atmosphere",
+        "atmospheric_landsat8_scene",
+    }
+    if scene_tools & set(names):
+        lines.append("正射、配准与大气校正也通过桌面登记表启动，并在后台线程调用已有工具。")
+    lines.append("也可以按文件路径调用下列已注册工具，读取或写出 GeoTIFF：")
+    lines.append("  " + ("、".join(names) if names else "（本轮没有可调用的文件工具）"))
+    lines.extend(
+        [
             "涉及 NDVI、NDWI、EVI、SAVI 时，整数影像必须先确认辐射定标；",
             "缺少输入文件、波段号、输出路径或定标参数时，先向用户询问，不要猜测。",
             "工具失败时如实说明原因并给出下一步建议，不要编造栅格结果。",

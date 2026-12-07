@@ -19,6 +19,7 @@ HTTP 接口（请求与响应都是 JSON）：
 * ``POST /layer/list``     列出任务 ``input/`` / ``results/`` / ``reports/`` 中的真实文件。
 * ``POST /layer/register`` 调 ``tasks.register_layer`` 登记一景已有文件，不复制源影像。
 * ``POST /conversation/*`` 复用 ``rs_agent.desktop.conversations`` 做对话 CRUD。
+* ``POST /agent/chat``      在 Python 侧经 OpenAI 兼容接口真发一轮对话并落盘历史。
 * ``POST /config/model/get`` 读取显式 ``env_path`` 中的模型配置摘要（不含密钥）。
 * ``POST /config/model/save`` 写入显式 ``env_path``；空密钥不覆盖旧密钥。
 
@@ -56,6 +57,7 @@ _EPSILON = 1e-12
 _MODULES: dict[str, Any] = {}
 _TASK_MODULES: dict[str, Any] = {}
 _CONFIG_MODULES: dict[str, Any] = {}
+_CHAT_MODULES: dict[str, Any] = {}
 # tasks.py / conversations.py 本身没有锁；ThreadingHTTPServer 下在同一进程内
 # 用一把全局写锁把任务 JSON 的读改写串行化，避免并发请求互相覆盖索引。
 _TASK_LOCK = threading.Lock()
@@ -67,6 +69,7 @@ _TASK_ENDPOINTS = frozenset(
         "/conversation/create",
         "/conversation/list",
         "/conversation/get",
+        "/conversation/append",
         "/layer/list",
         "/layer/register",
     }
@@ -131,10 +134,30 @@ def _task_modules() -> dict[str, Any]:
                 "create_conversation": conversations_module.create_conversation,
                 "list_conversations": conversations_module.list_conversations,
                 "load_conversation": conversations_module.load_conversation,
+                "append_message": conversations_module.append_message,
                 "conversations_dir": conversations_module.conversations_dir,
             }
         )
     return _TASK_MODULES
+
+
+def _chat_modules() -> dict[str, Any]:
+    """惰性导入无 Qt 的对话服务，避免 sidecar 启动时拉起模型依赖。"""
+    if not _CHAT_MODULES:
+        from rs_agent.desktop.chat_service import (  # noqa: PLC0415
+            ChatNotConfigured,
+            run_chat_turn,
+            safe_error_message,
+        )
+
+        _CHAT_MODULES.update(
+            {
+                "ChatNotConfigured": ChatNotConfigured,
+                "run_chat_turn": run_chat_turn,
+                "safe_error_message": safe_error_message,
+            }
+        )
+    return _CHAT_MODULES
 
 
 def default_workspace_root() -> Path:
@@ -420,6 +443,84 @@ def _get_conversation(payload: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _append_conversation_message(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """向指定对话追加一条可见文本消息，并返回刷新后的完整对话。"""
+    modules = _task_modules()
+    task_root = _task_root(payload)
+    conversation_id = payload.get("conversation_id")
+    if not isinstance(conversation_id, str) or not conversation_id.strip():
+        raise RequestError("conversation_id 必须是非空字符串")
+    role = payload.get("role")
+    if role not in {"user", "assistant"}:
+        raise RequestError("role 必须是 user 或 assistant")
+    content = payload.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise RequestError("content 必须是非空文本")
+
+    def append() -> tuple[Any, Any]:
+        task = modules["open_task"](task_root)
+        return task, modules["append_message"](task, conversation_id, role, content)
+
+    with _TASK_LOCK:
+        task, conversation = _run_task_operation(append)
+    return {
+        "ok": True,
+        "task": _task_summary(task),
+        "conversation": conversation.to_dict(),
+    }
+
+
+def _agent_chat(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """真发一轮模型请求，并让 Python 侧把用户消息和助手回复写入历史。
+
+    模型调用不占用任务写锁；只有追加消息时借用 sidecar 的全局锁。
+    任何异常都转换成不含密钥的中文说明，traceback 不进入响应。
+    """
+    modules = _task_modules()
+    chat = _chat_modules()
+    task_root = _task_root(payload)
+    conversation_id = payload.get("conversation_id")
+    if not isinstance(conversation_id, str) or not conversation_id.strip():
+        raise RequestError("conversation_id 必须是非空字符串")
+    message = payload.get("message")
+    if not isinstance(message, str) or not message.strip():
+        raise RequestError("message 必须是非空文本")
+    raw_paths = payload.get("selected_paths", [])
+    if raw_paths is None:
+        raw_paths = []
+    if not isinstance(raw_paths, list) or not all(
+        isinstance(item, str) for item in raw_paths
+    ):
+        raise RequestError("selected_paths 必须是路径字符串数组")
+
+    task = _run_task_operation(lambda: modules["open_task"](task_root))
+    try:
+        result = chat["run_chat_turn"](
+            task,
+            conversation_id,
+            message,
+            selected_paths=raw_paths,
+            write_lock=_TASK_LOCK,
+        )
+    except chat["ChatNotConfigured"] as exc:
+        raise RequestError(
+            chat["safe_error_message"](exc),
+            code="model_not_configured",
+        ) from exc
+    except (ValueError, OSError) as exc:
+        raise RequestError(
+            chat["safe_error_message"](exc),
+            code="chat_input_error",
+        ) from exc
+    except Exception as exc:  # noqa: BLE001 - 模型/网络错误必须安全回传
+        raise RequestError(
+            chat["safe_error_message"](exc),
+            code="chat_failed",
+            status=502,
+        ) from exc
+    return {"ok": True, **result}
+
+
 def _list_task_layers(payload: Mapping[str, Any]) -> dict[str, Any]:
     """返回任务图层注册表与三类目录里的真实文件。
 
@@ -580,6 +681,8 @@ def _task_endpoint(pathname: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         return _list_conversations(payload)
     if pathname == "/conversation/get":
         return _get_conversation(payload)
+    if pathname == "/conversation/append":
+        return _append_conversation_message(payload)
     if pathname == "/layer/list":
         return _list_task_layers(payload)
     if pathname == "/layer/register":
@@ -1233,6 +1336,8 @@ class SidecarHandler(BaseHTTPRequestHandler):
                 result = _get_model_config(payload)
             elif path == "/config/model/save":
                 result = _save_model_config(payload)
+            elif path == "/agent/chat":
+                result = _agent_chat(payload)
             elif path in _TASK_ENDPOINTS:
                 result = _task_endpoint(path, payload)
             else:

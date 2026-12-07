@@ -62,6 +62,8 @@
   const taskListEl = document.getElementById('taskList');
   const railTasksEmpty = document.getElementById('railTasksEmpty');
   const newChatBtn = document.getElementById('newChatBtn');
+  const mentionChips = document.getElementById('mentionChips');
+  const mentionMenu = document.getElementById('mentionMenu');
   const taskModal = document.getElementById('taskModal');
   const taskForm = document.getElementById('taskForm');
   const taskNameInput = document.getElementById('taskNameInput');
@@ -109,6 +111,12 @@
   let workspaceReadyPromise = null;
   const expandedTaskIds = new Set();
   const taskConversations = new Map();
+  // @ 引用只保存当前任务内真实文件；芯片命中的路径在发送时注入对话/方案卡。
+  let mentionPaths = [];
+  let mentionCandidates = [];
+  let mentionTaskId = '';
+  let mentionLoading = false;
+  let chatSending = false;
   const SAMPLE_SCENE_SRC = 'assets/scene-truecolor.png';
   const SAMPLE_RESULT_SRC = 'assets/scene-ndvi.png';
   const SAMPLE_OVERVIEW_SRC = 'assets/overview-truecolor.png';
@@ -324,9 +332,12 @@
     if (!sendBtn) {
       return;
     }
-    sendBtn.disabled = !modelConfigured;
-    sendBtn.setAttribute('aria-disabled', modelConfigured ? 'false' : 'true');
-    sendBtn.title = modelConfigured ? '发送' : '未配置模型，发送不可用';
+    const disabled = !modelConfigured || chatSending;
+    sendBtn.disabled = disabled;
+    sendBtn.setAttribute('aria-disabled', disabled ? 'true' : 'false');
+    sendBtn.title = chatSending
+      ? '正在等待模型回复'
+      : (modelConfigured ? '发送' : '未配置模型，发送不可用');
   }
 
   function fillModelForm(config, configPath, warning) {
@@ -848,6 +859,203 @@
     }
   }
 
+  // ---------- @ 引用当前任务文件 ----------
+  const MENTION_KIND_LABELS = { input: '输入影像', results: '结果', reports: '报告' };
+
+  function renderMentionChips() {
+    if (!mentionChips) {
+      return;
+    }
+    mentionChips.textContent = '';
+    mentionChips.hidden = mentionPaths.length === 0;
+    for (const filePath of mentionPaths) {
+      const chip = makeNode('span', 'mention-chip');
+      chip.dataset.mentionPath = filePath;
+      chip.appendChild(makeNode('span', 'mention-chip-name', `@${baseName(filePath)}`));
+      const remove = makeNode('button', 'mention-chip-remove', '×');
+      remove.type = 'button';
+      remove.title = `移除 @${baseName(filePath)}`;
+      remove.dataset.mentionRemove = filePath;
+      chip.appendChild(remove);
+      mentionChips.appendChild(chip);
+    }
+  }
+
+  function closeMentionMenu() {
+    if (mentionMenu) {
+      mentionMenu.hidden = true;
+      mentionMenu.textContent = '';
+    }
+  }
+
+  function resetMentions() {
+    mentionPaths = [];
+    mentionCandidates = [];
+    mentionTaskId = '';
+    renderMentionChips();
+    closeMentionMenu();
+  }
+
+  async function loadMentionCandidates(options = {}) {
+    if (!bridge || !currentTask?.root) {
+      mentionCandidates = [];
+      mentionTaskId = '';
+      return [];
+    }
+    if (!options.force && mentionTaskId === currentTask.task_id && mentionCandidates.length) {
+      return mentionCandidates;
+    }
+    if (mentionLoading) {
+      return mentionCandidates;
+    }
+    mentionLoading = true;
+    try {
+      const response = await bridge.listTaskLayers(currentTask.root);
+      const files = response?.files_by_kind || {};
+      const collected = [];
+      for (const kind of ['input', 'results', 'reports']) {
+        for (const file of files[kind] || []) {
+          collected.push({
+            path: file.path,
+            name: file.name || baseName(file.path),
+            kind: file.kind || kind,
+            relativePath: file.relative_path || file.name || baseName(file.path),
+            isRaster: Boolean(file.is_raster),
+          });
+        }
+      }
+      mentionCandidates = collected;
+      mentionTaskId = currentTask.task_id;
+      return mentionCandidates;
+    } catch {
+      mentionCandidates = [];
+      mentionTaskId = currentTask.task_id;
+      return mentionCandidates;
+    } finally {
+      mentionLoading = false;
+    }
+  }
+
+  function filterMentionCandidates(query) {
+    const text = String(query || '').trim().toLowerCase();
+    if (!text) {
+      return mentionCandidates.slice(0, 24);
+    }
+    return mentionCandidates
+      .filter((file) => `${file.name} ${file.relativePath} ${file.path}`.toLowerCase().includes(text))
+      .slice(0, 24);
+  }
+
+  function renderMentionMenu(query) {
+    if (!mentionMenu) {
+      return [];
+    }
+    mentionMenu.textContent = '';
+    const candidates = filterMentionCandidates(query);
+    mentionMenu.dataset.query = String(query || '');
+    if (!candidates.length) {
+      mentionMenu.appendChild(makeNode(
+        'p',
+        'mention-empty',
+        currentTask ? '当前任务里没有匹配的真实文件' : '还没有当前任务；先新建任务或打开影像',
+      ));
+      mentionMenu.hidden = false;
+      return [];
+    }
+    let lastKind = '';
+    for (const file of candidates) {
+      if (file.kind !== lastKind) {
+        lastKind = file.kind;
+        mentionMenu.appendChild(makeNode(
+          'p',
+          'mention-group',
+          MENTION_KIND_LABELS[file.kind] || file.kind,
+        ));
+      }
+      const item = makeNode('button', 'mention-item');
+      item.type = 'button';
+      item.dataset.mentionPath = file.path;
+      item.dataset.mentionName = file.name;
+      item.setAttribute('role', 'option');
+      item.appendChild(makeNode('span', 'mention-item-name', file.relativePath || file.name));
+      item.appendChild(makeNode(
+        'span',
+        'mention-item-meta',
+        file.isRaster ? 'GeoTIFF' : (file.name.split('.').pop() || '文件').toUpperCase(),
+      ));
+      mentionMenu.appendChild(item);
+    }
+    mentionMenu.hidden = false;
+    return candidates;
+  }
+
+  async function openMentionMenu(query = '') {
+    await loadMentionCandidates();
+    return renderMentionMenu(query);
+  }
+
+  function addMention(filePath) {
+    const text = typeof filePath === 'string' ? filePath.trim() : '';
+    if (!text) {
+      return false;
+    }
+    const known = mentionCandidates.find((file) => file.path === text);
+    const chosen = known ? known.path : text;
+    if (!mentionPaths.includes(chosen)) {
+      mentionPaths = [...mentionPaths, chosen];
+    }
+    renderMentionChips();
+    closeMentionMenu();
+    return true;
+  }
+
+  function removeMention(filePath) {
+    mentionPaths = mentionPaths.filter((item) => item !== filePath);
+    renderMentionChips();
+    return true;
+  }
+
+  function mentionQueryFromInput() {
+    if (!composerInput) {
+      return null;
+    }
+    const value = composerInput.value || '';
+    const cursor = composerInput.selectionStart ?? value.length;
+    const before = value.slice(0, cursor);
+    const at = before.lastIndexOf('@');
+    if (at < 0) {
+      return null;
+    }
+    if (at > 0 && !/\s/.test(before[at - 1])) {
+      return null;
+    }
+    const query = before.slice(at + 1);
+    if (/[\s\n]/.test(query)) {
+      return null;
+    }
+    return { at, query, cursor };
+  }
+
+  async function handleComposerInput() {
+    const marker = mentionQueryFromInput();
+    if (!marker) {
+      closeMentionMenu();
+      return;
+    }
+    await openMentionMenu(marker.query);
+  }
+
+  function removeMentionTokenFromInput(marker) {
+    if (!marker || !composerInput) {
+      return;
+    }
+    const value = composerInput.value || '';
+    const next = `${value.slice(0, marker.at)}${value.slice(marker.cursor)}`;
+    composerInput.value = next;
+    const caret = marker.at;
+    composerInput.setSelectionRange?.(caret, caret);
+  }
+
   function renderTaskList() {
     if (!taskListEl) {
       return;
@@ -1036,6 +1244,7 @@
     currentConversation = response.conversation;
     expandedTaskIds.add(currentTask.task_id);
     renderConversation(response.conversation);
+    resetMentions();
     renderTaskList();
     updateTaskTitle();
     return response;
@@ -1054,6 +1263,7 @@
     taskConversations.set(task.task_id, conversations);
     if (changed) {
       clearTaskCanvas();
+      resetMentions();
       currentConversation = firstConversation(conversations);
       // 切任务后先回到文件夹页，列出新当前任务的真实目录。
       setRightPaneMode('folder', { refresh: false });
@@ -1134,6 +1344,79 @@
     }
   }
 
+  function updateConversationSummary(conversation) {
+    const summary = conversationSummary(conversation);
+    if (!summary) {
+      return null;
+    }
+    currentConversation = {
+      ...summary,
+      ...(Array.isArray(conversation?.messages) ? { messages: conversation.messages } : {}),
+    };
+    if (currentTask?.task_id) {
+      const existing = taskConversations.get(currentTask.task_id) || [];
+      const next = existing.some((item) => item.conversation_id === summary.conversation_id)
+        ? existing.map((item) => (
+          item.conversation_id === summary.conversation_id ? summary : item
+        ))
+        : [...existing, summary];
+      taskConversations.set(currentTask.task_id, next);
+      upsertTask(currentTask);
+    }
+    renderTaskList();
+    updateTaskTitle();
+    setBodyTaskState();
+    return summary;
+  }
+
+  /**
+   * 首次发送时若任务还没有对话，自动在当前任务下建一段；
+   * 不清图层、影像、结果或文件夹页。
+   */
+  async function ensureCurrentConversation() {
+    if (currentConversation?.conversation_id) {
+      return currentConversation;
+    }
+    if (!bridge || !currentTask) {
+      return null;
+    }
+    const response = await bridge.createConversation(currentTask.root);
+    if (!response?.ok) {
+      showToast(response?.message || '新建对话失败');
+      return null;
+    }
+    if (response.task) {
+      currentTask = response.task;
+      upsertTask(response.task);
+    }
+    expandedTaskIds.add(currentTask.task_id);
+    return updateConversationSummary(response.conversation);
+  }
+
+  async function appendHistoryMessage(role, content) {
+    const conversation = await ensureCurrentConversation();
+    if (!conversation) {
+      return null;
+    }
+    try {
+      const response = await bridge.appendMessage(
+        currentTask.root,
+        conversation.conversation_id,
+        role,
+        content,
+      );
+      if (!response?.ok) {
+        showToast(response?.message || '写入对话历史失败');
+        return null;
+      }
+      updateConversationSummary(response.conversation);
+      return response.conversation;
+    } catch (error) {
+      showToast(error?.message || '写入对话历史失败');
+      return null;
+    }
+  }
+
   /**
    * 新对话只调用 sidecar create_conversation；不清当前影像、结果或画布。
    */
@@ -1167,6 +1450,7 @@
       expandedTaskIds.add(currentTask.task_id);
       // 只清对话区里的方案/结果卡；openedRaster、liveResult 与右侧画布保持不动。
       clearLiveConversation();
+      resetMentions();
       composerInput.value = '';
       renderTaskList();
       updateTaskTitle();
@@ -1474,9 +1758,11 @@
 
   function appendPlanCard(plan) {
     const name = plan.definition.name;
+    const sourceName = plan.sourceName || openedRaster?.fileName || baseName(plan.sourcePath);
     const turn = appendLiveTurn('turn live-turn');
     turn.dataset.livePlan = '';
     turn.dataset.index = plan.index;
+    turn.dataset.sourcePath = plan.sourcePath || '';
     plan.id = `live-plan-${++planCounter}`;
     turn.dataset.planId = plan.id;
     pendingPlans.set(plan.id, plan);
@@ -1485,7 +1771,7 @@
     const lead = makeNode(
       'p',
       'prose',
-      `当前画布上已打开 ${openedRaster.fileName}。${plan.definition.summary} 先按 ${name} 给出方案，确认后再在本地开算。`,
+      `将按当前对话里指定的 ${sourceName} 处理。${plan.definition.summary} 先按 ${name} 给出方案，确认后再在本地开算。`,
     );
     turn.appendChild(lead);
 
@@ -1500,7 +1786,7 @@
       list.append(dt, dd);
     };
     const bandsHolder = { text: planBandText(plan) };
-    addRow('数据', `${openedRaster.fileName}，当前画布上的这一景`, 'liveData');
+    addRow('数据', `${sourceName}，当前对话指定的来源`, 'liveData');
     addRow('指数', `${name}，${plan.definition.short}`);
     addRow('波段', bandsHolder.text, 'liveBands');
     addRow('云掩膜', '本次不做云掩膜');
@@ -1645,14 +1931,14 @@
     const reflectanceText = Object.entries(reflectance)
       .map(([role, item]) => `${role}: ${item.source}（scale=${item.scale}, offset=${item.offset}）`)
       .join('；') || '见本次计算记录';
-    const sceneMeta = openedRaster?.scene?.files?.[0]?.metadata
-      || openedRaster?.scene?.metadata
+    const sceneMeta = plan?.scene?.files?.[0]?.metadata
+      || plan?.scene?.metadata
       || {};
     const crsText = sceneMeta.crs_epsg
       ? `EPSG:${sceneMeta.crs_epsg}`
       : (sceneMeta.crs || '坐标系见计算记录');
     appendDetailRows(table, [
-      ['输入', openedRaster?.fileName || '—'],
+      ['输入', plan?.sourceName || openedRaster?.fileName || '—'],
       ['波段', planBandText(plan)],
       ['还原', reflectanceText],
       ['网格', `${crsText}，${response.result?.width || '?'} × ${response.result?.height || '?'}`],
@@ -1667,6 +1953,7 @@
 
   function applyLiveResult(response, plan) {
     const name = response.index || plan.definition.name;
+    const sourceName = plan?.sourceName || openedRaster?.fileName || baseName(plan?.sourcePath);
     liveResult = {
       indexKey: response.indexKey || plan.index,
       indexName: name,
@@ -1683,19 +1970,29 @@
     previewOnly = false;
     body.dataset.previewOnly = '';
     body.dataset.liveResultRetained = 'true';
-    if (openedRaster) {
+    if (openedRaster && (!plan?.sourcePath || openedRaster.sourcePath === plan.sourcePath)) {
       viewingRaster = openedRaster;
       body.dataset.viewingSourcePath = openedRaster.sourcePath || '';
+    } else if (plan?.sourcePath) {
+      viewingRaster = {
+        sourcePath: plan.sourcePath,
+        fileName: sourceName,
+        previewDataUrl: response.previewDataUrl || '',
+        scene: plan.scene || null,
+      };
+      body.classList.add('has-opened-raster');
+      body.dataset.openState = 'opened';
+      body.dataset.viewingSourcePath = plan.sourcePath;
     }
     if (response.previewDataUrl) {
       sceneResult.src = response.previewDataUrl;
-      sceneResult.alt = `${openedRaster.fileName} 的 ${name} 计算结果`;
+      sceneResult.alt = `${sourceName} 的 ${name} 计算结果`;
       if (liveResultThumb) {
         liveResultThumb.src = response.previewDataUrl;
       }
       if (liveOverviewResultImg) {
         liveOverviewResultImg.src = response.previewDataUrl;
-        liveOverviewResultImg.alt = `${openedRaster.fileName} 的 ${name} 结果总览`;
+        liveOverviewResultImg.alt = `${sourceName} 的 ${name} 结果总览`;
       }
     }
     if (liveResultName) {
@@ -1721,7 +2018,7 @@
   }
 
   function appendBandPanel(plan) {
-    if (!plan.card || !openedRaster) {
+    if (!plan.card) {
       return;
     }
     const existing = plan.card.querySelector('[data-live-band-panel]');
@@ -1729,7 +2026,7 @@
       existing.hidden = !existing.hidden;
       return;
     }
-    const sceneBands = Array.isArray(openedRaster.scene?.bands) ? openedRaster.scene.bands : [];
+    const sceneBands = Array.isArray(plan.scene?.bands) ? plan.scene.bands : [];
     if (!sceneBands.length) {
       showToast('这次打开的影像没有可调整的波段元数据');
       return;
@@ -1754,7 +2051,11 @@
         select.value = String(current);
       }
       select.addEventListener('change', () => {
-        plan.bands[role] = { band: Number(select.value), inferred: false };
+        plan.bands[role] = {
+          band: Number(select.value),
+          inferred: false,
+          ...(plan.sourcePath ? { path: plan.sourcePath } : {}),
+        };
         plan.missing = plan.missing.filter((item) => item !== role);
         plan.rolesInferred = Object.values(plan.bands).some((item) => item.inferred);
         const holder = plan.card.querySelector('[data-live-bands]');
@@ -1769,22 +2070,74 @@
     plan.card.appendChild(panel);
   }
 
-  function requestLiveIntent(text) {
+  function selectedRasterPath(selectedPaths) {
+    return (selectedPaths || []).find((item) => /\.tiff?$/i.test(String(item || '')));
+  }
+
+  async function resolvePlanSource(selectedPaths) {
+    const chosen = selectedRasterPath(selectedPaths);
+    if (!chosen) {
+      return openedRaster
+        ? {
+          sourcePath: openedRaster.sourcePath,
+          sourceName: openedRaster.fileName,
+          scene: openedRaster.scene,
+        }
+        : null;
+    }
+    if (openedRaster && openedRaster.sourcePath === chosen) {
+      return {
+        sourcePath: openedRaster.sourcePath,
+        sourceName: openedRaster.fileName,
+        scene: openedRaster.scene,
+      };
+    }
+    if (!bridge) {
+      return null;
+    }
+    const inspected = await bridge.inspectRaster(chosen);
+    if (!inspected?.ok) {
+      showToast(inspected?.message || '读取 @ 影像元数据失败');
+      return null;
+    }
+    return {
+      sourcePath: inspected.sourcePath,
+      sourceName: inspected.fileName,
+      scene: inspected.scene,
+    };
+  }
+
+  async function requestLiveIntent(text, options = {}) {
     const raw = typeof text === 'string' ? text.trim() : '';
-    const plan = openedRaster && raw
-      ? intentApi.planForIndex(raw, openedRaster.scene)
-      : null;
+    const target = raw ? await resolvePlanSource(options.selectedPaths) : null;
+    const plan = target ? intentApi.planForIndex(raw, target.scene) : null;
     if (!plan) {
-      const reason = openedRaster
+      const reason = target
         ? '这次只按关键词识别「看看植被情况」「看看水体」以及 EVI / SAVI；请换一种说法。'
-        : '还没有打开真实影像。请先从「文件 → 打开影像…」或拖放打开一景 GeoTIFF，再确认计算方案。';
+        : '还没有打开真实影像。请先从「文件 → 打开影像…」、拖放打开一景 GeoTIFF，或在输入框用 @ 引用当前任务里的影像，再确认计算方案。';
       appendLiveGuidance(reason, raw);
       return null;
+    }
+    plan.sourcePath = target.sourcePath;
+    plan.sourceName = target.sourceName;
+    plan.scene = target.scene;
+    // 方案卡里的每个角色都同时带路径和波段；确认时原样交给 sidecar。
+    for (const role of Object.keys(plan.bands)) {
+      plan.bands[role].path = target.sourcePath;
     }
     const userTurn = appendLiveTurn('turn live-turn');
     userTurn.appendChild(makeNode('p', 'who', '你'));
     userTurn.appendChild(makeNode('div', 'bubble', raw));
-    return appendPlanCard(plan);
+    const card = appendPlanCard(plan);
+    if (options.persist) {
+      // 方案卡固定先于模型；这里只把可见输入和方案摘要写入真历史。
+      await appendHistoryMessage('user', raw);
+      await appendHistoryMessage(
+        'assistant',
+        `已给出 ${plan.definition.name} 方案卡（来源：${target.sourceName}），等待你在本地确认后开算。`,
+      );
+    }
+    return card;
   }
 
   async function confirmPlan(planId) {
@@ -1798,10 +2151,10 @@
     const card = plan.card;
     const button = card?.querySelector('[data-live-confirm]');
     const name = plan.definition.name;
-    if (!openedRaster) {
+    if (!plan.sourcePath) {
       appendNeedsCard({
         reason: 'raster_not_opened',
-        message: '还没有打开真实影像；请先打开 GeoTIFF，再确认方案。',
+        message: '还没有指定真实影像；请先打开 GeoTIFF 或用 @ 引用当前任务里的影像。',
       }, plan);
       return probeSnapshot();
     }
@@ -1820,7 +2173,7 @@
     try {
       const response = await bridge.computeIndex({
         index: plan.index,
-        sourcePath: openedRaster.sourcePath,
+        sourcePath: plan.sourcePath,
         bands: plan.bands,
         confirmed: true,
       });
@@ -1856,24 +2209,19 @@
     return probeSnapshot();
   }
 
-  function handleIntentText(text) {
+  async function handleIntentText(text, options = {}) {
     const raw = typeof text === 'string' ? text.trim() : '';
     if (!raw) {
       return false;
     }
-    if (openedRaster) {
-      requestLiveIntent(raw);
+    const parsed = intentApi.parseIntent(raw);
+    const hasSource = Boolean(openedRaster) || Boolean(selectedRasterPath(options.selectedPaths));
+    if (parsed && hasSource) {
+      // 关键词方案卡先于大模型：有配置时也不能先打 /agent/chat。
+      await requestLiveIntent(raw, options);
       return true;
     }
-    const parsed = intentApi.parseIntent(raw);
-    if (!parsed) {
-      appendLiveGuidance(
-        '目前只识别「看看植被情况」「看看水体」以及 EVI / SAVI；请换一种说法或先打开影像。',
-        raw,
-      );
-      return false;
-    }
-    if (currentState !== 'empty') {
+    if (parsed && currentState !== 'empty') {
       // 评审示意态继续保留静态方案卡；真实产品路径必须先打开影像。
       if (parsed.index === 'ndwi') {
         setIndexMode('ndwi');
@@ -1884,8 +2232,12 @@
       showToast(`已切换到 ${parsed.definition.name} 评审方案`);
       return true;
     }
-    requestLiveIntent(raw);
-    return true;
+    if (parsed) {
+      // 识别到指数意图但没有可用影像：明确停问，不把请求误发给模型。
+      await requestLiveIntent(raw, options);
+      return true;
+    }
+    return false;
   }
 
   function probeSnapshot() {
@@ -1951,6 +2303,19 @@
       currentTaskResultsDir: currentTask?.results_dir || '',
       currentConversationId: currentConversation?.conversation_id || '',
       currentConversationTitle: currentConversation?.title || '',
+      currentConversationMessages: Array.isArray(currentConversation?.messages)
+        ? currentConversation.messages.map((message) => ({
+          role: message.role,
+          content: message.content,
+        }))
+        : [],
+      mentionPaths: mentionPaths.slice(),
+      mentionChips: [...document.querySelectorAll('#mentionChips [data-mention-path]')]
+        .map((node) => node.dataset.mentionPath || ''),
+      mentionMenuVisible: Boolean(mentionMenu && !mentionMenu.hidden),
+      mentionCandidates: mentionCandidates.map((file) => file.path),
+      mentionCandidateNames: mentionCandidates.map((file) => file.name),
+      chatSending,
       taskRowCount: document.querySelectorAll('#taskList .task-item').length,
       taskNames: [...document.querySelectorAll('#taskList .task-name')]
         .map((node) => node.textContent || ''),
@@ -2219,6 +2584,7 @@
         if (!composerInput.value) {
           composerInput.value = '@';
         }
+        openMentionMenu('');
         break;
       case 'new-task':
         openTaskModal();
@@ -2287,9 +2653,69 @@
     }
   }
 
-  function sendComposer() {
+  async function sendChatThroughSidecar(text, selectedPaths = []) {
+    if (!bridge) {
+      showToast('当前不在 Electron 窗口中，无法发送对话');
+      return false;
+    }
+    const conversation = await ensureCurrentConversation();
+    if (!conversation) {
+      return false;
+    }
+    // 先显示用户气泡；成功后用 sidecar 返回的完整历史重绘，避免本地重复。
+    const userTurn = appendLiveTurn('turn live-turn');
+    userTurn.appendChild(makeNode('p', 'who', '你'));
+    userTurn.appendChild(makeNode('div', 'bubble', text));
+    const pending = appendLiveTurn('turn live-turn');
+    appendLiveProse(pending, '正在请求模型…');
+
+    chatSending = true;
+    syncSendAvailability();
+    try {
+      const response = await bridge.sendChat({
+        taskRoot: currentTask.root,
+        conversationId: conversation.conversation_id,
+        message: text,
+        selectedPaths,
+      });
+      if (!response?.ok) {
+        showToast(response?.message || '对话请求失败');
+        // 失败时仍以磁盘历史为准（用户消息已由 sidecar 先写入）。
+        try {
+          const reloaded = await bridge.getConversation(
+            currentTask.root,
+            conversation.conversation_id,
+          );
+          if (reloaded?.ok) {
+            updateConversationSummary(reloaded.conversation);
+            renderConversation(reloaded.conversation);
+          } else {
+            pending.remove();
+          }
+        } catch {
+          pending.remove();
+        }
+        return false;
+      }
+      updateConversationSummary(response.conversation);
+      renderConversation(response.conversation);
+      return true;
+    } catch (error) {
+      showToast(error?.message || '对话请求失败');
+      pending.remove();
+      return false;
+    } finally {
+      chatSending = false;
+      syncSendAvailability();
+    }
+  }
+
+  async function sendComposer() {
     if (!modelConfigured) {
       showToast('未配置模型，发送已禁用；仍可使用离线指令与本地指数计算');
+      return;
+    }
+    if (chatSending) {
       return;
     }
     const value = composerInput.value.trim();
@@ -2298,8 +2724,15 @@
       composerInput.focus();
       return;
     }
+    const selectedPaths = mentionPaths.slice();
     composerInput.value = '';
-    handleIntentText(value);
+    closeMentionMenu();
+    // 先走关键词方案卡；只有非指数意图才进入 sidecar /agent/chat。
+    const handled = await handleIntentText(value, { selectedPaths, persist: true });
+    if (!handled) {
+      await sendChatThroughSidecar(value, selectedPaths);
+    }
+    resetMentions();
   }
 
   // ---------- 初始化状态 ----------
@@ -2552,9 +2985,39 @@
       await saveModelConfigFromForm();
       return probeSnapshot();
     },
-    submitIntent(text) {
-      handleIntentText(text);
+    async submitIntent(text) {
+      await handleIntentText(text);
       return probeSnapshot();
+    },
+    async submitComposer(text) {
+      if (composerInput) {
+        composerInput.value = typeof text === 'string' ? text : '';
+      }
+      await sendComposer();
+      return probeSnapshot();
+    },
+    async listMentions(query) {
+      await openMentionMenu(typeof query === 'string' ? query : '');
+      return probeSnapshot();
+    },
+    addMention(filePath) {
+      addMention(filePath);
+      return probeSnapshot();
+    },
+    removeMention(filePath) {
+      removeMention(filePath);
+      return probeSnapshot();
+    },
+    async appendMessage(role, content) {
+      const conversation = await appendHistoryMessage(role, content);
+      return { conversation, snapshot: probeSnapshot() };
+    },
+    async inspectRaster(filePath) {
+      if (!bridge) {
+        return { ok: false, message: 'bridge_unavailable', snapshot: probeSnapshot() };
+      }
+      const response = await bridge.inspectRaster(filePath);
+      return { response, snapshot: probeSnapshot() };
     },
     confirmPlan(planId) {
       return confirmPlan(planId);
@@ -2613,6 +3076,14 @@
       const response = await openConversationById(conversationId);
       return { response, snapshot: probeSnapshot() };
     },
+    async openFirstConversation() {
+      const conversations = taskConversations.get(currentTask?.task_id) || [];
+      const first = conversations[0];
+      const response = first
+        ? await openConversationById(first.conversation_id)
+        : { ok: false, message: '当前任务还没有对话' };
+      return { response, snapshot: probeSnapshot() };
+    },
     async listFolder() {
       const listing = await refreshFolderListing();
       return { listing, snapshot: probeSnapshot() };
@@ -2662,10 +3133,37 @@
   // ---------- 作曲框：始终可用 ----------
   document.getElementById('sendBtn')?.addEventListener('click', sendComposer);
   composerInput?.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && mentionMenu && !mentionMenu.hidden) {
+      event.preventDefault();
+      closeMentionMenu();
+      return;
+    }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       sendComposer();
     }
+  });
+  composerInput?.addEventListener('input', () => {
+    handleComposerInput();
+  });
+
+  mentionMenu?.addEventListener('click', (event) => {
+    const item = event.target.closest('[data-mention-path]');
+    if (!item) {
+      return;
+    }
+    addMention(item.dataset.mentionPath);
+    const marker = mentionQueryFromInput();
+    removeMentionTokenFromInput(marker);
+    composerInput?.focus();
+  });
+
+  mentionChips?.addEventListener('click', (event) => {
+    const remove = event.target.closest('[data-mention-remove]');
+    if (!remove) {
+      return;
+    }
+    removeMention(remove.dataset.mentionRemove);
   });
 
   // ---------- 拖放：把绝对路径交给主进程，走与菜单相同的打开路径 ----------
