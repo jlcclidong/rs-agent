@@ -15,6 +15,9 @@ contextBridge.exposeInMainWorld('rsAgent', {
   close: () => ipcRenderer.invoke('window:close'),
   quit: () => ipcRenderer.invoke('app:quit'),
   getInfo: () => ipcRenderer.invoke('app:info'),
+  // 模型配置：读取/保存都只经主进程，响应 DTO 不含密钥值。
+  getModelConfig: () => ipcRenderer.invoke('model:get-config'),
+  saveModelConfig: (payload) => ipcRenderer.invoke('model:save-config', payload || {}),
   getSidecarStatus: () => ipcRenderer.invoke('sidecar:status'),
   onSidecarStatus: (callback) => subscribe('sidecar:status', callback),
   onMaximized: (callback) => subscribe('window:maximized', callback),

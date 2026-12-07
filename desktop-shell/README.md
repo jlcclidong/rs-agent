@@ -232,7 +232,11 @@ Electron 主进程会自动完成这些事：
 5. 从 sidecar 的 stdout 读取 `{"event":"listening","port":...}`，再轮询 `/health`；
 6. 把结果通过 IPC 推给界面。窗底状态栏的 tooltip 和「帮助 → 本地服务状态」会显示已连接或未就绪。
 
-spawn 不加载、也不回写仓库 `.env`，不引入 python-dotenv；sidecar 自己也不读 `.env`。计算路径只使用传入的绝对路径和仓库 `.venv`。
+主进程启动时按 **进程环境 > 用户配置 > 仓库 `.env`** 的顺序只补缺失变量；用户配置写在 `app.getPath('userData')/config/model.env`（目录 0700、文件 0600），仓库 `.env` 只作最后兜底，不写回。不引入 python-dotenv；sidecar 的 `/config/model/*` 只处理主进程显式传入的用户文件路径。计算路径仍只使用传入的绝对路径和仓库 `.venv`。
+
+### 模型配置（切片 A1）
+
+「编辑 → 模型配置…」打开温润留白样式的对话框，字段对应 `MODEL`、`OPENAI_BASE_URL`、`OPENAI_API_KEY` 与 `RSAGENT_USE_SYSTEM_PROXY`。密钥输入框使用 password，只显示「已配置/未配置」；留空保存不会覆盖已有密钥，清空模型标识则立即禁用发送。界面摘要、`app:info.model`、IPC 响应、日志和状态栏都只给非敏感状态，不回传密钥。未配置 `MODEL` 时状态栏继续写「未配置模型…」，发送按钮禁用；任务、文件夹、画布、离线指令与本地指数计算仍可用。配置不会写入仓库或任务工作区。
 
 ### HTTP 接口
 
@@ -248,6 +252,10 @@ curl http://127.0.0.1:43127/health
 ```
 
 `mode` 已从旧的 `static-smoke` 改为 `index-service`。
+
+#### `POST /config/model/get` / `POST /config/model/save`
+
+模型配置接口必须显式传 `env_path`（Electron 传入用户配置目录）。`get` 返回模型标识、接口地址与 `configured` / `apiKeyConfigured` / `useSystemProxy` 布尔状态；`save` 接受 `model`、`base_url`、`api_key`、`use_system_proxy`，空密钥不覆盖旧密钥，`MODEL` 可写空，保存后目录/文件权限收紧到 0700/0600。响应与日志不回传或打印密钥。
 
 #### `POST /scene/open`
 

@@ -16,6 +16,17 @@
   const homeTitle = document.getElementById('homeTitle');
   const statusbar = document.getElementById('statusbar');
   const statusModel = document.getElementById('statusModel');
+  const sendBtn = document.getElementById('sendBtn');
+  const modelModal = document.getElementById('modelModal');
+  const modelForm = document.getElementById('modelForm');
+  const modelInput = document.getElementById('modelInput');
+  const modelBaseUrlInput = document.getElementById('modelBaseUrlInput');
+  const modelApiKeyInput = document.getElementById('modelApiKeyInput');
+  const modelProxyCheck = document.getElementById('modelProxyCheck');
+  const modelKeyState = document.getElementById('modelKeyState');
+  const modelConfigPath = document.getElementById('modelConfigPath');
+  const modelFormError = document.getElementById('modelFormError');
+  const modelSubmit = document.getElementById('modelSubmit');
   const zoomLabel = document.getElementById('zoomLabel');
   const scenePlan = document.getElementById('scenePlan');
   const sceneResult = document.getElementById('sceneResult');
@@ -65,8 +76,10 @@
   let zoom = 100;
   let toastTimer = null;
   let sidecarStatus = null;
-  // 模型只记录主进程进程环境里的已配置/未配置，不在渲染进程读取密钥，也不碰 .env。
+  // 模型只记录主进程给的已配置/未配置摘要，不在渲染进程读取密钥，也不碰 .env。
   let modelConfigured = false;
+  let modelApiKeyConfigured = false;
+  let modelConfigSaving = false;
   let dragStart = null;
   // 刚打开的真实栅格；为空表示仍是评审示意态。打开失败时单独记录原因。
   // openedRaster 只是「文件 → 打开影像」确认过的开算来源；文件夹点选不能写这里。
@@ -292,6 +305,129 @@
 
   function syncCurrentThreadName() {
     // 左栏不再展示与磁盘任务无关的示意历史；当前标题只由中栏 homeTitle 表示。
+  }
+
+  /**
+   * 模型只有“已配置/未配置”，没有“已就绪”。未配置 MODEL 时发送按钮禁用，
+   * 但离线指令按钮、任务、文件夹、画布和本地指数计算不受影响。
+   */
+  function applyModelSummary(summary) {
+    const next = summary || {};
+    modelConfigured = Boolean(next.configured);
+    modelApiKeyConfigured = Boolean(next.apiKeyConfigured);
+    body.dataset.modelConfigured = modelConfigured ? 'true' : 'false';
+    syncSendAvailability();
+    updateStatusLine();
+  }
+
+  function syncSendAvailability() {
+    if (!sendBtn) {
+      return;
+    }
+    sendBtn.disabled = !modelConfigured;
+    sendBtn.setAttribute('aria-disabled', modelConfigured ? 'false' : 'true');
+    sendBtn.title = modelConfigured ? '发送' : '未配置模型，发送不可用';
+  }
+
+  function fillModelForm(config, configPath, warning) {
+    const next = config || {};
+    modelInput.value = next.model || '';
+    modelBaseUrlInput.value = next.baseUrl || '';
+    modelApiKeyInput.value = '';
+    modelProxyCheck.checked = Boolean(next.useSystemProxy);
+    modelApiKeyConfigured = Boolean(next.apiKeyConfigured);
+    modelKeyState.textContent = modelApiKeyConfigured ? '已配置' : '未配置';
+    modelApiKeyInput.placeholder = modelApiKeyConfigured
+      ? '已保存，留空则保持不变'
+      : '未配置，请输入接口密钥';
+    modelConfigPath.textContent = configPath ? `配置文件：${configPath}` : '';
+    if (warning) {
+      showModelFormError(warning, true);
+    }
+  }
+
+  function showModelFormError(message, keep = false) {
+    if (!modelFormError) {
+      return;
+    }
+    modelFormError.textContent = message || '';
+    modelFormError.hidden = !message;
+    modelFormError.dataset.keep = keep ? 'true' : '';
+  }
+
+  async function openModelConfig() {
+    if (!modelModal) {
+      return;
+    }
+    if (!bridge) {
+      modelModal.hidden = false;
+      showModelFormError('请在 Electron 窗口中运行以编辑模型配置。');
+      return;
+    }
+    showModelFormError('');
+    modelModal.hidden = false;
+    modelConfigPath.textContent = '';
+    try {
+      const response = await bridge.getModelConfig();
+      if (!modelModal || modelModal.hidden) {
+        return;
+      }
+      if (!response?.ok) {
+        showModelFormError(response?.message || '读取模型配置失败。');
+        return;
+      }
+      fillModelForm(response.config, response.configPath, response.warning);
+    } catch (error) {
+      showModelFormError(error?.message || '读取模型配置失败。');
+    }
+  }
+
+  function closeModelConfig() {
+    if (modelModal) {
+      modelModal.hidden = true;
+    }
+    showModelFormError('');
+    if (modelApiKeyInput) {
+      modelApiKeyInput.value = '';
+    }
+  }
+
+  async function saveModelConfigFromForm() {
+    if (!bridge || !modelForm || modelConfigSaving) {
+      return false;
+    }
+    modelConfigSaving = true;
+    if (modelSubmit) {
+      modelSubmit.disabled = true;
+    }
+    showModelFormError('');
+    try {
+      const response = await bridge.saveModelConfig({
+        model: modelInput.value,
+        baseUrl: modelBaseUrlInput.value,
+        apiKey: modelApiKeyInput.value,
+        useSystemProxy: modelProxyCheck.checked,
+      });
+      if (!response?.ok) {
+        showModelFormError(response?.message || '保存模型配置失败。');
+        return false;
+      }
+      applyModelSummary(response.config);
+      fillModelForm(response.config, response.configPath, '');
+      closeModelConfig();
+      showToast(modelConfigured
+        ? '模型配置已保存；离线本地计算仍可用'
+        : '模型标识已清空，发送已禁用；本地计算仍可用');
+      return true;
+    } catch (error) {
+      showModelFormError(error?.message || '保存模型配置失败。');
+      return false;
+    } finally {
+      modelConfigSaving = false;
+      if (modelSubmit) {
+        modelSubmit.disabled = false;
+      }
+    }
   }
 
   function updateStatusLine() {
@@ -1786,6 +1922,14 @@
       reviewFlagVisible: visible(reviewFlag),
       reviewFlagText: reviewFlag?.textContent || '',
       statusText: statusModel?.textContent || '',
+      modelConfigured,
+      sendDisabled: Boolean(sendBtn?.disabled),
+      modelDialogVisible: visible(modelModal),
+      modelFormError: modelFormError?.textContent || '',
+      modelKeyState: modelKeyState?.textContent || '',
+      modelApiKeyEmpty: !(modelApiKeyInput?.value || ''),
+      modelKeyPlaceholder: modelApiKeyInput?.placeholder || '',
+      modelConfigPath: modelConfigPath?.textContent || '',
       sceneSrcKind: String(scenePlan.getAttribute('src') || '').startsWith('data:image/')
         ? 'data-url' : 'other',
       sceneSrcIsSample: /assets\/(scene-truecolor)\.png/.test(scenePlan.getAttribute('src') || ''),
@@ -2124,6 +2268,9 @@
         }
         showToast('已重置核对画布宽度');
         break;
+      case 'model-config':
+        openModelConfig();
+        break;
       case 'about':
       case 'about-sidecar':
         openAbout();
@@ -2141,6 +2288,10 @@
   }
 
   function sendComposer() {
+    if (!modelConfigured) {
+      showToast('未配置模型，发送已禁用；仍可使用离线指令与本地指数计算');
+      return;
+    }
     const value = composerInput.value.trim();
     if (!value) {
       showToast('先输入要询问的内容');
@@ -2350,6 +2501,57 @@
 
   // ---------- 隐藏窗验收钩子（页面内，不需要向 DISPLAY 发键鼠） ----------
   window.rsAgentProbe = {
+    async modelInfo() {
+      if (!bridge) {
+        return { info: null, snapshot: probeSnapshot() };
+      }
+      const info = await bridge.getInfo();
+      applyModelSummary(info?.model);
+      return { info, snapshot: probeSnapshot() };
+    },
+    async getModelConfig() {
+      if (!bridge) {
+        return { response: { ok: false, message: 'bridge_unavailable' }, snapshot: probeSnapshot() };
+      }
+      const response = await bridge.getModelConfig();
+      if (response?.ok) {
+        fillModelForm(response.config, response.configPath, response.warning);
+        applyModelSummary(response.config);
+      }
+      return { response, snapshot: probeSnapshot() };
+    },
+    async saveModelConfig(config) {
+      if (!bridge) {
+        return { response: { ok: false, message: 'bridge_unavailable' }, snapshot: probeSnapshot() };
+      }
+      const response = await bridge.saveModelConfig(config || {});
+      if (response?.ok) {
+        fillModelForm(response.config, response.configPath, '');
+        applyModelSummary(response.config);
+      }
+      return { response, snapshot: probeSnapshot() };
+    },
+    async openModelDialog() {
+      await openModelConfig();
+      return probeSnapshot();
+    },
+    async saveModelDialog(config) {
+      const next = config || {};
+      if (modelInput) {
+        modelInput.value = next.model || '';
+      }
+      if (modelBaseUrlInput) {
+        modelBaseUrlInput.value = next.baseUrl || '';
+      }
+      if (modelApiKeyInput) {
+        modelApiKeyInput.value = next.apiKey || '';
+      }
+      if (modelProxyCheck) {
+        modelProxyCheck.checked = Boolean(next.useSystemProxy);
+      }
+      await saveModelConfigFromForm();
+      return probeSnapshot();
+    },
     submitIntent(text) {
       handleIntentText(text);
       return probeSnapshot();
@@ -2496,6 +2698,17 @@
       closeAbout();
     }
   });
+  document.getElementById('modelClose')?.addEventListener('click', closeModelConfig);
+  document.getElementById('modelCancel')?.addEventListener('click', closeModelConfig);
+  modelForm?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    saveModelConfigFromForm();
+  });
+  modelModal?.addEventListener('click', (event) => {
+    if (event.target === modelModal) {
+      closeModelConfig();
+    }
+  });
   taskModalClose?.addEventListener('click', closeTaskModal);
   taskCancel?.addEventListener('click', closeTaskModal);
   taskForm?.addEventListener('submit', submitTaskForm);
@@ -2509,6 +2722,7 @@
     if (event.key === 'Escape') {
       closeMenus();
       closeAbout();
+      closeModelConfig();
       closeTaskModal();
     }
     // 评审用快捷键，不在产品界面显示切换栏。
@@ -2534,13 +2748,11 @@
     bridge
       .getInfo()
       .then((info) => {
-        modelConfigured = Boolean(info?.model?.configured);
-        updateStatusLine();
+        applyModelSummary(info?.model);
       })
       .catch(() => {
         // 读不到模型摘要时保持“未配置模型”，不冒充已可对话。
-        modelConfigured = false;
-        updateStatusLine();
+        applyModelSummary({ configured: false, apiKeyConfigured: false });
       });
     bridge
       .getSidecarStatus()

@@ -351,7 +351,7 @@ test('窗底状态栏由模型、sidecar、影像与真实结果共同驱动', (
   assert.ok(html.includes('id="statusModel"'), '状态栏应有可更新的状态文案节点');
   assert.ok(app.includes('function updateStatusLine()'), '渲染进程应集中更新状态栏');
   assert.ok(app.includes("getInfo()"), '渲染进程应从 app:info 读取模型摘要');
-  assert.ok(app.includes('info?.model?.configured'), '模型是否配置应来自 app:info');
+  assert.ok(app.includes('applyModelSummary(info?.model)'), '模型是否配置应来自 app:info');
   assert.ok(app.includes('本地计算服务已连接'), '服务就绪时应有诚实文案');
   assert.ok(app.includes('本地计算服务未就绪'), '服务未就绪时不应写成已连接');
   assert.ok(app.includes('已完成本地 ${liveResult.indexName} 计算'), '真算完成后才写已完成计算');
@@ -362,10 +362,11 @@ test('窗底状态栏由模型、sidecar、影像与真实结果共同驱动', (
   assert.equal(app.includes('thread-list'), false, '渲染进程不应再依赖假历史列表');
   assert.equal(states.includes('history:'), false, 'states.js 不应残留 history 组合名');
 
-  assert.ok(main.includes("model: {"), 'app:info 应提供模型摘要字段');
-  assert.ok(main.includes("String(process.env.MODEL || '').trim()"), '只根据进程环境判断是否配置模型');
-  assert.equal(main.includes('dotenv'), false, '不应引入 .env 加载');
-  assert.equal(/readFile(?:Sync)?\([^)]*\.env/.test(main), false, '不应读写 .env 文件');
+  assert.ok(main.includes('model: modelSummary(process.env)'), 'app:info 应提供非敏感模型摘要');
+  assert.ok(main.includes('loadStartupEnvironment'), '启动应按优先级补充模型环境');
+  assert.ok(main.includes("'model:get-config'"), '主进程应提供模型配置读取 IPC');
+  assert.ok(main.includes("'model:save-config'"), '主进程应提供模型配置保存 IPC');
+  assert.equal(main.includes('dotenv'), false, '不应引入 dotenv');
   assert.ok(html.includes('评审示意 · 不是真实结果'), '评审静帧仍需保留示意标记');
 });
 

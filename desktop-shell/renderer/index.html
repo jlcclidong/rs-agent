@@ -44,6 +44,8 @@
         <div class="menu-wrap" data-menu="edit">
           <button class="menu-trigger" type="button" aria-haspopup="true" aria-expanded="false">编辑</button>
           <div class="menu-pop" role="menu">
+            <button type="button" role="menuitem" data-command="model-config">模型配置…</button>
+            <div class="menu-sep"></div>
             <button type="button" role="menuitem" data-command="placeholder">撤销</button>
             <button type="button" role="menuitem" data-command="placeholder">重做</button>
             <div class="menu-sep"></div>
@@ -274,7 +276,7 @@
               <textarea class="composer-input" id="composerInput" rows="1" placeholder="也可以先问我能做什么" data-scene-placeholder="询问这景影像，或 @ 引用图层" aria-label="输入消息"></textarea>
               <div class="composer-tools">
                 <button class="btn-cite" type="button" data-command="mention" title="输入 @ 引用图层">引用</button>
-                <button class="btn-send" id="sendBtn" type="button" title="发送" aria-label="发送">
+                <button class="btn-send" id="sendBtn" type="button" title="未配置模型，发送不可用" aria-label="发送" aria-disabled="true" disabled>
                   <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><path d="M7 11.5V3.2M3.4 6.4 7 2.8l3.6 3.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
                 </button>
               </div>
@@ -436,6 +438,45 @@
           <div class="modal-actions">
             <button class="btn-quiet" id="taskCancel" type="button">取消</button>
             <button class="btn-primary" id="taskSubmit" type="submit">创建任务</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="modelModal" hidden>
+    <div class="modal model-modal" role="dialog" aria-modal="true" aria-labelledby="modelTitle">
+      <div class="modal-h">
+        <span id="modelTitle">模型配置</span>
+        <button class="modal-close" id="modelClose" type="button" aria-label="关闭">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="task-modal-lead">配置只写入当前用户目录，不写入仓库。密钥留空表示保持已保存的密钥。</p>
+        <form id="modelForm" autocomplete="off">
+          <label class="field-label" for="modelInput">模型标识</label>
+          <input class="field-input" id="modelInput" name="model" type="text" autocomplete="off" placeholder="例如 openai:gpt-4.1" />
+          <p class="field-hint">写入 MODEL；留空会禁用发送，但任务、文件夹、画布与本地指数计算仍可用。</p>
+
+          <label class="field-label" for="modelBaseUrlInput">接口地址</label>
+          <input class="field-input" id="modelBaseUrlInput" name="baseUrl" type="text" autocomplete="off" placeholder="例如 https://example.invalid/v1" />
+          <p class="field-hint">写入 OPENAI_BASE_URL；使用 OpenAI 兼容接口时填写。</p>
+
+          <label class="field-label" for="modelApiKeyInput">密钥 <span id="modelKeyState">未配置</span></label>
+          <input class="field-input" id="modelApiKeyInput" name="apiKey" type="password" autocomplete="new-password" placeholder="未配置，请输入接口密钥" />
+          <p class="field-hint">只显示“已配置/未配置”，不会回显已保存的密钥，也不会写进日志或状态栏。</p>
+
+          <label class="field-check" for="modelProxyCheck">
+            <input id="modelProxyCheck" name="useSystemProxy" type="checkbox" />
+            <span>使用系统代理</span>
+          </label>
+          <p class="field-hint">这是环境变量代理开关，不是 GNOME 系统代理；socks:// 会自动改写为 http://。</p>
+
+          <p class="field-hint" id="modelConfigPath"></p>
+          <p class="field-error" id="modelFormError" hidden></p>
+
+          <div class="modal-actions">
+            <button class="btn-quiet" id="modelCancel" type="button">取消</button>
+            <button class="btn-primary" id="modelSubmit" type="submit">保存</button>
           </div>
         </form>
       </div>

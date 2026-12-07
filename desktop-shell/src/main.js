@@ -7,6 +7,13 @@ const { app, BrowserWindow, Menu, dialog, ipcMain } = require('electron');
 const { createSidecar } = require('./sidecar');
 const { postJson } = require('./sidecar-client');
 const { defaultWorkspaceRoot } = require('./workspace');
+const {
+  loadStartupEnvironment,
+  modelSummary,
+  readModelConfigValues,
+  modelConfigPath: modelConfigPathForUserData,
+  safeConfigErrorMessage,
+} = require('./model-config');
 const { STATES, DEFAULT_STATE } = require('../renderer/states');
 
 const INDEX_HTML = path.join(__dirname, '..', 'renderer', 'index.html');
@@ -18,6 +25,7 @@ const SIDECAR_READY_TIMEOUT_MS = 8000;
 const PREVIEW_TIMEOUT_MS = 30000;
 const INDEX_TIMEOUT_MS = 120000;
 const TASK_TIMEOUT_MS = 15000;
+const MODEL_CONFIG_TIMEOUT_MS = 15000;
 const INDEX_KEYS = new Set(['ndvi', 'ndwi', 'evi', 'savi']);
 // 与 Qt 桌面端对齐：$XDG_DATA_HOME/rs-agent/rs-agent/workspace。
 // 测试用 RS_AGENT_WORKSPACE_ROOT 指向临时目录；绝不使用 app.getPath('userData')。
@@ -28,6 +36,8 @@ const SESSION_ID = `${Date.now()}-${randomUUID().slice(0, 8)}`;
 let mainWindow = null;
 let sidecar = null;
 let smokeTimer = null;
+// 用户配置目录里的模型配置；测试可用 RS_AGENT_MODEL_CONFIG_PATH 指向临时目录。
+let modelConfigPath = '';
 let openCounter = 0;
 let previewCounter = 0;
 let probeRunning = false;
@@ -72,6 +82,23 @@ function resolvePython() {
     }
   }
   return 'python3';
+}
+
+function resolveModelConfigPath() {
+  const override = String(process.env.RS_AGENT_MODEL_CONFIG_PATH || '').trim();
+  if (override) {
+    return path.resolve(override);
+  }
+  return modelConfigPathForUserData(app.getPath('userData'));
+}
+
+function resolveProjectEnvPath() {
+  // 测试可指向临时假 .env；正常启动只读取仓库根的 .env，且只补缺失。
+  const override = String(process.env.RS_AGENT_PROJECT_ENV_PATH || '').trim();
+  if (override) {
+    return path.resolve(override);
+  }
+  return path.resolve(__dirname, '..', '..', '.env');
 }
 
 function readInitialState() {
@@ -834,10 +861,8 @@ function registerIpc() {
       node: process.versions.node,
       platform: process.platform,
       python: resolvePython(),
-      // 只告诉渲染进程“是否配置了 MODEL”，不读取 .env，也不暴露值或密钥。
-      model: {
-        configured: Boolean(String(process.env.MODEL || '').trim()),
-      },
+      // 只给非敏感布尔状态；不返回 MODEL / 接口地址，更不会返回密钥。
+      model: modelSummary(process.env),
       sidecar: sidecar?.getStatus() ?? null,
       workspace: {
         root: WORKSPACE_ROOT,
@@ -846,6 +871,80 @@ function registerIpc() {
       },
       state: readInitialState(),
     };
+  });
+  // ---------- 模型配置：只经 sidecar 读写显式用户路径，DTO 不含密钥 ----------
+  ipcMain.handle('model:get-config', async () => {
+    try {
+      const ready = await waitForSidecarReady();
+      const response = await postJson(
+        ready.port,
+        '/config/model/get',
+        { env_path: modelConfigPath },
+        { timeout: MODEL_CONFIG_TIMEOUT_MS },
+      );
+      const body = response.body || {};
+      if (!body.ok) {
+        return { ok: false, message: body.message || '读取模型配置失败' };
+      }
+      return {
+        ok: true,
+        configPath: body.env_path || modelConfigPath,
+        config: body.config || modelSummary(process.env),
+      };
+    } catch (error) {
+      // sidecar 未就绪时只展示当前进程环境的非敏感摘要，不读取仓库 .env 内容。
+      return {
+        ok: true,
+        configPath: modelConfigPath,
+        config: readModelConfigValues(modelConfigPath, process.env),
+        warning: safeConfigErrorMessage(error),
+      };
+    }
+  });
+  ipcMain.handle('model:save-config', async (_event, rawPayload) => {
+    const payload = rawPayload && typeof rawPayload === 'object' ? rawPayload : {};
+    const model = typeof payload.model === 'string' ? payload.model : '';
+    const baseUrl = typeof payload.baseUrl === 'string'
+      ? payload.baseUrl
+      : (typeof payload.base_url === 'string' ? payload.base_url : '');
+    const apiKey = typeof payload.apiKey === 'string'
+      ? payload.apiKey
+      : (typeof payload.api_key === 'string' ? payload.api_key : '');
+    const useSystemProxy = payload.useSystemProxy === true
+      || payload.use_system_proxy === true;
+    try {
+      const ready = await waitForSidecarReady();
+      const response = await postJson(
+        ready.port,
+        '/config/model/save',
+        {
+          env_path: modelConfigPath,
+          model,
+          base_url: baseUrl,
+          api_key: apiKey,
+          use_system_proxy: useSystemProxy,
+        },
+        { timeout: MODEL_CONFIG_TIMEOUT_MS },
+      );
+      const body = response.body || {};
+      if (!body.ok) {
+        return { ok: false, message: body.message || '保存模型配置失败' };
+      }
+      // 同步当前主进程环境；空密钥不覆盖已保存的密钥，也不进入响应 DTO。
+      process.env.MODEL = model.trim();
+      process.env.OPENAI_BASE_URL = baseUrl.trim();
+      process.env.RSAGENT_USE_SYSTEM_PROXY = useSystemProxy ? '1' : '0';
+      if (apiKey.trim()) {
+        process.env.OPENAI_API_KEY = apiKey.trim();
+      }
+      return {
+        ok: true,
+        configPath: body.env_path || modelConfigPath,
+        config: body.config || modelSummary(process.env),
+      };
+    } catch (error) {
+      return { ok: false, message: safeConfigErrorMessage(error) };
+    }
   });
   ipcMain.handle('sidecar:status', () => sidecar?.getStatus() ?? null);
   // 测试钩子：跳过系统对话框，直接走与菜单相同的 /scene/open + /preview 路径。
@@ -1108,6 +1207,14 @@ const PROBE_SNAPSHOT_JS = `(() => {
     reviewFlagVisible: visible(reviewFlag),
     reviewFlagText: reviewFlag?.textContent || '',
     statusText: document.getElementById('statusModel')?.textContent || '',
+    modelConfigured: document.body.dataset.modelConfigured === 'true',
+    sendDisabled: Boolean(document.getElementById('sendBtn')?.disabled),
+    modelDialogVisible: visible(document.getElementById('modelModal')),
+    modelFormError: document.getElementById('modelFormError')?.textContent || '',
+    modelKeyState: document.getElementById('modelKeyState')?.textContent || '',
+    modelApiKeyEmpty: !(document.getElementById('modelApiKeyInput')?.value || ''),
+    modelKeyPlaceholder: document.getElementById('modelApiKeyInput')?.placeholder || '',
+    modelConfigPath: document.getElementById('modelConfigPath')?.textContent || '',
     liveLayerLabel: document.getElementById('liveLayerLabel')?.textContent || '',
     liveLayerVisible: visible(document.getElementById('liveLayerLabel')),
     liveDisplayChip: document.getElementById('liveDisplayChip')?.textContent || '',
@@ -1248,6 +1355,25 @@ async function probeStep(step) {
   if (step.type === 'workspace') {
     return js.executeJavaScript('window.rsAgentProbe.workspaceInfo()');
   }
+  if (step.type === 'modelInfo') {
+    return js.executeJavaScript('window.rsAgentProbe.modelInfo()');
+  }
+  if (step.type === 'modelGet') {
+    return js.executeJavaScript('window.rsAgentProbe.getModelConfig()');
+  }
+  if (step.type === 'modelSave') {
+    return js.executeJavaScript(
+      `window.rsAgentProbe.saveModelConfig(${JSON.stringify(step.config || {})})`,
+    );
+  }
+  if (step.type === 'modelDialogOpen') {
+    return js.executeJavaScript('window.rsAgentProbe.openModelDialog()');
+  }
+  if (step.type === 'modelDialogSave') {
+    return js.executeJavaScript(
+      `window.rsAgentProbe.saveModelDialog(${JSON.stringify(step.config || {})})`,
+    );
+  }
   return { error: `未知步骤：${step.type}` };
 }
 
@@ -1380,6 +1506,14 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  // 启动时补环境：进程环境 > 用户配置 > 仓库 .env（后两者都只补缺失）。
+  modelConfigPath = resolveModelConfigPath();
+  loadStartupEnvironment({
+    environ: process.env,
+    projectEnvPath: resolveProjectEnvPath(),
+    userEnvPath: modelConfigPath,
+  });
+
   Menu.setApplicationMenu(null);
   if (!SMOKE_TEST) {
     sidecar = createSidecar({ pythonPath: resolvePython() });

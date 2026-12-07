@@ -19,13 +19,16 @@ HTTP 接口（请求与响应都是 JSON）：
 * ``POST /layer/list``     列出任务 ``input/`` / ``results/`` / ``reports/`` 中的真实文件。
 * ``POST /layer/register`` 调 ``tasks.register_layer`` 登记一景已有文件，不复制源影像。
 * ``POST /conversation/*`` 复用 ``rs_agent.desktop.conversations`` 做对话 CRUD。
+* ``POST /config/model/get`` 读取显式 ``env_path`` 中的模型配置摘要（不含密钥）。
+* ``POST /config/model/save`` 写入显式 ``env_path``；空密钥不覆盖旧密钥。
 
 任务与对话的唯一约定在 Python 侧（``tasks.py`` / ``conversations.py``）；本模块
 只负责 HTTP 适配和把同一任务目录上的 JSON 读改写串行化。默认工作区根与 Qt
 桌面端对齐为 ``$XDG_DATA_HOME/rs-agent/rs-agent/workspace``，可用
 ``RS_AGENT_WORKSPACE_ROOT`` 覆盖到临时目录做测试。
 
-本模块不读取或回写 ``.env``，也不把计算路径接到 Electron 渲染进程。
+模型配置接口只处理调用方显式传入的用户配置文件路径，不读取仓库根 ``.env``，
+也不把密钥放进响应、日志或状态摘要。
 """
 
 from __future__ import annotations
@@ -52,6 +55,7 @@ _EPSILON = 1e-12
 
 _MODULES: dict[str, Any] = {}
 _TASK_MODULES: dict[str, Any] = {}
+_CONFIG_MODULES: dict[str, Any] = {}
 # tasks.py / conversations.py 本身没有锁；ThreadingHTTPServer 下在同一进程内
 # 用一把全局写锁把任务 JSON 的读改写串行化，避免并发请求互相覆盖索引。
 _TASK_LOCK = threading.Lock()
@@ -477,6 +481,89 @@ def _register_task_layer(payload: Mapping[str, Any]) -> dict[str, Any]:
         "layer": layer.to_dict(),
         "created": created,
         "layers": _layer_summaries(task),
+    }
+
+
+def _model_config_modules() -> dict[str, Any]:
+    """惰性导入无 Qt 的模型配置模块，保持 sidecar 握手轻量。"""
+    if not _CONFIG_MODULES:
+        from rs_agent.desktop.model_settings import (  # noqa: PLC0415
+            load_model_config,
+            safe_config_error_message,
+            save_model_config,
+        )
+
+        _CONFIG_MODULES.update(
+            {
+                "load_model_config": load_model_config,
+                "save_model_config": save_model_config,
+                "safe_config_error_message": safe_config_error_message,
+            }
+        )
+    return _CONFIG_MODULES
+
+
+def _model_env_path(payload: Mapping[str, Any]) -> Path:
+    """模型配置必须由主进程显式给出用户目录路径，sidecar 不猜仓库位置。"""
+    value = payload.get("env_path")
+    if not isinstance(value, str) or not value.strip():
+        raise RequestError("env_path 必须是非空路径字符串")
+    return Path(value).expanduser().resolve()
+
+
+def _optional_string(payload: Mapping[str, Any], field: str) -> str:
+    value = payload.get(field)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise RequestError(f"{field} 必须是字符串")
+    return value
+
+
+def _string_alias(payload: Mapping[str, Any], *fields: str) -> str:
+    """接受主进程的 snake_case，也兼容测试直接传 camelCase。"""
+    for field in fields:
+        if field in payload:
+            return _optional_string(payload, field)
+    return ""
+
+
+def _get_model_config(payload: Mapping[str, Any]) -> dict[str, Any]:
+    modules = _model_config_modules()
+    target = _model_env_path(payload)
+    config = modules["load_model_config"](env_path=target, environ=os.environ)
+    return {
+        "ok": True,
+        "env_path": str(target),
+        "config": config.as_dialog_payload(),
+    }
+
+
+def _save_model_config(payload: Mapping[str, Any]) -> dict[str, Any]:
+    modules = _model_config_modules()
+    target = _model_env_path(payload)
+    use_proxy = payload.get("use_system_proxy", payload.get("useSystemProxy"))
+    if not isinstance(use_proxy, bool):
+        raise RequestError("use_system_proxy 必须是布尔值")
+    try:
+        config = modules["save_model_config"](
+            model=_optional_string(payload, "model"),
+            base_url=_string_alias(payload, "base_url", "baseUrl"),
+            api_key=_string_alias(payload, "api_key", "apiKey"),
+            use_system_proxy=use_proxy,
+            env_path=target,
+            environ=os.environ,
+        )
+    except (OSError, ValueError) as exc:
+        # 文案只含路径/配置问题，不包含用户输入的密钥。
+        raise RequestError(
+            modules["safe_config_error_message"](exc, os.environ),
+            code="config_save_failed",
+        ) from exc
+    return {
+        "ok": True,
+        "env_path": str(target),
+        "config": config.as_dialog_payload(),
     }
 
 
@@ -1142,6 +1229,10 @@ class SidecarHandler(BaseHTTPRequestHandler):
                 result = _compute_index(payload)
             elif path == "/preview":
                 result = _preview(payload)
+            elif path == "/config/model/get":
+                result = _get_model_config(payload)
+            elif path == "/config/model/save":
+                result = _save_model_config(payload)
             elif path in _TASK_ENDPOINTS:
                 result = _task_endpoint(path, payload)
             else:
