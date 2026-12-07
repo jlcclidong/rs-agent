@@ -960,6 +960,67 @@
     return `${(size / (1024 * 1024)).toFixed(1)} MB`;
   }
 
+  /**
+   * 已登记图层的 role 归入文件夹三组；未知角色按 input 展示。
+   * results/reports 兼容单复数写法，避免旧 layers.json 漏列。
+   */
+  function layerFolderKind(role) {
+    const value = String(role || '').toLowerCase();
+    if (value === 'result' || value === 'results') {
+      return 'results';
+    }
+    if (value === 'report' || value === 'reports') {
+      return 'reports';
+    }
+    return 'input';
+  }
+
+  /**
+   * 合并目录实体文件（files_by_kind）与已登记图层（layers）。
+   *
+   * 打开影像只把源路径写进任务 layers.json，不复制原件；因此文件夹页不能只扫
+   * input/results/reports 目录。两处指向同一路径时按 path 去重，只显示一次。
+   * 已登记图层条目额外标记 registered，文案提示点选仍只是预览、不设开算来源。
+   */
+  function mergedFolderEntries() {
+    const filesByKind = folderListing?.files_by_kind || {};
+    const layers = Array.isArray(folderListing?.layers) ? folderListing.layers : [];
+    const merged = { input: [], results: [], reports: [] };
+    const seen = new Set();
+    for (const kind of ['input', 'results', 'reports']) {
+      for (const file of filesByKind[kind] || []) {
+        const filePath = file.path || '';
+        if (filePath) {
+          seen.add(filePath);
+        }
+        merged[kind].push({ ...file, kind, registered: false });
+      }
+    }
+    for (const layer of layers) {
+      const layerPath = layer.path || '';
+      if (!layerPath || seen.has(layerPath)) {
+        continue;
+      }
+      seen.add(layerPath);
+      const kind = layerFolderKind(layer.role);
+      const dot = layerPath.lastIndexOf('.');
+      const slash = Math.max(layerPath.lastIndexOf('/'), layerPath.lastIndexOf('\\'));
+      const suffix = dot > slash ? layerPath.slice(dot) : '';
+      merged[kind].push({
+        path: layerPath,
+        name: layer.display_name || baseName(layerPath),
+        kind,
+        suffix,
+        is_raster: /\.(tif|tiff)$/i.test(layerPath),
+        size: null,
+        role: layer.role || '',
+        registered: true,
+        source: 'layer',
+      });
+    }
+    return merged;
+  }
+
   function folderFileEntry(file) {
     const entry = makeNode('li', 'folder-file-item');
     const button = makeNode('button', 'folder-file');
@@ -967,16 +1028,22 @@
     button.dataset.folderFile = file.path || '';
     button.dataset.folderKind = file.kind || '';
     button.dataset.folderRaster = file.is_raster ? 'true' : 'false';
+    button.dataset.folderRegistered = file.registered ? 'true' : 'false';
     button.title = file.relative_path || file.path || file.name || '';
     const suffix = String(file.suffix || '').replace(/^\./, '').toUpperCase();
     button.appendChild(makeNode('span', 'folder-badge', suffix || 'FILE'));
     const copy = makeNode('span', 'folder-file-copy');
-    copy.appendChild(makeNode('span', 'folder-file-name', file.name || baseName(file.path)));
-    copy.appendChild(makeNode(
-      'span',
-      'folder-file-meta',
-      `${file.relative_path || file.path || ''} · ${formatFileSize(file.size)}`,
-    ));
+    const nameRow = makeNode('span', 'folder-file-name-row');
+    nameRow.appendChild(makeNode('span', 'folder-file-name', file.name || baseName(file.path)));
+    if (file.registered) {
+      nameRow.appendChild(makeNode('span', 'folder-source-tag', '已打开/可预览'));
+    }
+    copy.appendChild(nameRow);
+    const location = file.relative_path || file.path || '';
+    const meta = file.registered
+      ? `${location} · 已登记图层，点选只预览，不设开算来源`
+      : `${location} · ${formatFileSize(file.size)}`;
+    copy.appendChild(makeNode('span', 'folder-file-meta', meta));
     button.appendChild(copy);
     button.appendChild(makeNode(
       'span',
@@ -991,14 +1058,14 @@
     if (!folderGroups || !folderEmpty) {
       return;
     }
-    const filesByKind = folderListing?.files_by_kind || {};
+    const entriesByKind = mergedFolderEntries();
     const kinds = [
       ['input', '输入'],
       ['results', '结果'],
       ['reports', '报告'],
     ];
     const total = kinds.reduce(
-      (sum, [kind]) => sum + (Array.isArray(filesByKind[kind]) ? filesByKind[kind].length : 0),
+      (sum, [kind]) => sum + entriesByKind[kind].length,
       0,
     );
 
@@ -1028,12 +1095,12 @@
     folderGroups.hidden = false;
     folderGroups.textContent = '';
     for (const [kind, label] of kinds) {
-      const files = Array.isArray(filesByKind[kind]) ? filesByKind[kind] : [];
+      const files = entriesByKind[kind];
       const group = makeNode('section', 'folder-group');
       group.dataset.folderKind = kind;
       const head = makeNode('div', 'folder-group-head');
       head.appendChild(makeNode('h3', '', label));
-      head.appendChild(makeNode('span', 'folder-count', `${files.length} 个文件`));
+      head.appendChild(makeNode('span', 'folder-count', `${files.length} 项`));
       group.appendChild(head);
       if (!files.length) {
         group.appendChild(makeNode('p', 'folder-group-empty', '空'));
@@ -2742,11 +2809,17 @@
       folderEmptyVisible: visible(folderEmpty),
       folderTaskLabel: folderTaskLabel?.textContent || '',
       folderListing: folderListing
-        ? {
-          input: (folderListing.files_by_kind?.input || []).map((file) => file.path),
-          results: (folderListing.files_by_kind?.results || []).map((file) => file.path),
-          reports: (folderListing.files_by_kind?.reports || []).map((file) => file.path),
-        }
+        ? (() => {
+          const merged = mergedFolderEntries();
+          return {
+            input: merged.input.map((file) => file.path),
+            results: merged.results.map((file) => file.path),
+            reports: merged.reports.map((file) => file.path),
+            registered: ['input', 'results', 'reports'].flatMap(
+              (kind) => merged[kind].filter((file) => file.registered).map((file) => file.path),
+            ),
+          };
+        })()
         : null,
       folderItemCount: document.querySelectorAll('#folderGroups [data-folder-file]').length,
       folderGroupCount: document.querySelectorAll('#folderGroups .folder-group').length,

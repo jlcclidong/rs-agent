@@ -1773,6 +1773,24 @@ button.chip:hover {
   color: var(--color-ink);
 }
 
+.folder-file-name-row {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.folder-source-tag {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border-radius: 0.2rem;
+  background: var(--color-well);
+  color: var(--color-well-ink);
+  font-size: 9px;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+
 .folder-file-meta {
   max-width: 100%;
   overflow: hidden;

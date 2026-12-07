@@ -341,3 +341,58 @@ test('已有任务首次打开影像保留对话正文与左栏对话', {
   );
   assert.equal(afterOpen.hasLiveResult, beforeOpen.hasLiveResult);
 });
+
+test('打开影像后文件夹页列出已登记图层，且不复制原件到 input/', {
+  timeout: 240000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-folder-open-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const fixture = createReflectanceFixture(path.join(base, 'scenes', 'opened-scene.tif'));
+
+  const run = await runWorkspace([
+    { type: 'open', path: fixture },
+    { type: 'folderList' },
+    { type: 'rightPane', mode: 'folder' },
+  ], { workspaceRoot });
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const steps = run.payload.steps;
+  const opened = steps[0].snapshot;
+  assert.equal(opened.openState, 'opened');
+  const taskRoot = opened.currentTaskRoot;
+  assert.ok(taskRoot, '打开影像后应有当前任务');
+  assert.equal(opened.folderItemCount, 1, '打开成功后应自动刷新文件夹页，无需手动切页');
+
+  // 打开成功但文件夹仍为空，就是用户报告的真实失败语义。
+  const listed = steps[1].snapshot;
+  assert.equal(listed.folderEmptyVisible, false, '打开影像后文件夹页不应仍是空态');
+  assert.ok(listed.folderListing, '文件夹页应拿到图层与目录合并后的列表');
+  assert.ok(
+    listed.folderListing.registered.includes(fixture),
+    `已登记图层应出现在文件夹页：${JSON.stringify(listed.folderListing)}`,
+  );
+  assert.ok(
+    listed.folderListing.input.includes(fixture),
+    '打开的外部影像应按 input 角色归入文件夹「输入」组',
+  );
+  assert.equal(listed.folderItemCount, 1, '同一路径不应重复列出');
+
+  const visibleFolder = steps[2].snapshot;
+  assert.equal(visibleFolder.rightPaneMode, 'folder');
+  assert.equal(visibleFolder.folderPaneVisible, true);
+  assert.equal(visibleFolder.folderItemCount, 1, '切到文件夹页仍能看到这张影像');
+
+  // 只登记路径：源文件仍在原处，任务 input/ 里没有复制品或符号链接。
+  assert.ok(fs.existsSync(fixture), '打开影像不得移动或删除源文件');
+  const layers = JSON.parse(fs.readFileSync(path.join(taskRoot, 'layers.json'), 'utf8')).layers;
+  assert.ok(
+    layers.some((layer) => path.resolve(layer.path) === path.resolve(fixture)),
+    'layers.json 应保存该影像路径',
+  );
+  assert.deepEqual(
+    fs.readdirSync(path.join(taskRoot, 'input')),
+    [],
+    '登记图层不得把源影像复制或链接进 input/',
+  );
+});
