@@ -783,6 +783,21 @@ function pathWithinTask(taskRoot, candidate) {
   return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
+/**
+ * 停问文案里展示结果路径：优先相对任务根（如 results/xxx.tif），
+ * 不在任务内时退回文件名，避免把过长的绝对路径硬塞进对话。
+ */
+function taskResultDisplayPath(taskRoot, outputPath) {
+  if (typeof outputPath !== 'string' || !outputPath) {
+    return '';
+  }
+  const absolute = path.resolve(outputPath);
+  if (taskRoot && pathWithinTask(taskRoot, absolute)) {
+    return path.relative(path.resolve(taskRoot), absolute);
+  }
+  return path.basename(absolute) || absolute;
+}
+
 function readableTaskFile(taskRoot, candidate) {
   if (!pathWithinTask(taskRoot, candidate)) {
     return false;
@@ -1010,31 +1025,50 @@ async function handleComputeIndex(request = {}) {
 
     // 结果快视图只进预览缓存，不把 preview 的 .tif/.png 写进任务 results/。
     previewDir = createPreviewCacheDir();
-    const previewResponse = await postJson(
-      ready.port,
-      '/preview',
-      {
-        source_path: body.output_path,
-        results_dir: previewDir,
-        max_size: PREVIEW_MAX_SIZE,
-        png: true,
-      },
-      { timeout: PREVIEW_TIMEOUT_MS },
-    );
+    // 仅测试钩子：稳定复现「结果已写出、快视图失败」，正式路径不受影响。
+    const forcePreviewFail = process.env.RS_AGENT_FORCE_PREVIEW_FAIL === '1';
+    const previewResponse = forcePreviewFail
+      ? { body: { ok: false, message: '（测试）结果快视图生成失败。' } }
+      : await postJson(
+        ready.port,
+        '/preview',
+        {
+          source_path: body.output_path,
+          results_dir: previewDir,
+          max_size: PREVIEW_MAX_SIZE,
+          png: true,
+        },
+        { timeout: PREVIEW_TIMEOUT_MS },
+      );
     const preview = previewResponse.body || {};
+    const outputPath = body.output_path;
+    const outputDisplayPath = taskResultDisplayPath(taskRoot, outputPath);
     if (!preview.ok) {
+      // 真算已经写出 GeoTIFF，这里只是快视图失败；文案不能否定落盘。
       return needsInput(
         'preview_failed',
-        preview.message || '指数结果已写出，但生成结果快视图失败。',
-        { output_path: body.output_path, results_dir: resultsDir, preview_dir: previewDir },
+        `指数结果已写到 ${outputDisplayPath}，但生成结果快视图/预览失败；计算结果文件已落盘，可直接使用。`,
+        {
+          output_path: outputPath,
+          outputPath,
+          outputDisplayPath,
+          results_dir: resultsDir,
+          preview_dir: previewDir,
+        },
       );
     }
     const pngPath = preview.preview_png_path;
     if (!pngPath || !fs.existsSync(pngPath)) {
       return needsInput(
         'preview_failed',
-        '本地计算服务未返回可显示的结果 PNG。',
-        { output_path: body.output_path, results_dir: resultsDir, preview_dir: previewDir },
+        `指数结果已写到 ${outputDisplayPath}，但本地计算服务未返回可显示的结果预览 PNG；结果文件已落盘，可直接使用。`,
+        {
+          output_path: outputPath,
+          outputPath,
+          outputDisplayPath,
+          results_dir: resultsDir,
+          preview_dir: previewDir,
+        },
       );
     }
     const previewDataUrl = `data:image/png;base64,${fs.readFileSync(pngPath).toString('base64')}`;

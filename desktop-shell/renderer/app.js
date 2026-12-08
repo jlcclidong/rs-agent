@@ -3645,7 +3645,14 @@
     turn.dataset.reason = response.reason || 'needs_input';
     turn.appendChild(makeNode('p', 'who', '助手'));
     const name = plan?.definition?.name || response.index || '指数';
-    const message = response.message || '这次计算需要先补充确认，已停止，没有写出结果。';
+    // 主进程在 /index/compute 已写出结果后才可能停问快视图；此时绝不能否认落盘。
+    const outputPath = response.outputPath || response.output_path || '';
+    const outputDisplay = response.outputDisplayPath || outputPath;
+    const wroteResult = Boolean(outputPath);
+    const defaultMessage = wroteResult
+      ? `本次计算已写出结果（${outputDisplay}），但后续快视图/预览失败。`
+      : '这次计算需要先补充确认，已停止，没有写出结果。';
+    const message = response.message || defaultMessage;
     turn.appendChild(makeNode(
       'p',
       'prose',
@@ -3657,6 +3664,12 @@
         .map((role) => intentApi.ROLE_INFO[role]?.label || role)
         .join('、');
       turn.appendChild(makeNode('p', 'warn-well', `需要补充：${roleText}。本次没有暗降为其他指数，也没有写出假结果。`));
+    } else if (wroteResult) {
+      turn.appendChild(makeNode(
+        'p',
+        'warn-well',
+        `结果文件已保留：${outputDisplay}。快视图/预览失败不影响已写出的计算结果，可稍后重试预览。`,
+      ));
     } else {
       turn.appendChild(makeNode('p', 'warn-well', '本次没有写出结果；请补充确认后再开算。'));
     }
@@ -4114,6 +4127,11 @@
         await refreshFolderListing();
       } else {
         appendNeedsCard(response || {}, plan);
+        // 快视图失败但结果已写出时，刷新右栏让它仍能看到 results/ 里的新文件。
+        if (response?.reason === 'preview_failed'
+          && (response.outputPath || response.output_path)) {
+          await refreshFolderListing();
+        }
         if (button) {
           button.textContent = `按 ${name} 开算`;
         }
