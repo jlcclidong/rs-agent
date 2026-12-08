@@ -208,10 +208,16 @@ def guard_chat_write_tool(tool: Callable[..., Any], task: Task) -> Callable[...,
                 output_value = bound.arguments.get(output_name)
                 if output_value is None:
                     continue
-                validate_chat_write_path(task, output_value, input_paths)
+                # 校验和写出必须使用同一个规范化路径：先 strip 掉首尾空白，
+                # 再把 validate 返回的绝对路径写回绑定参数，最后用它调用工具。
+                # 否则“  /abs/results/x.tif”会通过校验，却按原串写到进程 cwd 下。
+                destination = validate_chat_write_path(
+                    task, str(output_value).strip(), input_paths
+                )
+                bound.arguments[output_name] = str(destination)
         except ChatWriteRejected as exc:
             raise ToolFailed(str(exc)) from exc
-        return tool(*args, **kwargs)
+        return tool(*bound.args, **bound.kwargs)
 
     wrapper.__signature__ = signature  # type: ignore[attr-defined]
     return wrapper

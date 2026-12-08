@@ -422,6 +422,79 @@ def test_sandbox_band_math_rejects_blank_output(
     assert not list(cwd.iterdir())
 
 
+@pytest.mark.parametrize(
+    "pad",
+    [
+        lambda path: "   " + path,
+        lambda path: path + "  ",
+        lambda path: " \t" + path + "  ",
+    ],
+    ids=["leading", "trailing", "both"],
+)
+def test_sandbox_band_math_writes_normalized_output_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pad
+) -> None:
+    """输出路径首尾空白会被 strip，校验和写出都落在同一个规范化 results 路径。"""
+    task = create_task(tmp_path / "workspace", "空白路径任务", task_id="guard-padded-band")
+    source = _make_source(task.input_dir / "scene.tif")
+    source_hash = _sha256(source)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    sandboxed = {tool.__name__: tool for tool in sandbox_chat_tools(task)}
+    destination = task.results_dir / "padded.tif"
+
+    result = sandboxed["band_math"](
+        image_path=str(source),
+        expression="B2-B1",
+        output_path=pad(str(destination)),
+    )
+
+    # 工具收到的必须是写回绑定参数后的规范化绝对路径，文件落在任务 results/。
+    assert Path(result) == destination
+    assert Path(result).is_absolute()
+    assert destination.is_file()
+    assert sorted(path.name for path in task.results_dir.iterdir()) == ["padded.tif"]
+    # cwd 里不能出现“   /abs/path”这类带前导空白的畸形相对路径。
+    assert not list(cwd.iterdir())
+    assert _sha256(source) == source_hash
+
+
+@pytest.mark.parametrize(
+    "pad",
+    [
+        lambda path: "   " + path,
+        lambda path: path + "  ",
+        lambda path: " \t" + path + "  ",
+    ],
+    ids=["leading", "trailing", "both"],
+)
+def test_sandbox_band_math_rejects_padded_outside_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pad
+) -> None:
+    """带空白的任务外输出在 strip 后仍被拒绝，不写畸形路径也不写任务外文件。"""
+    task = create_task(tmp_path / "workspace", "空白任务外任务", task_id="guard-padded-outside")
+    source = _make_source(task.input_dir / "scene.tif")
+    source_hash = _sha256(source)
+    outside = tmp_path / "outside" / "padded.tif"
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    sandboxed = {tool.__name__: tool for tool in sandbox_chat_tools(task)}
+
+    with pytest.raises(ToolFailed, match="results"):
+        sandboxed["band_math"](
+            image_path=str(source),
+            expression="B2-B1",
+            output_path=pad(str(outside)),
+        )
+
+    assert not outside.exists()
+    assert not list(cwd.iterdir())
+    assert not list(task.results_dir.iterdir())
+    assert _sha256(source) == source_hash
+
+
 @pytest.mark.parametrize("blank", ["", "   ", "\t"])
 def test_sandbox_mlc_train_rejects_blank_signatures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blank: str
