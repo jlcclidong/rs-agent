@@ -211,10 +211,19 @@ def composition_options(
             options.append((label, true_bands))
         else:
             options.append((composition_label((1, 2, 3)), (1, 2, 3)))
+    # 标准假彩组合按波段元组去重：真彩已占用 4-3-2 时不能再追加一次，
+    # 否则 Qt 会按 true_bands 把它重标成两条相同的「真彩色」。
+    existing = {tuple(bands) for _, bands in options}
     if band_count >= 4:
-        options.append((composition_label((4, 3, 2)), (4, 3, 2)))
+        false_color = (4, 3, 2)
+        if false_color != true_bands and false_color not in existing:
+            options.append((composition_label(false_color), false_color))
+            existing.add(false_color)
     if band_count >= 7:
-        options.append((composition_label((7, 6, 5)), (7, 6, 5)))
+        false_color = (7, 6, 5)
+        if false_color != true_bands and false_color not in existing:
+            options.append((composition_label(false_color), false_color))
+            existing.add(false_color)
     return options
 
 

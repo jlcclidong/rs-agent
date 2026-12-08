@@ -10,7 +10,13 @@ import rasterio
 from rasterio.enums import Resampling
 from rasterio.io import DatasetReader
 
-from rs_agent.desktop import PreviewError, build_preview, read_raster_metadata, write_preview_geotiff
+from rs_agent.desktop import (
+    PreviewError,
+    build_preview,
+    composition_options,
+    read_raster_metadata,
+    write_preview_geotiff,
+)
 from tests.raster_factory import write_tif
 
 
@@ -208,6 +214,44 @@ def test_preview_true_color_uses_sensor_bands_not_always_123(tmp_path: Path) -> 
     assert fallback.bands == (1, 2, 3)
     assert fallback.composition.startswith("多波段 RGB 回退")
     assert fallback.sensor is None
+
+
+def test_composition_options_dedupe_sentinel_true_color() -> None:
+    """Sentinel-2 的真彩 4-3-2 只能出现一次，7-6-5 仍作为假彩色保留。"""
+    options = composition_options(7, file_name="S2L2A_scene.tif")
+    band_tuples = [bands for _, bands in options]
+
+    assert band_tuples.count((4, 3, 2)) == 1
+    true_label = next(label for label, bands in options if bands == (4, 3, 2))
+    assert true_label.startswith("真彩色")
+    assert "B4-B3-B2" in true_label
+
+    assert band_tuples.count((7, 6, 5)) == 1
+    false_label = next(label for label, bands in options if bands == (7, 6, 5))
+    assert false_label.startswith("假彩色")
+
+
+def test_composition_options_dedupe_landsat_true_color() -> None:
+    """Landsat 8/9 与 Sentinel-2 一样，真彩波段不能重复追加假彩。"""
+    options = composition_options(7, sensor="Landsat 8 OLI")
+    band_tuples = [bands for _, bands in options]
+
+    assert band_tuples.count((4, 3, 2)) == 1
+    true_label = next(label for label, bands in options if bands == (4, 3, 2))
+    assert true_label.startswith("真彩色")
+    assert band_tuples.count((7, 6, 5)) == 1
+
+
+def test_composition_options_unknown_sensor_keeps_false_color() -> None:
+    """识别不到传感器时，RGB 回退与 4-3-2 假彩色都要保留。"""
+    options = composition_options(7)
+    band_tuples = [bands for _, bands in options]
+
+    assert (1, 2, 3) in band_tuples
+    assert band_tuples.count((4, 3, 2)) == 1
+    false_label = next(label for label, bands in options if bands == (4, 3, 2))
+    assert false_label.startswith("假彩色")
+    assert "B4-B3-B2" in false_label
 
 
 def test_preview_ramp_default_and_grayscale_keep_gray(tmp_path: Path) -> None:
