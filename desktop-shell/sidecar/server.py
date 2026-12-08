@@ -189,6 +189,22 @@ def _workspace_root(payload: Mapping[str, Any]) -> Path:
     return _resolve_path(value, field="workspace_root")
 
 
+def _root_within(workspace_root: Path, candidate: Path) -> bool:
+    """判断 candidate 是否位于 workspace_root 之内（不含根本身）。"""
+    try:
+        relative = candidate.expanduser().resolve().relative_to(
+            workspace_root.expanduser().resolve()
+        )
+    except (OSError, ValueError):
+        return False
+    return relative != Path(".")
+
+
+def _task_is_external(task_root: Path, workspace_root: Path) -> bool:
+    """工作区以外的任务只读打开，不补子目录，也不改写它的 layers.json。"""
+    return not _root_within(workspace_root, task_root)
+
+
 def _task_root(payload: Mapping[str, Any]) -> Path:
     value = payload.get("task_root")
     if not isinstance(value, str) or not value.strip():
@@ -346,15 +362,19 @@ def _task_open_payload(
     *,
     extra_roots: list[Path] | None = None,
     ensure_dirs: bool = True,
+    read_only: bool = False,
 ) -> dict[str, Any]:
     """组装打开任务后的统一 DTO：对话、图层与三类目录真实文件。
 
     ``extra_roots`` 只用于「任意文件夹导入为任务」时登记源文件夹里的栅格；
     始终只写任务自己的 layers.json，不往源文件夹写任何东西。
+
+    ``read_only`` 用于工作区以外的任务：不补子目录，也不自动登记图层。
+    已有 ``layers.json`` 仍照常读取，缺失就视为空注册表，绝不在源目录新建。
     """
     modules = _task_modules()
     warnings: list[dict[str, str]] = []
-    if ensure_dirs:
+    if ensure_dirs and not read_only:
         # 旧任务可能缺子目录；按需补齐，读不了的图层/对话只记警告，不拖垮整任务。
         for directory in modules["tasks"].TASK_SUBDIRECTORIES:
             try:
@@ -370,12 +390,13 @@ def _task_open_payload(
         warnings.append(
             {"path": str(task.root / modules["conversations"].CONVERSATIONS_DIRECTORY), "message": str(exc)}
         )
-    try:
-        # 只扫任务自身的 input/results，加上调用方明确给出的源文件夹；
-        # 绝不把工作区根当作 extra_roots，也不扫描 userData/previews 里的预览缓存。
-        modules["register_discovered_layers"](task, extra_roots=extra_roots)
-    except (ValueError, OSError) as exc:
-        warnings.append({"path": str(task.layer_registry_path), "message": str(exc)})
+    if not read_only:
+        try:
+            # 只扫任务自身的 input/results，加上调用方明确给出的源文件夹；
+            # 绝不把工作区根当作 extra_roots，也不扫描 userData/previews 里的预览缓存。
+            modules["register_discovered_layers"](task, extra_roots=extra_roots)
+        except (ValueError, OSError) as exc:
+            warnings.append({"path": str(task.layer_registry_path), "message": str(exc)})
     try:
         layers = _layer_summaries(task)
     except (ValueError, OSError) as exc:
@@ -392,15 +413,21 @@ def _task_open_payload(
 
 def _open_workspace_task(payload: Mapping[str, Any]) -> dict[str, Any]:
     modules = _task_modules()
+    workspace_root = _workspace_root(payload)
     task_root = _task_dir(payload)
+    external = _task_is_external(task_root, workspace_root)
 
     def open_task() -> dict[str, Any]:
         task = modules["open_task"](task_root)
-        return _task_open_payload(task)
+        return _task_open_payload(
+            task,
+            ensure_dirs=not external,
+            read_only=external,
+        )
 
     with _TASK_LOCK:
         result = _run_task_operation(open_task)
-    return {"ok": True, **result}
+    return {"ok": True, "external": external, **result}
 
 
 def _import_folder_task(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -429,8 +456,13 @@ def _import_folder_task(payload: Mapping[str, Any]) -> dict[str, Any]:
         metadata_path = source_dir / modules["tasks"].TASK_METADATA_FILE
         if metadata_path.is_file():
             task = modules["open_task"](source_dir)
-            result = _task_open_payload(task)
-            result.update({"imported": False, "opened": True})
+            external = _task_is_external(source_dir, workspace_root)
+            result = _task_open_payload(
+                task,
+                ensure_dirs=not external,
+                read_only=external,
+            )
+            result.update({"imported": False, "opened": True, "external": external})
             return result
         chosen_name = (requested_name or source_dir.name or "导入任务").strip() or "导入任务"
         task = modules["create_task"](workspace_root, chosen_name)
@@ -483,7 +515,7 @@ def _list_conversations(payload: Mapping[str, Any]) -> dict[str, Any]:
 
     def load() -> tuple[Any, list[dict[str, Any]]]:
         task = modules["open_task"](task_root)
-        modules["conversations_dir"](task)
+        # 列举历史保持只读；缺失的 conversations/ 不在这一步补建。
         return task, [item.to_dict() for item in modules["list_conversations"](task)]
 
     with _TASK_LOCK:
@@ -592,19 +624,23 @@ def _agent_chat(payload: Mapping[str, Any]) -> dict[str, Any]:
 def _list_task_layers(payload: Mapping[str, Any]) -> dict[str, Any]:
     """返回任务图层注册表与三类目录里的真实文件。
 
-    顺手用 ``register_discovered_layers`` 把任务 input/results 里尚未登记的
-    GeoTIFF 补进注册表；范围始终限于任务目录，不接收 extra_roots。
+    工作区内任务顺手用 ``register_discovered_layers`` 把 input/results 里尚未
+    登记的 GeoTIFF 补进注册表；工作区外任务只读，绝不改写源目录的
+    ``layers.json``。范围始终限于任务目录，不接收 extra_roots。
     """
     modules = _task_modules()
+    workspace_root = _workspace_root(payload)
     task_root = _task_root(payload)
+    external = _task_is_external(task_root, workspace_root)
     warnings: list[dict[str, str]] = []
 
     with _TASK_LOCK:
         task = _run_task_operation(lambda: modules["open_task"](task_root))
-        try:
-            modules["register_discovered_layers"](task)
-        except (ValueError, OSError) as exc:
-            warnings.append({"path": str(task.layer_registry_path), "message": str(exc)})
+        if not external:
+            try:
+                modules["register_discovered_layers"](task)
+            except (ValueError, OSError) as exc:
+                warnings.append({"path": str(task.layer_registry_path), "message": str(exc)})
         try:
             layers = _layer_summaries(task)
         except (ValueError, OSError) as exc:

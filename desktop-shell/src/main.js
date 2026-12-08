@@ -52,6 +52,10 @@ let workspaceProbeRunning = false;
 let openedRaster = null;
 // 当前任务只保存 sidecar 返回的 DTO 路径和元数据，主进程不写 task.json。
 let currentTask = null;
+// 记录每个任务最近一次打开影像的源路径。开算请求可能因 --workspace-probe
+// 的 setDelay 延迟到切换任务之后才进入 handleComputeIndex；此时 currentTask
+// 与 openedRaster 都已经换成新任务，必须仍能确认源影像属于发起任务。
+const openedRasterSourceByTask = new Map();
 let pendingTaskForOpen = null;
 let restoreTaskPromise = null;
 // 验收钩子用：记录每次 /index/compute 请求的确认状态，便于断言。
@@ -302,7 +306,10 @@ async function createTaskOnDisk(name, options = {}) {
 }
 
 async function openTaskOnDisk(taskRoot) {
-  const response = await postSidecar('/workspace/open', { task_dir: taskRoot });
+  const response = await postSidecar('/workspace/open', {
+    workspace_root: WORKSPACE_ROOT,
+    task_dir: taskRoot,
+  });
   if (!response.body?.ok) {
     return responseFailure(response, '打开任务失败');
   }
@@ -458,7 +465,10 @@ async function inspectRasterOnDisk(inputPath) {
 }
 
 async function listTaskLayersOnDisk(taskRoot) {
-  const response = await postSidecar('/layer/list', { task_root: taskRoot });
+  const response = await postSidecar('/layer/list', {
+    workspace_root: WORKSPACE_ROOT,
+    task_root: taskRoot,
+  });
   if (!response.body?.ok) {
     return responseFailure(response, '读取任务文件夹失败');
   }
@@ -542,19 +552,14 @@ function createPreviewCacheDir() {
 }
 
 /**
- * 当前任务的真实结果目录，与 tasks.Task.results_dir 一致（<task_root>/results）。
+ * 指定任务的真实结果目录，与 tasks.Task.results_dir 一致（<task_root>/results）。
  * 主进程只选择落盘位置并登记路径，不复制、移动或覆盖原始影像。
  */
-function currentTaskResultsDir() {
-  if (!currentTask) {
+function taskResultsDirFor(taskRoot) {
+  if (typeof taskRoot !== 'string' || !taskRoot) {
     return '';
   }
-  const directory = currentTask.results_dir || (currentTask.root
-    ? path.join(currentTask.root, 'results')
-    : '');
-  if (!directory) {
-    return '';
-  }
+  const directory = path.join(path.resolve(taskRoot), 'results');
   fs.mkdirSync(directory, { recursive: true });
   return directory;
 }
@@ -686,6 +691,9 @@ async function handleOpenRaster(inputPath) {
   try {
     const result = await openRasterPath(inputPath);
     openedRaster = result;
+    if (result?.task?.task_id) {
+      openedRasterSourceByTask.set(result.task.task_id, result.sourcePath);
+    }
     broadcastSceneOpened(result);
     return result;
   } catch (error) {
@@ -782,9 +790,19 @@ async function handleComputeIndex(request = {}) {
   const sourcePath = typeof request.sourcePath === 'string' ? path.resolve(request.sourcePath) : '';
   const confirmed = request.confirmed === true;
   const normalized = normalizeBands(request.bands);
+  // 渲染进程在 confirmPlan 发起时带上的任务才是本次计算的任务。IPC 可能被
+  // 测试延迟到用户切到别的任务之后，绝不能再读事后的 currentTask。
+  const requestedTaskRoot = typeof request.taskRoot === 'string' && request.taskRoot.trim()
+    ? path.resolve(request.taskRoot)
+    : '';
+  const requestedTaskId = typeof request.taskId === 'string' ? request.taskId : '';
+  const taskRoot = requestedTaskRoot || currentTask?.root || '';
+  const taskId = requestedTaskId || (requestedTaskRoot ? '' : (currentTask?.task_id || ''));
   const requestRecord = {
     index: indexKey,
     sourcePath,
+    task_id: taskId,
+    task_root: taskRoot,
     confirmed,
     roles_confirmed: confirmed,
     results_dir: null,
@@ -795,9 +813,22 @@ async function handleComputeIndex(request = {}) {
   if (!INDEX_KEYS.has(indexKey)) {
     return needsInput('unknown_index', `不支持的指数：${request.index || '（空）'}`);
   }
-  const taskRoot = currentTask?.root || '';
+  if (requestedTaskRoot && !hasReadableTaskMetadata(requestedTaskRoot)) {
+    return needsInput(
+      'task_required',
+      `发起计算的任务不可读：${requestedTaskRoot}`,
+    );
+  }
+  // 切换任务会清空 openedRaster；这里同时查“最近一次在该任务打开过的源路径”，
+  // 让切走后才返回的开算仍按发起任务校验，而不是去读新任务的画布状态。
+  const rememberedOpenedSource = taskId ? openedRasterSourceByTask.get(taskId) : '';
   const matchesOpened = Boolean(
-    openedRaster && sourcePath && openedRaster.sourcePath === sourcePath,
+    sourcePath && (
+      (openedRaster
+        && openedRaster.sourcePath === sourcePath
+        && (!taskId || openedRaster.task?.task_id === taskId))
+      || (rememberedOpenedSource && rememberedOpenedSource === sourcePath)
+    ),
   );
   // 方案卡可以从 @ 选中的当前任务文件开算；此时每个角色都必须带路径，
   // 仅“文件夹里点选预览过”仍不能当开算来源。
@@ -820,14 +851,14 @@ async function handleComputeIndex(request = {}) {
   if (normalized.error) {
     return needsInput('invalid_bands', normalized.error);
   }
-  // 真算结果只能落进当前任务 results/；没有任务时明确停问，不偷偷写 userData 或 cwd。
-  if (!currentTask?.root) {
+  // 真算结果只能落进发起任务的 results/；没有任务时明确停问，不偷偷写 userData 或 cwd。
+  if (!taskRoot) {
     return needsInput(
       'task_required',
       '还没有当前任务；请先新建任务或打开影像，再按确认的方案开算。',
     );
   }
-  // 每个带路径的波段都必须属于当前任务；已打开影像沿用既有行为，
+  // 每个带路径的波段都必须属于发起任务；已打开影像沿用既有行为，
   // 允许它登记在任务外。@ 指定的任务文件则必须真实落在任务目录内。
   for (const [role, item] of Object.entries(normalized.bands)) {
     if (!item.path) {
@@ -836,7 +867,7 @@ async function handleComputeIndex(request = {}) {
     if (matchesOpened && item.path === sourcePath) {
       continue;
     }
-    if (!readableTaskFile(currentTask.root, item.path)) {
+    if (!readableTaskFile(taskRoot, item.path)) {
       return needsInput(
         'invalid_bands',
         `波段 ${role} 的文件不属于当前任务或不可读：${item.path}`,
@@ -847,7 +878,7 @@ async function handleComputeIndex(request = {}) {
   let resultsDir = null;
   let previewDir = null;
   try {
-    resultsDir = currentTaskResultsDir();
+    resultsDir = taskResultsDirFor(taskRoot);
     requestRecord.results_dir = resultsDir;
     const ready = await waitForSidecarReady();
     const bands = {};
@@ -879,12 +910,12 @@ async function handleComputeIndex(request = {}) {
       };
     }
 
-    // 真算成功后把新写的 GeoTIFF 以 result 角色登记进当前任务；
+    // 真算成功后把新写的 GeoTIFF 以 result 角色登记进发起任务；
     // 只登记路径，不复制或移动文件。
     let layer = null;
     let layerWarning = '';
     try {
-      const registered = await registerLayerOnDisk(currentTask.root, body.output_path, {
+      const registered = await registerLayerOnDisk(taskRoot, body.output_path, {
         displayName: path.basename(body.output_path),
         role: 'result',
       });

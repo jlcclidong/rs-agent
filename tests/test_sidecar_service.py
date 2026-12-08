@@ -585,7 +585,10 @@ def test_layer_list_reads_task_dirs_and_register_appends_without_copying(
     report.write_text("真实报告文件\n", encoding="utf-8")
 
     status, listed = _request(
-        sidecar["port"], "POST", "/layer/list", {"task_root": str(task_root)}
+        sidecar["port"],
+        "POST",
+        "/layer/list",
+        {"workspace_root": str(workspace), "task_root": str(task_root)},
     )
     assert status == 200, listed
     assert listed["ok"] is True
@@ -642,3 +645,51 @@ def test_layer_list_reads_task_dirs_and_register_appends_without_copying(
     assert status == 400
     assert missing["ok"] is False
     assert missing["error"] == "task_error"
+
+
+def test_external_task_open_and_layer_list_never_write_source(
+    sidecar: dict[str, Any], tmp_path: Path
+) -> None:
+    """工作区外任务打开/列举时只读，不补子目录也不新建 layers.json。"""
+    workspace = tmp_path / "external-workspace"
+    external = tmp_path / "外部任务"
+    external.mkdir()
+    metadata = {
+        "task_id": "external-task",
+        "name": "外部任务",
+        "root": str(external),
+        "created_at": "2026-01-01T00:00:00+00:00",
+    }
+    (external / "task.json").write_text(
+        json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    before = sorted(str(path.relative_to(external)) for path in external.rglob("*"))
+
+    status, opened = _request(
+        sidecar["port"],
+        "POST",
+        "/workspace/open",
+        {"workspace_root": str(workspace), "task_dir": str(external)},
+    )
+    assert status == 200, opened
+    assert opened["ok"] is True
+    assert opened["external"] is True
+    assert opened["conversations"] == []
+    assert opened["layers"] == []
+    assert opened["files_by_kind"] == {"input": [], "results": [], "reports": []}
+
+    status, listed = _request(
+        sidecar["port"],
+        "POST",
+        "/layer/list",
+        {"workspace_root": str(workspace), "task_root": str(external)},
+    )
+    assert status == 200, listed
+    assert listed["layers"] == []
+
+    after = sorted(str(path.relative_to(external)) for path in external.rglob("*"))
+    assert after == before, "打开/列举外部任务不得在源目录补建任何文件或子目录"
+    for directory in ("input", "results", "reports", "conversations"):
+        assert not (external / directory).exists()
+    assert not (external / "layers.json").exists()

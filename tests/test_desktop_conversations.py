@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -89,6 +90,20 @@ def test_context_lists_attached_layers_and_tool_directory(tmp_path: Path) -> Non
     assert "已挂上 1 个文件" in capability
     assert "归一化植被指数" in capability
     assert "网格预检" in capability
+
+
+def test_list_and_load_conversations_do_not_create_directory(tmp_path: Path) -> None:
+    """列举/读取缺失的对话目录时保持只读，不补建 conversations/。"""
+    task = create_task(tmp_path, "只读列举", task_id="conversation-readonly")
+    # create_task 会建好子目录；删掉后模拟外部任务只有 task.json 的情况。
+    shutil.rmtree(task.conversations_dir)
+
+    assert list_conversations(task) == []
+    assert not task.conversations_dir.exists()
+
+    with pytest.raises(ValueError):
+        load_conversation(task, "missing")
+    assert not task.conversations_dir.exists()
 
 
 def test_conversation_rejects_path_traversal(tmp_path: Path) -> None:

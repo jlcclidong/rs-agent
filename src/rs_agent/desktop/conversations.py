@@ -39,21 +39,30 @@ def _validate_conversation_id(conversation_id: str) -> str:
     return chosen
 
 
+def _conversation_folder(task: Task) -> Path:
+    """返回任务的对话目录路径，不创建目录。
+
+    列举历史时必须保持只读；只有真正写会话或索引时才由 ``_write_json``
+    创建目录。这样打开工作区外的任务不会顺带补建 ``conversations/``。
+    """
+    return task.root / CONVERSATIONS_DIRECTORY
+
+
 def conversations_dir(task: Task) -> Path:
     """返回任务的对话目录，不存在时创建。"""
-    folder = task.root / CONVERSATIONS_DIRECTORY
+    folder = _conversation_folder(task)
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 
 
 def conversation_path(task: Task, conversation_id: str) -> Path:
-    """返回单个会话 JSON 的路径。"""
+    """返回单个会话 JSON 的路径，不创建目录。"""
     chosen = _validate_conversation_id(conversation_id)
-    return conversations_dir(task) / f"{chosen}.json"
+    return _conversation_folder(task) / f"{chosen}.json"
 
 
 def _index_path(task: Task) -> Path:
-    return conversations_dir(task) / CONVERSATION_INDEX_FILE
+    return _conversation_folder(task) / CONVERSATION_INDEX_FILE
 
 
 def _write_json(path: Path, payload: Any) -> None:

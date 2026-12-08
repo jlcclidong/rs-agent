@@ -110,6 +110,7 @@
   let folderLoading = false;
   let folderLoadPromise = null;
   let folderLoadTaskId = '';
+  let folderLoadTaskRoot = '';
   let planCounter = 0;
   const pendingPlans = new Map();
   // 工作区 / 任务 / 对话只保存 sidecar 返回的 DTO；渲染进程不写任务 JSON。
@@ -905,6 +906,41 @@
     return task?.task_id || '';
   }
 
+  /**
+   * 异步操作发起时的任务作用域。
+   *
+   * 结果只属于发起任务；返回后若 currentTask 已换成别的任务，就不能把
+   * 结果卡、对话、画布或文件夹列表写到新任务上。
+   */
+  function taskScope() {
+    return {
+      taskId: taskIdOf(currentTask),
+      taskRoot: currentTask?.root || '',
+      taskName: currentTask?.name || '',
+    };
+  }
+
+  function scopeIsCurrent(scope) {
+    if (!scope?.taskId || !scope.taskRoot) {
+      return false;
+    }
+    return taskIdOf(currentTask) === scope.taskId
+      && (currentTask?.root || '') === scope.taskRoot;
+  }
+
+  function scopeIsStale(scope) {
+    // 空态没有任务：只要期间没有突然切到某个任务，就不算过期。
+    if (!scope?.taskId || !scope.taskRoot) {
+      return Boolean(taskIdOf(currentTask));
+    }
+    return !scopeIsCurrent(scope);
+  }
+
+  function notifyScopeStale(label, scope) {
+    const name = scope?.taskName || '原任务';
+    showToast(`${label}仍在原任务「${name}」；已切到其他任务，未写入当前任务。`);
+  }
+
   function upsertTask(task) {
     if (!task || !task.task_id) {
       return;
@@ -1146,18 +1182,20 @@
       renderFolderListing();
       return null;
     }
-    const taskId = taskIdOf(currentTask);
-    const taskRoot = currentTask.root;
-    if (folderLoading && folderLoadTaskId === taskId) {
+    const scope = taskScope();
+    const taskId = scope.taskId;
+    const taskRoot = scope.taskRoot;
+    if (folderLoading && folderLoadTaskId === taskId && folderLoadTaskRoot === taskRoot) {
       return folderLoadPromise;
     }
     folderLoading = true;
     folderLoadTaskId = taskId;
+    folderLoadTaskRoot = taskRoot;
     folderLoadPromise = (async () => {
       try {
         const response = await bridge.listTaskLayers(taskRoot);
         // 任务在请求期间被切走时，不能把上一个任务的文件画到新任务下。
-        if (taskIdOf(currentTask) !== taskId) {
+        if (!scopeIsCurrent(scope)) {
           return folderListing;
         }
         if (response?.ok) {
@@ -1176,7 +1214,7 @@
           message: '读取任务文件夹失败',
         };
       } finally {
-        if (folderLoadTaskId === taskId) {
+        if (folderLoadTaskId === taskId && folderLoadTaskRoot === taskRoot) {
           folderLoading = false;
           folderLoadPromise = null;
           renderFolderListing();
@@ -1194,8 +1232,14 @@
     if (!filePath) {
       return { ok: false, message: '缺少文件路径' };
     }
+    const scope = taskScope();
     try {
       const result = await bridge.previewRaster(filePath);
+      if (scopeIsStale(scope)) {
+        // 预览属于发起任务；切走后不能把它的画布状态画到新任务上。
+        notifyScopeStale('预览结果', scope);
+        return { ...(result || {}), ok: result?.ok === true, stale: true };
+      }
       if (!result?.ok) {
         showToast(result?.message || '预览影像失败');
         return result || { ok: false };
@@ -1203,6 +1247,10 @@
       renderPreviewRaster(result);
       return result;
     } catch (error) {
+      if (scopeIsStale(scope)) {
+        notifyScopeStale('预览结果', scope);
+        return { ok: false, message: error?.message || '预览影像失败', stale: true };
+      }
       showToast(error?.message || '预览影像失败');
       return { ok: false, message: error?.message || '预览影像失败' };
     }
@@ -1615,13 +1663,18 @@
     if (!bridge || !currentTask || !conversationId) {
       return { ok: false, message: '当前没有可读取的对话' };
     }
-    const response = await bridge.getConversation(currentTask.root, conversationId);
+    const scope = taskScope();
+    const response = await bridge.getConversation(scope.taskRoot, conversationId);
+    if (!scopeIsCurrent(scope)) {
+      // 对话属于发起任务；切任务后不重绘当前任务，也不更新它的对话列表。
+      return { ...(response || {}), stale: true };
+    }
     if (!response?.ok) {
       showToast(response?.message || '读取对话失败');
       return response || { ok: false };
     }
     currentConversation = response.conversation;
-    expandedTaskIds.add(currentTask.task_id);
+    expandedTaskIds.add(scope.taskId);
     renderConversation(response.conversation);
     resetMentions();
     renderTaskList();
@@ -1782,46 +1835,64 @@
    * 首次发送时若任务还没有对话，自动在当前任务下建一段；
    * 不清图层、影像、结果或文件夹页。
    */
-  async function ensureCurrentConversation() {
-    if (currentConversation?.conversation_id) {
+  async function ensureCurrentConversation(scope = taskScope()) {
+    if (!bridge || !scope?.taskRoot) {
+      return null;
+    }
+    if (scopeIsCurrent(scope) && currentConversation?.conversation_id) {
       return currentConversation;
     }
-    if (!bridge || !currentTask) {
+    const response = await bridge.createConversation(scope.taskRoot);
+    if (!response?.ok) {
+      if (scopeIsCurrent(scope)) {
+        showToast(response?.message || '新建对话失败');
+      }
       return null;
     }
-    const response = await bridge.createConversation(currentTask.root);
-    if (!response?.ok) {
-      showToast(response?.message || '新建对话失败');
-      return null;
+    if (!scopeIsCurrent(scope)) {
+      // 已切走：对话已建在原任务，但不把响应套到当前任务上。
+      return conversationSummary(response.conversation);
     }
     if (response.task) {
       currentTask = response.task;
       upsertTask(response.task);
     }
-    expandedTaskIds.add(currentTask.task_id);
+    expandedTaskIds.add(scope.taskId);
     return updateConversationSummary(response.conversation);
   }
 
-  async function appendHistoryMessage(role, content) {
-    const conversation = await ensureCurrentConversation();
-    if (!conversation) {
+  async function appendHistoryMessage(role, content, options = {}) {
+    const scope = options.scope || taskScope();
+    if (!scope?.taskRoot) {
+      return null;
+    }
+    const conversation = options.conversation
+      || await ensureCurrentConversation(scope);
+    if (!conversation?.conversation_id) {
       return null;
     }
     try {
+      // 始终写发起任务的 conversations/；切换任务后再返回也不会写进新任务。
       const response = await bridge.appendMessage(
-        currentTask.root,
+        scope.taskRoot,
         conversation.conversation_id,
         role,
         content,
       );
       if (!response?.ok) {
-        showToast(response?.message || '写入对话历史失败');
+        if (scopeIsCurrent(scope)) {
+          showToast(response?.message || '写入对话历史失败');
+        }
         return null;
       }
-      updateConversationSummary(response.conversation);
+      if (scopeIsCurrent(scope)) {
+        updateConversationSummary(response.conversation);
+      }
       return response.conversation;
     } catch (error) {
-      showToast(error?.message || '写入对话历史失败');
+      if (scopeIsCurrent(scope)) {
+        showToast(error?.message || '写入对话历史失败');
+      }
       return null;
     }
   }
@@ -2653,6 +2724,7 @@
   }
 
   async function resolvePlanSource(selectedPaths) {
+    const scope = taskScope();
     const chosen = selectedRasterPath(selectedPaths);
     if (!chosen) {
       return openedRaster
@@ -2674,6 +2746,10 @@
       return null;
     }
     const inspected = await bridge.inspectRaster(chosen);
+    if (scopeIsStale(scope)) {
+      // inspect 返回时已切任务：不要用它的结果准备当前任务的方案卡。
+      return { stale: true };
+    }
     if (!inspected?.ok) {
       showToast(inspected?.message || '读取 @ 影像元数据失败');
       return null;
@@ -2688,8 +2764,15 @@
   async function requestLiveIntent(text, options = {}) {
     const raw = typeof text === 'string' ? text.trim() : '';
     const working = options.working || null;
+    // 方案准备（尤其 inspectRaster）可能较慢；先记下发起任务。
+    const scope = taskScope();
     // 没有打开影像也没有 @ 文件时，target 为空；仍要给出角色全空的活方案卡。
     const target = raw ? await resolvePlanSource(options.selectedPaths) : null;
+    if (scopeIsStale(scope)) {
+      removeNode(working);
+      notifyScopeStale('方案结果', scope);
+      return null;
+    }
     const plan = raw ? intentApi.planForIndex(raw, target?.scene || null) : null;
     if (!plan) {
       removeNode(working);
@@ -2719,11 +2802,12 @@
     userTurn.appendChild(makeNode('div', 'bubble', raw));
     const card = appendPlanCard(plan);
     if (options.persist) {
-      // 方案卡固定先于模型；这里只把可见输入和方案摘要写入真历史。
-      await appendHistoryMessage('user', raw);
+      // 方案卡固定先于模型；这里只把可见输入和方案摘要写入发起任务的真实历史。
+      await appendHistoryMessage('user', raw, { scope });
       await appendHistoryMessage(
         'assistant',
         `已给出 ${plan.definition.name} 方案卡（来源：${plan.sourceName || '尚未选择影像'}），等待你在本地确认后开算。`,
+        { scope },
       );
     }
     return card;
@@ -2737,6 +2821,7 @@
     if (plan.confirmed) {
       return probeSnapshot();
     }
+    const scope = taskScope();
     const card = plan.card;
     const button = card?.querySelector('[data-live-confirm]');
     const name = plan.definition.name;
@@ -2768,8 +2853,24 @@
         sourcePath: plan.sourcePath,
         bands: plan.bands,
         confirmed: true,
+        // 主进程必须按发起任务落盘，不能在延迟期间改用 currentTask。
+        taskRoot: scope.taskRoot,
+        taskId: scope.taskId,
       });
       removeNode(working);
+      if (!scopeIsCurrent(scope)) {
+        // 结果仍属于发起任务；不把结果卡或画布写到新任务上。
+        if (response?.ok) {
+          plan.confirmed = true;
+        }
+        if (button) {
+          button.textContent = response?.ok
+            ? `已按 ${name} 开算`
+            : `按 ${name} 开算`;
+        }
+        notifyScopeStale('计算结果', scope);
+        return probeSnapshot();
+      }
       if (response?.ok) {
         plan.confirmed = true;
         if (button) {
@@ -2789,6 +2890,10 @@
       }
     } catch (error) {
       removeNode(working);
+      if (!scopeIsCurrent(scope)) {
+        notifyScopeStale('计算结果', scope);
+        return probeSnapshot();
+      }
       appendNeedsCard({
         reason: 'compute_failed',
         message: error?.message || '本地计算请求失败。',
@@ -3351,8 +3456,18 @@
       showToast('当前不在 Electron 窗口中，无法发送对话');
       return false;
     }
-    const conversation = await ensureCurrentConversation();
+    const scope = taskScope();
+    if (!scope.taskId || !scope.taskRoot) {
+      showToast('当前还没有任务；请先新建任务或打开一景影像。');
+      return false;
+    }
+    const conversation = await ensureCurrentConversation(scope);
     if (!conversation) {
+      return false;
+    }
+    if (!scopeIsCurrent(scope)) {
+      // 建对话期间已经切走：不再把用户气泡或请求写到新任务。
+      notifyScopeStale('对话', scope);
       return false;
     }
     // 先显示用户气泡；成功后用 sidecar 返回的完整历史重绘，避免本地重复。
@@ -3366,19 +3481,30 @@
     syncSendAvailability();
     try {
       const response = await bridge.sendChat({
-        taskRoot: currentTask.root,
+        // 发送时记录的 taskRoot/taskId 才是这一轮对话的归属。
+        taskRoot: scope.taskRoot,
+        taskId: scope.taskId,
         conversationId: conversation.conversation_id,
         message: text,
         selectedPaths,
       });
+      if (!scopeIsCurrent(scope)) {
+        // 回复已经写入发起任务的 conversations/；当前任务保持原样。
+        removeNode(working);
+        notifyScopeStale('回复', scope);
+        return true;
+      }
       if (!response?.ok) {
         showToast(response?.message || '对话请求失败');
         // 失败时仍以磁盘历史为准（用户消息已由 sidecar 先写入）。
         try {
           const reloaded = await bridge.getConversation(
-            currentTask.root,
+            scope.taskRoot,
             conversation.conversation_id,
           );
+          if (!scopeIsCurrent(scope)) {
+            return false;
+          }
           if (reloaded?.ok) {
             updateConversationSummary(reloaded.conversation);
             renderConversation(reloaded.conversation);
@@ -3394,8 +3520,12 @@
       renderConversation(response.conversation);
       return true;
     } catch (error) {
-      showToast(error?.message || '对话请求失败');
       removeNode(working);
+      if (!scopeIsCurrent(scope)) {
+        notifyScopeStale('回复', scope);
+        return false;
+      }
+      showToast(error?.message || '对话请求失败');
       return false;
     } finally {
       chatSending = false;

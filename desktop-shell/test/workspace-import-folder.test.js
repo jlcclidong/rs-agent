@@ -91,6 +91,18 @@ function snapshotTree(root) {
   return entries;
 }
 
+function seedTaskJsonOnly(taskRoot, name, taskId) {
+  fs.mkdirSync(taskRoot, { recursive: true });
+  const metadata = {
+    task_id: taskId,
+    name,
+    root: taskRoot,
+    created_at: new Date().toISOString(),
+  };
+  fs.writeFileSync(path.join(taskRoot, 'task.json'), `${JSON.stringify(metadata, null, 2)}\n`, 'utf8');
+  return metadata;
+}
+
 function seedExistingTask(taskRoot, name, taskId) {
   for (const directory of ['input', 'results', 'reports', 'conversations']) {
     fs.mkdirSync(path.join(taskRoot, directory), { recursive: true });
@@ -212,31 +224,102 @@ test('选取已有 task.json 的文件夹按打开处理：不重复导入、不
   const listed = run.payload.steps[1].snapshot;
   assert.deepEqual(listed.folderListing.input, [scene], '打开已有任务后仍应列出任务内影像');
 
-  // 只允许图层注册表补登记，task.json 内容必须原样保持不变。
+  // 工作区外任务只读：task.json 与 layers.json 内容都必须原样保持不变。
   assert.equal(fs.readFileSync(metadataPath, 'utf8'), beforeMetadata, '不得改写已有 task.json');
   const afterMetadata = JSON.parse(beforeMetadata);
   assert.deepEqual(afterMetadata, metadata);
 
-  // 工作区不能多出一个重复任务；源任务只新增自己的 layers.json 记录。
+  // 工作区不能多出一个重复任务。
   const workspaceEntries = fs.existsSync(workspaceRoot)
     ? fs.readdirSync(workspaceRoot, { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name)
     : [];
   assert.deepEqual(workspaceEntries, [], '已有任务应直接打开，不能在工作区重复建任务');
-  const afterSource = snapshotTree(existingRoot);
-  const beforeByPath = new Map(beforeSource.map((entry) => [entry.path, entry]));
-  for (const entry of afterSource) {
-    const previous = beforeByPath.get(entry.path);
-    if (entry.type === 'file' && entry.path === 'layers.json') {
-      assert.ok(previous, 'layers.json 原文件应存在');
-      continue;
-    }
-    assert.deepEqual(entry, previous, `打开已有任务不应改写 ${entry.path}`);
+  assert.deepEqual(snapshotTree(existingRoot), beforeSource, '打开外部已有任务不得改写源目录');
+});
+
+test('导入工作区外仅有 task.json 的文件夹：不补建四个子目录，也不新写 layers.json', {
+  timeout: 240000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-import-external-minimal-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const configHome = path.join(base, 'config');
+  const externalRoot = path.join(base, '外部任务');
+  const taskId = 'task-external-minimal';
+  seedTaskJsonOnly(externalRoot, '外部任务', taskId);
+  const beforeSource = snapshotTree(externalRoot);
+
+  const run = await runWorkspace([
+    { type: 'taskImportFolder', path: externalRoot },
+    { type: 'folderList' },
+  ], { workspaceRoot, configHome });
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const opened = run.payload.steps[0];
+  assert.equal(opened.response.ok, true, JSON.stringify(opened.response));
+  assert.equal(opened.response.imported, false);
+  assert.equal(opened.response.opened, true);
+  assert.equal(opened.response.external, true, '工作区外任务应标记为只读打开');
+  assert.equal(opened.response.task.task_id, taskId);
+  assert.equal(opened.snapshot.currentTaskId, taskId);
+
+  const listed = run.payload.steps[1].snapshot;
+  assert.deepEqual(listed.folderListing.input, []);
+  assert.deepEqual(listed.folderListing.results, []);
+  assert.deepEqual(listed.folderListing.reports, []);
+
+  assert.deepEqual(snapshotTree(externalRoot), beforeSource, '导入外部任务不得改动源目录');
+  for (const directory of ['input', 'results', 'reports', 'conversations']) {
+    assert.equal(fs.existsSync(path.join(externalRoot, directory)), false,
+      `不得补建 ${directory}/`);
   }
+  assert.equal(fs.existsSync(path.join(externalRoot, 'layers.json')), false,
+    '原本没有 layers.json，打开后仍不能新建');
   assert.equal(
-    afterSource.some((entry) => entry.path === 'task.json'
-      && entry.hash !== beforeByPath.get('task.json')?.hash),
+    fs.existsSync(workspaceRoot) && fs.readdirSync(workspaceRoot).length > 0,
     false,
+    '已有 task.json 的外部任务不能在工作区重复建任务',
   );
+});
+
+test('打开工作区外已有 layers.json 的任务：不补建子目录，layers.json 内容哈希不变', {
+  timeout: 240000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-open-external-layers-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const configHome = path.join(base, 'config');
+  const externalRoot = path.join(base, '外部图层任务');
+  const taskId = 'task-external-layers';
+  seedTaskJsonOnly(externalRoot, '外部图层任务', taskId);
+  const layersPath = path.join(externalRoot, 'layers.json');
+  fs.writeFileSync(layersPath, '{"layers":[]}\n', 'utf8');
+  const beforeLayersHash = crypto.createHash('sha256')
+    .update(fs.readFileSync(layersPath))
+    .digest('hex');
+  const beforeSource = snapshotTree(externalRoot);
+
+  const run = await runWorkspace([
+    { type: 'taskOpen', taskRoot: externalRoot },
+    { type: 'folderList' },
+  ], { workspaceRoot, configHome });
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const opened = run.payload.steps[0];
+  assert.equal(opened.response.ok, true, JSON.stringify(opened.response));
+  assert.equal(opened.response.external, true);
+  assert.equal(opened.response.task.task_id, taskId);
+  assert.equal(opened.snapshot.currentTaskId, taskId);
+
+  const afterLayersHash = crypto.createHash('sha256')
+    .update(fs.readFileSync(layersPath))
+    .digest('hex');
+  assert.equal(afterLayersHash, beforeLayersHash, '已有 layers.json 不得被改写');
+  assert.deepEqual(snapshotTree(externalRoot), beforeSource, '打开外部任务不得改动源目录');
+  for (const directory of ['input', 'results', 'reports', 'conversations']) {
+    assert.equal(fs.existsSync(path.join(externalRoot, directory)), false,
+      `不得补建 ${directory}/`);
+  }
 });
