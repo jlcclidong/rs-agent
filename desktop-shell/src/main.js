@@ -1716,6 +1716,13 @@ async function probeStep(step) {
       ),
     };
   }
+  if (step.type === 'planGridConfirm') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.setPlanGridConfirm(${JSON.stringify(step.options || step)})`,
+      ),
+    };
+  }
   if (step.type === 'computeDirect') {
     return js.executeJavaScript(
       `window.rsAgentProbe.computeDirect(${JSON.stringify(step.request || {})})`,

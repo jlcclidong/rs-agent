@@ -741,6 +741,29 @@ body.window-maximized .window {
   color: var(--color-ink-soft);
 }
 
+.plan-grid {
+  margin-top: 10px;
+}
+
+.plan-grid-notice {
+  margin: 0;
+}
+
+.plan-grid-confirm {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.plan-grid-confirm input {
+  margin-top: 2px;
+  flex: none;
+}
+
 .plan-lead {
   display: grid;
   grid-template-columns: 4.5rem minmax(0, 1fr);

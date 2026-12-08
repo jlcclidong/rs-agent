@@ -2447,10 +2447,22 @@
     if (plan.ambiguous?.length && !plan.indexChosen) {
       return false;
     }
-    return plan.definition.roles.every((role) => {
+    const rolesReady = plan.definition.roles.every((role) => {
       const item = plan.bands?.[role];
       return Boolean(item?.path) && planRoleBand(plan, role) > 0 && item.inferred !== true;
     });
+    if (!rolesReady) {
+      return false;
+    }
+    // 网格门禁：元数据没到齐、CRS 不同或同 CRS 但网格不同且未勾选确认时都不能开算。
+    const grid = evaluatePlanGrid(plan);
+    if (grid.state === 'consistent') {
+      return true;
+    }
+    if (grid.state === 'needs_confirm') {
+      return plan.gridResampleConfirmed === true;
+    }
+    return false;
   }
 
   function planRoleFileLabel(plan, role) {
@@ -2473,6 +2485,253 @@
     return plan.sceneByPath?.[filePath] || null;
   }
 
+  /** 从 /scene/open 缓存里取出该文件的文件头元数据；不读取像元。 */
+  function planFileMetadata(plan, filePath) {
+    const scene = planSceneFor(plan, filePath);
+    if (!scene) {
+      return null;
+    }
+    const key = mentionPathKey(filePath);
+    const files = Array.isArray(scene.files) ? scene.files : [];
+    const file = files.find((item) => mentionPathKey(item?.path) === key);
+    if (file?.metadata) {
+      return file.metadata;
+    }
+    if (scene.metadata) {
+      return scene.metadata;
+    }
+    // 兼容把单文件元数据直接挂在 scene 上的旧缓存。
+    if (Number.isFinite(Number(scene.width)) && Array.isArray(scene.transform)) {
+      return scene;
+    }
+    return null;
+  }
+
+  function planCrsKey(metadata) {
+    if (!metadata) {
+      return '';
+    }
+    if (metadata.crs_epsg !== null && metadata.crs_epsg !== undefined) {
+      return `EPSG:${metadata.crs_epsg}`;
+    }
+    if (metadata.crs_wkt) {
+      return String(metadata.crs_wkt).trim();
+    }
+    return metadata.crs ? String(metadata.crs).trim() : '';
+  }
+
+  function planCrsLabel(metadata) {
+    if (metadata?.crs_epsg !== null && metadata?.crs_epsg !== undefined) {
+      return `EPSG:${metadata.crs_epsg}`;
+    }
+    if (metadata?.crs) {
+      return String(metadata.crs);
+    }
+    return '未定义 CRS';
+  }
+
+  function planGridResolution(metadata) {
+    const resolution = Array.isArray(metadata?.resolution) ? metadata.resolution : [];
+    const transform = Array.isArray(metadata?.transform) ? metadata.transform : [];
+    const x = Math.abs(Number(resolution[0] ?? transform[0]));
+    const y = Math.abs(Number(resolution[1] ?? transform[4]));
+    // 与 IndexService._pixel_area 一样用仿射行列式，兼容带旋转的 transform。
+    const determinant = transform.length >= 5
+      ? Math.abs(Number(transform[0]) * Number(transform[4]) - Number(transform[1]) * Number(transform[3]))
+      : NaN;
+    const area = Number.isFinite(determinant) && determinant > 0
+      ? determinant
+      : (Number.isFinite(x) && Number.isFinite(y) ? Math.abs(x * y) : Infinity);
+    return { x, y, area };
+  }
+
+  function planGridResolutionText(metadata) {
+    const { x, y } = planGridResolution(metadata);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      return '分辨率未知';
+    }
+    const epsg = Number(metadata?.crs_epsg);
+    const projected = Number.isFinite(epsg)
+      && ((epsg >= 32601 && epsg <= 32660) || (epsg >= 32701 && epsg <= 32760));
+    const unit = projected ? ' m' : '';
+    const format = (value) => String(Number(value.toFixed(6)));
+    return `${format(x)} × ${format(y)}${unit}`;
+  }
+
+  /** 与 IndexService._same_grid 对齐：行列数和仿射变换全等。 */
+  function planSameGrid(left, right) {
+    if (!left || !right) {
+      return false;
+    }
+    if (Number(left.width) !== Number(right.width)
+      || Number(left.height) !== Number(right.height)) {
+      return false;
+    }
+    const a = Array.isArray(left.transform) ? left.transform : [];
+    const b = Array.isArray(right.transform) ? right.transform : [];
+    if (a.length < 6 || b.length < 6) {
+      return false;
+    }
+    // 与 IndexService._same_grid 一致：仿射变换按数值全等比较。
+    return a.slice(0, 6).every((value, index) => Number(value) === Number(b[index]));
+  }
+
+  function planGridSignature(plan) {
+    return (plan?.definition?.roles || [])
+      .map((role) => `${role}:${mentionPathKey(planRolePath(plan, role))}:${planRoleBand(plan, role)}`)
+      .join('|');
+  }
+
+  /**
+   * 逐角色比较已缓存的文件头网格，不读像元，也不改服务层的重采样策略。
+   *
+   * 状态：
+   * - incomplete：角色路径还没选全；
+   * - loading：已选路径但元数据未返回，不能假装网格一致；
+   * - consistent：CRS、行列与仿射变换都一致；
+   * - needs_confirm：CRS 相同但网格不同，需要人确认 bilinear 重采样；
+   * - crs_mismatch：CRS 不同，本工具不偷偷重投影。
+   */
+  function evaluatePlanGrid(plan) {
+    const signature = planGridSignature(plan);
+    if (plan.gridSignature !== signature) {
+      // 角色换影像或换波段后，旧的「已确认重采样」不再代表当前组合。
+      plan.gridSignature = signature;
+      plan.gridResampleConfirmed = false;
+    }
+
+    const roles = plan?.definition?.roles || [];
+    const entries = [];
+    let missingPath = false;
+    let missingMetadata = false;
+    for (const role of roles) {
+      const path = planRolePath(plan, role);
+      if (!path) {
+        missingPath = true;
+        continue;
+      }
+      const metadata = planFileMetadata(plan, path);
+      if (!metadata) {
+        missingMetadata = true;
+        continue;
+      }
+      entries.push({ role, path, metadata });
+    }
+
+    const result = {
+      state: 'incomplete',
+      notice: '',
+      referenceRole: '',
+      mismatchRoles: [],
+      crsMismatch: false,
+    };
+    const apply = () => {
+      plan.gridState = result.state;
+      plan.gridNotice = result.notice;
+      plan.gridReferenceRole = result.referenceRole;
+      plan.gridMismatchRoles = result.mismatchRoles.slice();
+      return result;
+    };
+
+    if (missingPath || !roles.length) {
+      return apply();
+    }
+    if (missingMetadata || entries.length !== roles.length) {
+      result.state = 'loading';
+      result.notice = '正在读取所选影像的网格元数据…';
+      return apply();
+    }
+
+    const crsKeys = entries.map((entry) => planCrsKey(entry.metadata));
+    if (new Set(crsKeys).size > 1) {
+      result.state = 'crs_mismatch';
+      result.crsMismatch = true;
+      const detail = entries
+        .map((entry) => {
+          const label = intentApi.ROLE_INFO[entry.role]?.label || entry.role;
+          return `${label}（${planCrsLabel(entry.metadata)}）`;
+        })
+        .join('、');
+      result.notice = `所选影像 CRS 不一致：${detail}。本工具不会偷偷重投影，请先把各角色换成同一 CRS 的影像。`;
+      return apply();
+    }
+
+    // 与 IndexService 一致：参考波段选像素面积最小（分辨率最高）者，平局按角色顺序。
+    let reference = entries[0];
+    for (const entry of entries.slice(1)) {
+      if (planGridResolution(entry.metadata).area
+        < planGridResolution(reference.metadata).area) {
+        reference = entry;
+      }
+    }
+    const differing = entries.filter(
+      (entry) => !planSameGrid(entry.metadata, reference.metadata),
+    );
+    if (!differing.length) {
+      result.state = 'consistent';
+      result.referenceRole = reference.role;
+      return apply();
+    }
+
+    result.state = 'needs_confirm';
+    result.referenceRole = reference.role;
+    result.mismatchRoles = differing.map((entry) => entry.role);
+    const refLabel = intentApi.ROLE_INFO[reference.role]?.label || reference.role;
+    const refResolution = planGridResolutionText(reference.metadata);
+    const refSize = `${reference.metadata.width} × ${reference.metadata.height} 像元`;
+    const differingText = differing
+      .map((entry) => {
+        const label = intentApi.ROLE_INFO[entry.role]?.label || entry.role;
+        return `${label}（${planGridResolutionText(entry.metadata)}）`;
+      })
+      .join('、');
+    result.notice = `${differingText}与更高分辨率参考（${refLabel}，${refResolution}，${refSize}）网格不同；将按 bilinear 重采样到参考网格。请勾选下方确认后再开算。`;
+    return apply();
+  }
+
+  /**
+   * 网格提示放在角色行下方；元数据懒加载完成后由 renderPlanRoles 再次调用，
+   * 使「正在读取网格…」能及时变成提示或消失。
+   */
+  function renderPlanGridNotice(plan) {
+    const holder = plan?.gridHolder;
+    if (!holder) {
+      return;
+    }
+    const grid = evaluatePlanGrid(plan);
+    holder.textContent = '';
+    if (grid.state === 'consistent' || grid.state === 'incomplete') {
+      return;
+    }
+    const well = makeNode('div', 'warn-well plan-grid');
+    well.dataset.livePlanGrid = grid.state;
+    const text = makeNode('p', 'plan-grid-notice', grid.notice);
+    text.dataset.liveGridNotice = '';
+    well.appendChild(text);
+    if (grid.state === 'needs_confirm') {
+      const label = makeNode('label', 'plan-grid-confirm');
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = plan.gridResampleConfirmed === true;
+      checkbox.dataset.liveGridConfirm = '';
+      checkbox.setAttribute('aria-label', '确认按 bilinear 重采样到参考网格');
+      checkbox.addEventListener('change', () => {
+        plan.gridResampleConfirmed = checkbox.checked;
+        syncPlanConfirm(plan);
+        syncPlanAsk(plan);
+        showToast(checkbox.checked
+          ? '已确认按 bilinear 重采样，可以开算'
+          : '已取消重采样确认');
+      });
+      label.append(
+        checkbox,
+        document.createTextNode('我确认按 bilinear 重采样到上述参考网格后再开算'),
+      );
+      well.appendChild(label);
+    }
+    holder.appendChild(well);
+  }
+
   function planRoleStatusText(plan, role) {
     const item = plan.bands?.[role];
     if (!item?.path) {
@@ -2493,6 +2752,7 @@
       return;
     }
     const ready = planIsReady(plan);
+    const grid = evaluatePlanGrid(plan);
     button.disabled = !ready;
     button.setAttribute('aria-disabled', ready ? 'false' : 'true');
     const name = plan?.definition?.name || '指数';
@@ -2501,7 +2761,15 @@
       button.title = '这句话同时像植被和水体；先在卡上选定 NDVI 或 NDWI';
     } else {
       button.textContent = `按 ${name} 开算`;
-      button.title = ready ? '' : '每个角色都要选择影像和波段，并确认机器猜测的波段后才能开算';
+      if (grid.state === 'loading') {
+        button.title = '正在读取所选影像的网格元数据，读取完成前不能开算';
+      } else if (grid.state === 'crs_mismatch') {
+        button.title = '所选影像 CRS 不一致；本工具不会偷偷重投影，请先换成同一 CRS 的影像';
+      } else if (grid.state === 'needs_confirm' && plan.gridResampleConfirmed !== true) {
+        button.title = '所选影像网格不一致；请先勾选确认按 bilinear 重采样到参考网格';
+      } else {
+        button.title = ready ? '' : '每个角色都要选择影像和波段，并确认机器猜测的波段后才能开算';
+      }
     }
     plan.confirmButton = button;
   }
@@ -2512,8 +2780,15 @@
       return;
     }
     const name = plan?.definition?.name || '指数';
+    const grid = evaluatePlanGrid(plan);
     if (plan?.ambiguous?.length && !plan.indexChosen) {
       ask.textContent = '先选择指数（NDVI 或 NDWI），再为每个角色指定影像和波段。';
+    } else if (grid.state === 'loading') {
+      ask.textContent = '正在读取所选影像的网格元数据…';
+    } else if (grid.state === 'crs_mismatch') {
+      ask.textContent = '所选影像 CRS 不一致；本工具不会偷偷重投影，请先换成同一 CRS 的影像。';
+    } else if (grid.state === 'needs_confirm' && plan.gridResampleConfirmed !== true) {
+      ask.textContent = `所选影像网格不一致；勾选确认重采样后才能按 ${name} 开算。`;
     } else if (planIsReady(plan)) {
       ask.textContent = `可以先按 ${name} 开始吗？`;
     } else {
@@ -2659,6 +2934,7 @@
         .join('、');
       holder.appendChild(makeNode('p', 'plan-missing', `缺少角色：${roleText}`));
     }
+    renderPlanGridNotice(plan);
     syncPlanConfirm(plan);
     syncPlanAsk(plan);
   }
@@ -2954,11 +3230,14 @@
     // 每个角色自带「影像 + 波段」选择器；data-live-bands 保留给既有探针。
     const roles = makeNode('dl', 'plan-lead plan-roles');
     roles.dataset.liveBands = '';
+    const gridHolder = makeNode('div', 'plan-grid-holder');
     plan.card = card;
     plan.bandsHolder = roles;
+    plan.gridHolder = gridHolder;
     plan.formulaDd = formulaDd;
     renderPlanRoles(plan, roles);
     card.appendChild(roles);
+    card.appendChild(gridHolder);
 
     const details = makeNode('details', 'folds');
     details.appendChild(makeNode('summary', '', '计算细节'));
@@ -3374,12 +3653,22 @@
     // 角色未选全时按钮应保持 disabled；这里再兜一层，避免程序化调用绕过门禁。
     if (!planIsReady(plan)) {
       syncPlanConfirm(plan);
-      appendNeedsCard({
-        reason: 'plan_incomplete',
-        message: plan.ambiguous?.length && !plan.indexChosen
-          ? '这句话同时像植被和水体；请先在方案卡上选定 NDVI 或 NDWI，再补齐每个角色的影像和波段。'
-          : '角色还没有选全：每个角色都要选择影像和波段，机器猜测的波段也要人工确认后才能开算。',
-      }, plan);
+      const grid = evaluatePlanGrid(plan);
+      let reason = 'plan_incomplete';
+      let message = '角色还没有选全：每个角色都要选择影像和波段，机器猜测的波段也要人工确认后才能开算。';
+      if (plan.ambiguous?.length && !plan.indexChosen) {
+        message = '这句话同时像植被和水体；请先在方案卡上选定 NDVI 或 NDWI，再补齐每个角色的影像和波段。';
+      } else if (grid.state === 'loading') {
+        reason = 'plan_grid_loading';
+        message = '正在读取所选影像的网格元数据；读取完成前不会开算。';
+      } else if (grid.state === 'crs_mismatch') {
+        reason = 'plan_grid_crs_mismatch';
+        message = '所选影像 CRS 不一致；本工具不会偷偷重投影，请先换成同一 CRS 的影像。';
+      } else if (grid.state === 'needs_confirm' && plan.gridResampleConfirmed !== true) {
+        reason = 'plan_grid_unconfirmed';
+        message = '所选影像来自不同网格；先勾选确认按 bilinear 重采样到参考网格，才会开算。';
+      }
+      appendNeedsCard({ reason, message }, plan);
       return probeSnapshot();
     }
     if (!bridge) {
@@ -3503,6 +3792,7 @@
     const workings = [...document.querySelectorAll('[data-live-working]')].filter(visible);
     const plan = plans[plans.length - 1] || null;
     const planModel = plan ? pendingPlans.get(plan.dataset.planId) : null;
+    const planGrid = planModel ? evaluatePlanGrid(planModel) : null;
     const result = results[results.length - 1] || null;
     const need = needs[needs.length - 1] || null;
     const working = workings[workings.length - 1] || null;
@@ -3532,6 +3822,16 @@
       planImageCandidates: (planModel?.imageCandidates || []).map((file) => file.path),
       planButton: plan?.querySelector('[data-live-confirm]')?.textContent || '',
       planConfirmDisabled: Boolean(plan?.querySelector('[data-live-confirm]')?.disabled),
+      planGridState: planGrid?.state || '',
+      planGridMismatch: Boolean(planGrid
+        && (planGrid.state === 'needs_confirm' || planGrid.state === 'crs_mismatch')),
+      planGridResampleConfirmed: Boolean(
+        planGrid?.state === 'needs_confirm' && planModel?.gridResampleConfirmed === true,
+      ),
+      planGridNotice: planGrid?.notice || '',
+      planGridReferenceRole: planGrid?.referenceRole || '',
+      planGridMismatchRoles: planGrid?.mismatchRoles ? planGrid.mismatchRoles.slice() : [],
+      planGridConfirmVisible: Boolean(plan?.querySelector('[data-live-grid-confirm]')),
       planText: plan?.textContent || '',
       planBands: plan?.querySelector('[data-live-bands]')?.textContent || '',
       planFormula: plan?.querySelector('[data-live-formula]')?.textContent || '',
@@ -4590,6 +4890,26 @@
       if (input) {
         input.value = String(value);
       }
+      return probeSnapshot();
+    },
+    setPlanGridConfirm(options = {}) {
+      const plan = options.planId
+        ? pendingPlans.get(options.planId)
+        : [...pendingPlans.values()].pop();
+      if (!plan) {
+        return probeSnapshot();
+      }
+      const grid = evaluatePlanGrid(plan);
+      if (grid.state !== 'needs_confirm') {
+        return probeSnapshot();
+      }
+      const confirmed = options.confirmed !== false;
+      plan.gridResampleConfirmed = confirmed;
+      if (plan.card?.isConnected) {
+        renderPlanGridNotice(plan);
+      }
+      syncPlanConfirm(plan);
+      syncPlanAsk(plan);
       return probeSnapshot();
     },
     async computeDirect(request) {

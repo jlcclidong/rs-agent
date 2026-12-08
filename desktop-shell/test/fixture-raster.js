@@ -57,7 +57,14 @@ from rasterio.transform import from_origin
 
 path = sys.argv[1]
 roles = json.loads(sys.argv[2])
-height, width = 48, 64
+grid = json.loads(sys.argv[3]) if len(sys.argv) > 3 else {}
+height = int(grid.get("height", 48))
+width = int(grid.get("width", 64))
+resolution_x = float(grid.get("resolutionX", grid.get("resolution", 10)))
+resolution_y = float(grid.get("resolutionY", grid.get("resolution", resolution_x)))
+origin_x = float(grid.get("originX", 500000))
+origin_y = float(grid.get("originY", 5000000))
+crs = grid.get("crs", "EPSG:32651")
 base = {"blue": 0.08, "green": 0.18, "red": 0.24, "nir": 0.55}
 rows = np.linspace(0.0, 1.0, height, dtype=np.float64)[:, None]
 cols = np.linspace(0.0, 1.0, width, dtype=np.float64)[None, :]
@@ -72,8 +79,8 @@ profile = {
     "width": width,
     "count": len(roles),
     "dtype": "float32",
-    "crs": "EPSG:32651",
-    "transform": from_origin(500000, 5000000, 10, 10),
+    "crs": crs,
+    "transform": from_origin(origin_x, origin_y, resolution_x, resolution_y),
 }
 with rasterio.open(path, "w", **profile) as dataset:
     dataset.write(data)
@@ -87,15 +94,33 @@ print(path)
  * 现场生成浮点反射率夹具（0–1），并写入波段描述与 ROLE 标签。
  *
  * @param {string} destination 目标路径
- * @param {{roles?: string[]}} [options] 默认蓝/绿/红/近红外四波段；
- *   缺少 blue 的三波段夹具可用于验证 EVI 停问。
+ * @param {{roles?: string[], width?: number, height?: number,
+ *   resolution?: number, resolutionX?: number, resolutionY?: number,
+ *   originX?: number, originY?: number, crs?: string}} [options]
+ *   默认蓝/绿/红/近红外四波段、EPSG:32651、10 m、64×48；
+ *   缺 blue 的三波段夹具可用于验证 EVI 停问；网格参数用于构造同 CRS 不同网格的对照。
  */
 function createReflectanceFixture(destination, options = {}) {
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   const roles = options.roles || ['blue', 'green', 'red', 'nir'];
+  const grid = {};
+  for (const key of [
+    'width',
+    'height',
+    'resolution',
+    'resolutionX',
+    'resolutionY',
+    'originX',
+    'originY',
+    'crs',
+  ]) {
+    if (options[key] !== undefined) {
+      grid[key] = options[key];
+    }
+  }
   const result = spawnSync(
     pythonPath(),
-    ['-c', REFLECTANCE_SCRIPT, destination, JSON.stringify(roles)],
+    ['-c', REFLECTANCE_SCRIPT, destination, JSON.stringify(roles), JSON.stringify(grid)],
     { encoding: 'utf8' },
   );
   if (result.status !== 0) {

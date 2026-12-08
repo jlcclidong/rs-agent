@@ -235,6 +235,129 @@ test('隐藏窗：两张单波段各自成角色；再混用多波段 A 的某�
   assert.deepEqual(listTifs(path.join(taskRoot, 'results')).length, 2, '两轮结果都只写发起任务 results/');
 });
 
+test('隐藏窗：同 CRS 不同网格先说明并勾选确认，换回同网格则直接开算', {
+  timeout: 180000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-plan-grid-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const taskRoot = createWorkspaceTask(workspaceRoot, 'task-plan-grid', '网格确认任务');
+  const coarseRed = createReflectanceFixture(path.join(taskRoot, 'input', 'red-20m.tif'), {
+    roles: ['red'],
+    width: 32,
+    height: 24,
+    resolution: 20,
+  });
+  const fineNir = createReflectanceFixture(path.join(taskRoot, 'input', 'nir-10m.tif'), {
+    roles: ['nir'],
+    width: 64,
+    height: 48,
+    resolution: 10,
+  });
+  const sameGridRed = createReflectanceFixture(path.join(taskRoot, 'input', 'red-10m.tif'), {
+    roles: ['red'],
+  });
+  const sameGridNir = createReflectanceFixture(path.join(taskRoot, 'input', 'nir-10m-b.tif'), {
+    roles: ['nir'],
+  });
+  const sourceBytes = new Map([
+    [coarseRed, fs.readFileSync(coarseRed)],
+    [fineNir, fs.readFileSync(fineNir)],
+    [sameGridRed, fs.readFileSync(sameGridRed)],
+    [sameGridNir, fs.readFileSync(sameGridNir)],
+  ]);
+
+  const run = await runWorkspace([
+    { type: 'taskOpen', taskRoot },
+    { type: 'submitComposer', text: '算 NDVI' },
+    { type: 'planRole', options: { role: 'red', path: coarseRed, band: 1 } },
+    { type: 'planRole', options: { role: 'nir', path: fineNir, band: 1 } },
+    // 未勾选确认时真实点击「开算」也应被 disabled 拦住。
+    { type: 'confirmStart' },
+    { type: 'planGridConfirm', options: { confirmed: true } },
+    // 换回同网格影像：提示消失、无需额外确认。
+    { type: 'planRole', options: { role: 'red', path: sameGridRed, band: 1 } },
+    // 再换回不同网格：旧的「已确认重采样」必须失效并重新挡开算。
+    { type: 'planRole', options: { role: 'red', path: coarseRed, band: 1 } },
+    { type: 'planGridConfirm', options: { confirmed: true } },
+    { type: 'confirmStart' },
+    { type: 'actionFinish' },
+    // 对照：同网格两文件无提示，可直接开算。
+    { type: 'submitComposer', text: '算 NDVI' },
+    { type: 'planRole', options: { role: 'red', path: sameGridRed, band: 1 } },
+    { type: 'planRole', options: { role: 'nir', path: sameGridNir, band: 1 } },
+    { type: 'confirmStart' },
+    { type: 'actionFinish' },
+  ], { workspaceRoot });
+  t.after(() => fs.rmSync(run.base, { recursive: true, force: true }));
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const steps = run.payload.steps;
+  const mismatch = steps[3].snapshot;
+  assert.equal(mismatch.planGridState, 'needs_confirm');
+  assert.equal(mismatch.planGridMismatch, true);
+  assert.equal(mismatch.planGridResampleConfirmed, false);
+  assert.equal(mismatch.planGridReferenceRole, 'nir', '参考应选 10 m 的近红外');
+  assert.deepEqual(mismatch.planGridMismatchRoles, ['red']);
+  assert.equal(mismatch.planGridConfirmVisible, true);
+  assert.equal(mismatch.planConfirmDisabled, true, '未确认重采样前不能开算');
+  assert.match(mismatch.planGridNotice, /bilinear/);
+  assert.match(mismatch.planGridNotice, /重采样/);
+  assert.match(mismatch.planGridNotice, /近红外/);
+  assert.match(mismatch.planGridNotice, /20 × 20/);
+  assert.match(mismatch.planText, /bilinear/);
+
+  const blocked = steps[4].snapshot;
+  assert.equal(blocked.planConfirmDisabled, true, '点击也应被 disabled 拦住');
+  assert.equal(blocked.resultVisible, false);
+
+  const confirmed = steps[5].snapshot;
+  assert.equal(confirmed.planGridResampleConfirmed, true);
+  assert.equal(confirmed.planConfirmDisabled, false, '勾选确认后可以开算');
+  assert.match(confirmed.planText, /bilinear/);
+
+  const backToSameGrid = steps[6].snapshot;
+  assert.equal(backToSameGrid.planGridState, 'consistent');
+  assert.equal(backToSameGrid.planGridMismatch, false);
+  assert.equal(backToSameGrid.planGridNotice, '');
+  assert.equal(backToSameGrid.planGridConfirmVisible, false);
+  assert.equal(backToSameGrid.planConfirmDisabled, false, '同网格不需要额外确认');
+
+  const changedBack = steps[7].snapshot;
+  assert.equal(changedBack.planGridState, 'needs_confirm');
+  assert.equal(changedBack.planGridResampleConfirmed, false, '换影像后必须清除旧确认');
+  assert.equal(changedBack.planConfirmDisabled, true);
+
+  const firstResult = steps[10].snapshot;
+  assert.equal(firstResult.resultVisible, true);
+  assert.ok(firstResult.resultOutputPath.startsWith(path.join(taskRoot, 'results')));
+
+  const sameGridPlan = steps[13].snapshot;
+  assert.equal(sameGridPlan.planGridState, 'consistent');
+  assert.equal(sameGridPlan.planGridMismatch, false);
+  assert.equal(sameGridPlan.planGridNotice, '');
+  assert.equal(sameGridPlan.planConfirmDisabled, false, '同网格两文件应可直接开算');
+
+  const secondResult = steps[15].snapshot;
+  assert.equal(secondResult.resultVisible, true);
+
+  const requests = run.payload.computeRequests;
+  assert.equal(requests.length, 2, '未确认的点击不应产生计算请求');
+  assert.equal(requests[0].bands.red.path, coarseRed);
+  assert.equal(requests[0].bands.nir.path, fineNir);
+  assert.equal(requests[1].bands.red.path, sameGridRed);
+  assert.equal(requests[1].bands.nir.path, sameGridNir);
+
+  const resultTifs = listTifs(path.join(taskRoot, 'results'));
+  assert.equal(resultTifs.length, 2, '两轮结果都写入任务 results/');
+  for (const file of resultTifs) {
+    assert.ok(!sourceBytes.has(file), '结果不能写成源影像');
+  }
+  for (const [file, bytes] of sourceBytes) {
+    assert.ok(fs.readFileSync(file).equals(bytes), `源影像不应被覆盖：${file}`);
+  }
+});
+
 test('隐藏窗：空卡、机器猜测待确认、NDVI/NDWI 歧义、SAVI L 都按人确认后才开算', {
   timeout: 180000,
 }, async (t) => {
