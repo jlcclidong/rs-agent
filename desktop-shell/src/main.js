@@ -1813,6 +1813,32 @@ async function probeStep(step) {
       ),
     };
   }
+  if (step.type === 'keydown') {
+    // 只向页面 document 派发一次 keydown，不经过真实 DISPLAY 键鼠。
+    const source = step.options && typeof step.options === 'object' ? step.options : step;
+    const keyboard = {
+      key: String(source.key || ''),
+      ctrlKey: Boolean(source.ctrlKey),
+      metaKey: Boolean(source.metaKey),
+      altKey: Boolean(source.altKey),
+      shiftKey: Boolean(source.shiftKey),
+    };
+    return js.executeJavaScript(
+      `(() => {
+        const event = new KeyboardEvent('keydown', {
+          ...${JSON.stringify(keyboard)},
+          bubbles: true,
+          cancelable: true,
+        });
+        const dispatched = document.dispatchEvent(event);
+        return {
+          defaultPrevented: event.defaultPrevented,
+          dispatched,
+          snapshot: ${PROBE_SNAPSHOT_JS},
+        };
+      })()`,
+    );
+  }
   if (step.type === 'canvasWheel') {
     return {
       snapshot: await js.executeJavaScript(

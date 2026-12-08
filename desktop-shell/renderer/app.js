@@ -5712,12 +5712,7 @@
       closeModelConfig();
       closeTaskModal();
     }
-    // 评审用快捷键，不在产品界面显示切换栏。
-    if ((event.ctrlKey || event.metaKey) && /^[1-6]$/.test(event.key)) {
-      event.preventDefault();
-      const index = Number(event.key) - 1;
-      setState(STATES[index], { announce: true });
-    }
+    // 产品窗不再用 Ctrl/Cmd+1..6 切换评审状态；评审态只从启动参数和 URL query/hash 进入。
   });
 
   window.addEventListener('hashchange', () => {

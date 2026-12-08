@@ -3,8 +3,8 @@
 /**
  * 六个评审状态的唯一来源。
  *
- * 产品窗口本身不显示「审阅切换」栏；这里只提供 URL/hash、启动参数和
- * 键盘快捷键使用的状态名，供对照第二版六张效果图。
+ * 产品窗口本身不显示「审阅切换」栏；这里只提供 URL/hash 和启动参数使用
+ * 的状态名，供对照第二版六张效果图。产品窗不绑定键盘切态快捷键。
  */
 (function initStates(root) {
   const STATES = ['empty', 'nomodel', 'plan', 'plan-bands', 'result', 'compare'];
