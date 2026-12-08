@@ -128,6 +128,10 @@
   let mentionCandidates = [];
   let mentionTaskId = '';
   let mentionLoading = false;
+  // 每次失效递增；异步 listTaskLayers 返回时用它判断结果是否已过期。
+  let mentionGeneration = 0;
+  let mentionLoadPromise = null;
+  let mentionLoadScope = null;
   let chatSending = false;
   // 最近一次由回车、发送按钮或方案卡按钮触发的异步动作；隐藏窗探针用它等待完成。
   let liveActionPromise = Promise.resolve();
@@ -1338,87 +1342,130 @@
     }
   }
 
-  function resetMentions() {
-    mentionPaths = [];
+  // 只失效 @ 候选缓存与飞行中请求，不清已选 @ 标签：
+  // 打开/登记影像后标签仍属于当前任务，但下一次打开 @ 菜单必须重新读。
+  function invalidateMentionCandidates() {
+    mentionGeneration += 1;
     mentionCandidates = [];
     mentionTaskId = '';
+    mentionLoading = false;
+    mentionLoadPromise = null;
+    mentionLoadScope = null;
+  }
+
+  function resetMentions() {
+    mentionPaths = [];
+    invalidateMentionCandidates();
     renderMentionChips();
     closeMentionMenu();
   }
 
   async function loadMentionCandidates(options = {}) {
     if (!bridge || !currentTask?.root) {
-      mentionCandidates = [];
-      mentionTaskId = '';
+      invalidateMentionCandidates();
       return [];
     }
     if (!options.force && mentionTaskId === currentTask.task_id && mentionCandidates.length) {
       return mentionCandidates;
     }
-    if (mentionLoading) {
-      return mentionCandidates;
+    const scope = taskScope();
+    // 同一任务已有飞行中请求时共用它：并发第二次打开 @ 不能拿到空/旧列表。
+    if (mentionLoading && mentionLoadPromise && mentionLoadScope
+      && mentionLoadScope.taskId === scope.taskId
+      && mentionLoadScope.taskRoot === scope.taskRoot) {
+      const awaitedGeneration = mentionGeneration;
+      await mentionLoadPromise;
+      if (awaitedGeneration === mentionGeneration && scopeIsCurrent(scope)) {
+        return mentionCandidates;
+      }
+      // 等待期间缓存被失效（打开影像/导入/切任务）：按当前任务重新拉取。
+      return loadMentionCandidates(options);
     }
+    const generation = mentionGeneration;
     mentionLoading = true;
-    try {
-      const response = await bridge.listTaskLayers(currentTask.root);
-      const files = response?.files_by_kind || {};
-      const byPath = new Map();
-      for (const kind of MENTION_KIND_ORDER) {
-        for (const file of files[kind] || []) {
-          const key = mentionPathKey(file.path);
+    mentionLoadScope = scope;
+    const request = (async () => {
+      try {
+        const response = await bridge.listTaskLayers(scope.taskRoot);
+        // 返回时任务已切走，或缓存已被打开影像/导入失效：丢弃结果，
+        // 绝不能把旧任务的图层列表挂到当前任务的 mentionTaskId 上。
+        if (!scopeIsCurrent(scope) || generation !== mentionGeneration) {
+          return mentionCandidates;
+        }
+        const files = response?.files_by_kind || {};
+        const byPath = new Map();
+        for (const kind of MENTION_KIND_ORDER) {
+          for (const file of files[kind] || []) {
+            const key = mentionPathKey(file.path);
+            if (!key) {
+              continue;
+            }
+            byPath.set(key, {
+              path: file.path,
+              name: file.name || baseName(file.path),
+              kind: file.kind || kind,
+              relativePath: file.relative_path || file.name || baseName(file.path),
+              isRaster: Boolean(file.is_raster),
+              registered: false,
+            });
+          }
+        }
+        // /layer/list 同时返回已登记图层（含任务目录外的绝对路径）。按绝对路径
+        // 合并去重；物理文件已在 files_by_kind 里出现时只补 registered 标记。
+        for (const layer of response?.layers || []) {
+          const key = mentionPathKey(layer?.path);
           if (!key) {
             continue;
           }
+          const existing = byPath.get(key);
+          if (existing) {
+            existing.registered = true;
+            continue;
+          }
+          const layerName = layer.display_name || baseName(layer.path);
           byPath.set(key, {
-            path: file.path,
-            name: file.name || baseName(file.path),
-            kind: file.kind || kind,
-            relativePath: file.relative_path || file.name || baseName(file.path),
-            isRaster: Boolean(file.is_raster),
-            registered: false,
+            path: layer.path,
+            name: layerName,
+            kind: mentionKindForLayerRole(layer.role),
+            // 任务外路径不假装落在任务根下，直接用显示名/文件名。
+            relativePath: layerName,
+            isRaster: /\.tiff?$/i.test(String(layer.path || '')),
+            registered: true,
           });
         }
-      }
-      // /layer/list 同时返回已登记图层（含任务目录外的绝对路径）。按绝对路径
-      // 合并去重；物理文件已在 files_by_kind 里出现时只补 registered 标记。
-      for (const layer of response?.layers || []) {
-        const key = mentionPathKey(layer?.path);
-        if (!key) {
-          continue;
+        const collected = [...byPath.values()];
+        // 稳定排序把后补的已登记外部图层归回 input/results/reports 分组，
+        // 不破坏原有分组顺序；未知角色排在最后，不吞掉任何候选。
+        const kindRank = (kind) => {
+          const index = MENTION_KIND_ORDER.indexOf(kind);
+          return index < 0 ? MENTION_KIND_ORDER.length : index;
+        };
+        collected.sort((left, right) => kindRank(left.kind) - kindRank(right.kind));
+        mentionCandidates = collected;
+        mentionTaskId = scope.taskId;
+        return mentionCandidates;
+      } catch {
+        if (!scopeIsCurrent(scope) || generation !== mentionGeneration) {
+          return mentionCandidates;
         }
-        const existing = byPath.get(key);
-        if (existing) {
-          existing.registered = true;
-          continue;
+        mentionCandidates = [];
+        mentionTaskId = scope.taskId;
+        return mentionCandidates;
+      } finally {
+        // 只有仍属于本次 generation 时才收尾，避免旧请求把新请求的 loading 清掉。
+        if (generation === mentionGeneration) {
+          mentionLoading = false;
+          mentionLoadScope = null;
         }
-        const layerName = layer.display_name || baseName(layer.path);
-        byPath.set(key, {
-          path: layer.path,
-          name: layerName,
-          kind: mentionKindForLayerRole(layer.role),
-          // 任务外路径不假装落在任务根下，直接用显示名/文件名。
-          relativePath: layerName,
-          isRaster: /\.tiff?$/i.test(String(layer.path || '')),
-          registered: true,
-        });
       }
-      const collected = [...byPath.values()];
-      // 稳定排序把后补的已登记外部图层归回 input/results/reports 分组，
-      // 不破坏原有分组顺序；未知角色排在最后，不吞掉任何候选。
-      const kindRank = (kind) => {
-        const index = MENTION_KIND_ORDER.indexOf(kind);
-        return index < 0 ? MENTION_KIND_ORDER.length : index;
-      };
-      collected.sort((left, right) => kindRank(left.kind) - kindRank(right.kind));
-      mentionCandidates = collected;
-      mentionTaskId = currentTask.task_id;
-      return mentionCandidates;
-    } catch {
-      mentionCandidates = [];
-      mentionTaskId = currentTask.task_id;
-      return mentionCandidates;
+    })();
+    mentionLoadPromise = request;
+    try {
+      return await request;
     } finally {
-      mentionLoading = false;
+      if (mentionLoadPromise === request) {
+        mentionLoadPromise = null;
+      }
     }
   }
 
@@ -1758,8 +1805,12 @@
       currentConversation = firstConversation(conversations);
       // 切任务后先回到文件夹页，列出新当前任务的真实目录。
       setRightPaneMode('folder', { refresh: false });
-    } else if (!currentConversation) {
-      currentConversation = firstConversation(conversations);
+    } else {
+      // 同一任务被重新打开/导入时也重新读取可见集合，避免沿用导入前的候选。
+      invalidateMentionCandidates();
+      if (!currentConversation) {
+        currentConversation = firstConversation(conversations);
+      }
     }
     renderTaskList();
     await refreshFolderListing();
@@ -4535,9 +4586,8 @@
     applyStateVisibility();
     setRightPaneMode('canvas', { refresh: false });
     // 打开影像会把外部绝对路径登记进当前任务 layers.json；这里失效 @ 候选
-    // 缓存，下一次打开 @ 菜单必须重新读取，不能返回打开前的旧列表。
-    mentionCandidates = [];
-    mentionTaskId = '';
+    // 缓存与飞行中请求，下一次打开 @ 菜单必须重新读取，不能返回打开前的旧列表。
+    invalidateMentionCandidates();
     refreshFolderListing();
     showToast(`已打开 ${result.fileName}（仅预览，尚未开算）`);
   }

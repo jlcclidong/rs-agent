@@ -23,7 +23,7 @@ const SMOKE_TEST = process.argv.includes('--smoke-test');
 const OPEN_PROBE_PATH = readArgValue('--open-probe');
 const WORKSPACE_PROBE_PATH = readArgValue('--workspace-probe');
 // 隐藏窗探针可临时给 inspect / chat / compute 加延迟，用于观察对话里的「工作中」。
-const probeDelays = { inspect: 0, chat: 0, compute: 0 };
+const probeDelays = { inspect: 0, chat: 0, compute: 0, layers: 0 };
 const SIDECAR_READY_TIMEOUT_MS = 8000;
 const PREVIEW_TIMEOUT_MS = 30000;
 // 放大核对画布时 1024 像素快视图会明显发糊；2048 只按目标尺寸读取，不整幅入内存。
@@ -1427,6 +1427,8 @@ function registerIpc() {
     }
   });
   ipcMain.handle('layer:list', async (_event, request = {}) => {
+    // 隐藏窗验收钩子可延迟图层列表，用来复现切任务时 @ 候选的竞态。
+    await probeDelay('layers');
     const taskRoot = typeof request.taskRoot === 'string' && request.taskRoot
       ? request.taskRoot
       : currentTask?.root;
@@ -1695,7 +1697,7 @@ async function probeStep(step) {
     };
   }
   if (step.type === 'setDelay') {
-    for (const kind of ['inspect', 'chat', 'compute']) {
+    for (const kind of ['inspect', 'chat', 'compute', 'layers']) {
       if (step[kind] !== undefined) {
         probeDelays[kind] = Math.max(0, Number(step[kind]) || 0);
       }
@@ -1720,6 +1722,12 @@ async function probeStep(step) {
     return {
       snapshot: await js.executeJavaScript('window.rsAgentProbe.finishAction()'),
     };
+  }
+  if (step.type === 'wait') {
+    // 等待竞态里的延迟 IPC 返回（例如旧任务的 layer:list），不派发任何键鼠。
+    const ms = Math.max(0, Number(step.ms) || 0);
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    return {};
   }
   if (step.type === 'listMentions') {
     return {
