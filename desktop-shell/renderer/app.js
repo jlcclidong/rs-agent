@@ -113,6 +113,10 @@
   let folderLoadTaskRoot = '';
   let planCounter = 0;
   const pendingPlans = new Map();
+  // 同一任务内按 conversation_id 缓存对话流 DOM 与待确认方案。
+  // 切走时把整段对话（含方案卡 / 结果卡）移入 DocumentFragment，切回时原样挂回；
+  // 这样不依赖 conversations.py 的磁盘纯文本，也不会丢按钮与 plan 的绑定。
+  const conversationLiveCache = new Map();
   // 工作区 / 任务 / 对话只保存 sidecar 返回的 DTO；渲染进程不写任务 JSON。
   let workspaceRoot = '';
   let tasks = [];
@@ -1780,6 +1784,9 @@
     viewingRaster = null;
     previewOnly = false;
     folderListing = null;
+    // 对话流缓存同样按任务隔离；换任务必须整批丢弃，避免把上一个任务的
+    // 方案卡 / 结果卡串到新任务里。
+    conversationLiveCache.clear();
     setState('empty', { announce: false, updateUrl: false });
     renderFolderListing();
   }
@@ -1793,6 +1800,10 @@
       return { ok: false, message: '当前没有可读取的对话' };
     }
     const scope = taskScope();
+    // 先按「切走瞬间」的 DOM 暂存当前对话，再异步读取目标对话；
+    // 目标命中缓存时直接挂回，方案卡 / 结果卡与确认按钮都保持原样。
+    const previousConversationId = currentConversation?.conversation_id || '';
+    stashLiveConversation(previousConversationId);
     const response = await bridge.getConversation(scope.taskRoot, conversationId);
     if (!scopeIsCurrent(scope)) {
       // 对话属于发起任务；切任务后不重绘当前任务，也不更新它的对话列表。
@@ -1800,11 +1811,15 @@
     }
     if (!response?.ok) {
       showToast(response?.message || '读取对话失败');
+      // 读取失败时尽量把刚才暂存的旧对话挂回去，不把对话区留空。
+      restoreLiveConversation(previousConversationId);
       return response || { ok: false };
     }
     currentConversation = response.conversation;
     expandedTaskIds.add(scope.taskId);
-    renderConversation(response.conversation);
+    if (!restoreLiveConversation(conversationId)) {
+      renderConversation(response.conversation);
+    }
     resetMentions();
     renderTaskList();
     updateTaskTitle();
@@ -2041,6 +2056,8 @@
       showToast('当前还没有任务；请先新建任务或打开一景影像。');
       return { ok: false, message: '尚未选择任务' };
     }
+    // 新建对话会清空对话区；先把当前对话的活卡暂存，切回时还能原样恢复。
+    const previousConversationId = currentConversation?.conversation_id || '';
     try {
       const response = await bridge.createConversation(
         currentTask.root,
@@ -2062,6 +2079,8 @@
       currentConversation = summary;
       expandedTaskIds.add(currentTask.task_id);
       // 只清对话区里的方案/结果卡；openedRaster、liveResult 与右侧画布保持不动。
+      // 清之前把旧对话暂存到本任务缓存，切回旧对话时再挂回。
+      stashLiveConversation(previousConversationId);
       clearLiveConversation();
       resetMentions();
       composerInput.value = '';
@@ -2336,6 +2355,53 @@
     }
     pendingPlans.clear();
     planCounter = 0;
+  }
+
+  /**
+   * 切走当前对话前，把对话流 DOM 与 pendingPlans 暂存到 conversationLiveCache。
+   *
+   * document 节点（含方案卡 / 结果卡及其事件监听）只是移入 DocumentFragment，
+   * 不销毁；pendingPlans 复制一份，planCounter 也一并记住，切回时才能
+   * 用原 plan 对象恢复确认按钮的绑定。没有实际内容时不建缓存，避免把
+   * 「刚被清空的对话」误当成已缓存而跳过后续的磁盘历史重绘。
+   */
+  function stashLiveConversation(conversationId) {
+    const hasContent = Boolean(liveTranscript?.firstChild) || pendingPlans.size > 0;
+    if (conversationId && liveTranscript && hasContent) {
+      const fragment = document.createDocumentFragment();
+      while (liveTranscript.firstChild) {
+        fragment.appendChild(liveTranscript.firstChild);
+      }
+      conversationLiveCache.set(conversationId, {
+        fragment,
+        pendingPlans: new Map(pendingPlans),
+        planCounter,
+      });
+    }
+    // 无论是否命中缓存，当前活动流的方案引用都不能带到下一段对话。
+    pendingPlans.clear();
+    planCounter = 0;
+  }
+
+  /**
+   * 切回已缓存对话时，把暂存的 DOM 与 pendingPlans 原样恢复。
+   * 返回 false 表示没有缓存，调用方应退回 renderConversation 重绘纯文本历史。
+   */
+  function restoreLiveConversation(conversationId) {
+    const cached = conversationId ? conversationLiveCache.get(conversationId) : null;
+    if (!cached) {
+      return false;
+    }
+    if (liveTranscript) {
+      liveTranscript.textContent = '';
+      liveTranscript.appendChild(cached.fragment);
+    }
+    pendingPlans.clear();
+    for (const [planId, plan] of cached.pendingPlans) {
+      pendingPlans.set(planId, plan);
+    }
+    planCounter = cached.planCounter;
+    return true;
   }
 
   /**
@@ -4614,6 +4680,8 @@
     openFailure = null;
     if (!isAppend) {
       clearLiveResult();
+      // 换任务 / 新任务时对话流缓存也必须一起丢弃，避免卡串到新任务。
+      conversationLiveCache.clear();
       clearLiveConversation();
     }
     setState('empty', { keepOpened: true, updateUrl: false });
