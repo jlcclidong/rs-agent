@@ -3662,7 +3662,8 @@
     card.appendChild(list);
 
     // 每个角色自带「影像 + 波段」选择器；data-live-bands 保留给既有探针。
-    const roles = makeNode('dl', 'plan-lead plan-roles');
+    // 角色区必须独立成块，不能复用方案摘要的 dl.plan-lead（两列会把角色行挤成并排）。
+    const roles = makeNode('div', 'plan-roles');
     roles.dataset.liveBands = '';
     const gridHolder = makeNode('div', 'plan-grid-holder');
     const calibrationHolder = makeNode('div', 'plan-calibration-holder');
@@ -4290,6 +4291,22 @@
         height: Math.round(rect.height * 100) / 100,
       };
     };
+    // 角色行实量：用于验收「每角色独占一行、控件不重叠」。
+    const layoutRect = (node) => {
+      if (!node) {
+        return null;
+      }
+      const rect = node.getBoundingClientRect();
+      return {
+        left: Math.round(rect.left * 100) / 100,
+        top: Math.round(rect.top * 100) / 100,
+        right: Math.round(rect.right * 100) / 100,
+        bottom: Math.round(rect.bottom * 100) / 100,
+        width: Math.round(rect.width * 100) / 100,
+        height: Math.round(rect.height * 100) / 100,
+      };
+    };
+    const rolesContainer = plan?.querySelector('[data-live-bands]');
     return {
       openState: body.dataset.openState || '',
       hasLiveResult: body.classList.contains('has-live-result'),
@@ -4341,6 +4358,23 @@
         band: node.dataset.band || '',
         inferred: node.dataset.inferred === 'true',
         text: node.textContent || '',
+      })),
+      // 角色容器与每行的布局实量，供隐藏窗测试断言角色区修复不回归。
+      planRolesContainer: rolesContainer ? {
+        tag: rolesContainer.tagName.toLowerCase(),
+        className: rolesContainer.className,
+        rect: layoutRect(rolesContainer),
+      } : null,
+      planRoleLayout: [...(plan?.querySelectorAll('[data-live-role]') || [])].map((node) => ({
+        role: node.dataset.role || '',
+        rect: layoutRect(node),
+        label: layoutRect(node.querySelector('.plan-role-label')),
+        status: layoutRect(node.querySelector('.plan-role-status')),
+        fields: [...node.querySelectorAll('.plan-role-field')].map((field) => layoutRect(field)),
+        selects: [...node.querySelectorAll('select')].map((select) => ({
+          label: select.getAttribute('aria-label') || '',
+          rect: layoutRect(select),
+        })),
       })),
       resultVisible: Boolean(result),
       resultIndex: result?.dataset.index || '',

@@ -2288,6 +2288,17 @@ button.chip:hover {
     padding-left: 16px;
     padding-right: 16px;
   }
+
+  /* 最窄窗口下再让角色行收成三列，状态另起一行，避免两个下拉互相挤压。 */
+  .plan-role {
+    grid-template-columns: 4.5rem minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+  }
+
+  .plan-role-status {
+    grid-column: 2 / -1;
+    justify-self: start;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
