@@ -54,7 +54,8 @@ WRITE_TOOL_OUTPUTS: dict[str, tuple[str, ...]] = {
     "mlc_train": ("signatures_path",),
     "mlc_train_from_labels": ("signatures_path",),
     "svm_standardize": ("output_path",),
-    # 模型总会写出；标准化参数仅在非空时写出，空字符串在包装里跳过。
+    # 模型总会写出；标准化参数只在提供时写出。空串/空白也算“给了路径”，
+    # 会被下面统一拒绝，不能悄悄落到进程 cwd。
     "svm_train": ("model_path", "standardization_path"),
 }
 
@@ -200,11 +201,12 @@ def guard_chat_write_tool(tool: Callable[..., Any], task: Task) -> Callable[...,
             raise ToolFailed(f"无法校验写工具参数：{exc}") from exc
         input_paths = _input_paths_from_bound(bound, input_names)
         try:
-            # 每个会写盘的输出参数都要单独校验；空输出（如未做标准化的
-            # standardization_path）跳过，交给工具自身处理。
+            # 每个会写盘的输出参数都要单独校验。只有 None 表示“可选输出未提供”
+            # （如未做标准化时的 standardization_path），可以跳过；空串和纯空白
+            # 仍是显式给出的路径，必须交给 validate_chat_write_path 拒绝。
             for output_name in output_names:
                 output_value = bound.arguments.get(output_name)
-                if output_value is None or str(output_value).strip() == "":
+                if output_value is None:
                     continue
                 validate_chat_write_path(task, output_value, input_paths)
         except ChatWriteRejected as exc:

@@ -397,6 +397,138 @@ def test_sandbox_svm_train_guards_model_and_standardization(tmp_path: Path) -> N
     assert not outside_std.exists()
 
 
+@pytest.mark.parametrize("blank", ["", "   ", "\t"])
+def test_sandbox_band_math_rejects_blank_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blank: str
+) -> None:
+    """band_math 的空白 output_path 不能跳过校验，也不得落到进程 cwd。"""
+    task = create_task(tmp_path / "workspace", "空白波段任务", task_id="guard-blank-band")
+    source = _make_source(task.input_dir / "scene.tif")
+    source_hash = _sha256(source)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    sandboxed = {tool.__name__: tool for tool in sandbox_chat_tools(task)}
+
+    with pytest.raises(ToolFailed, match="输出路径不能为空"):
+        sandboxed["band_math"](
+            image_path=str(source),
+            expression="B2-B1",
+            output_path=blank,
+        )
+
+    assert _sha256(source) == source_hash
+    assert not list(task.results_dir.iterdir())
+    assert not list(cwd.iterdir())
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\t"])
+def test_sandbox_mlc_train_rejects_blank_signatures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blank: str
+) -> None:
+    """mlc_train 的空白 signatures_path 直接拒绝，不写 JSON、不落 cwd。"""
+    task = create_task(tmp_path / "workspace", "空白签名任务", task_id="guard-blank-mlc")
+    samples = _write_mlc_samples(task.input_dir / "samples.json")
+    samples_hash = _sha256(samples)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    sandboxed = {tool.__name__: tool for tool in sandbox_chat_tools(task)}
+
+    with pytest.raises(ToolFailed, match="输出路径不能为空"):
+        sandboxed["mlc_train"](samples_path=str(samples), signatures_path=blank)
+
+    assert _sha256(samples) == samples_hash
+    assert not list(task.results_dir.iterdir())
+    assert not list(cwd.iterdir())
+
+
+def _write_svm_samples(path: Path) -> Path:
+    """两个类别、每类两个样本的轻量 SVM 训练样本。"""
+    return _write_json(
+        path,
+        {"rows": [[1.0, 1.0], [2.0, 2.0], [1.0, 2.0], [2.0, 1.0]], "labels": [1, 2, 1, 2]},
+    )
+
+
+@pytest.mark.parametrize("blank", ["", "   ", "\t"])
+def test_sandbox_svm_train_rejects_blank_model_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blank: str
+) -> None:
+    """svm_train 的空白 model_path 直接拒绝，不训练、不写模型、不落 cwd。"""
+    task = create_task(tmp_path / "workspace", "空白模型任务", task_id="guard-blank-svm")
+    samples = _write_svm_samples(task.input_dir / "samples.json")
+    samples_hash = _sha256(samples)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    sandboxed = {tool.__name__: tool for tool in sandbox_chat_tools(task)}
+
+    with pytest.raises(ToolFailed, match="输出路径不能为空"):
+        sandboxed["svm_train"](
+            samples_path=str(samples),
+            model_path=blank,
+            standardize=False,
+        )
+
+    assert _sha256(samples) == samples_hash
+    assert not list(task.results_dir.iterdir())
+    assert not list(cwd.iterdir())
+
+
+def test_sandbox_svm_train_rejects_blank_standardization_with_valid_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """model_path 合法但 standardization_path 为空白时仍拒绝，且不产生任何文件。"""
+    task = create_task(tmp_path / "workspace", "半空白 SVM 任务", task_id="guard-half-svm")
+    samples = _write_svm_samples(task.input_dir / "samples.json")
+    samples_hash = _sha256(samples)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    sandboxed = {tool.__name__: tool for tool in sandbox_chat_tools(task)}
+    model_in_results = task.results_dir / "model.xml"
+
+    with pytest.raises(ToolFailed, match="输出路径不能为空"):
+        sandboxed["svm_train"](
+            samples_path=str(samples),
+            model_path=str(model_in_results),
+            standardization_path="   ",
+        )
+
+    assert not model_in_results.exists()
+    assert not (task.results_dir / "standardization.json").exists()
+    assert _sha256(samples) == samples_hash
+    assert not list(task.results_dir.iterdir())
+    assert not list(cwd.iterdir())
+
+
+def test_sandbox_svm_train_rejects_blank_model_with_valid_standardization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """反向半空白：model_path 为空白、standardization_path 合法时同样拒绝。"""
+    task = create_task(tmp_path / "workspace", "反向半空白 SVM", task_id="guard-half-svm-rev")
+    samples = _write_svm_samples(task.input_dir / "samples.json")
+    samples_hash = _sha256(samples)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    sandboxed = {tool.__name__: tool for tool in sandbox_chat_tools(task)}
+    std_in_results = task.results_dir / "standardization.json"
+
+    with pytest.raises(ToolFailed, match="输出路径不能为空"):
+        sandboxed["svm_train"](
+            samples_path=str(samples),
+            model_path="\t",
+            standardization_path=str(std_in_results),
+        )
+
+    assert not std_in_results.exists()
+    assert _sha256(samples) == samples_hash
+    assert not list(task.results_dir.iterdir())
+    assert not list(cwd.iterdir())
+
+
 def test_chat_svm_standardize_rejects_output_outside_task(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
