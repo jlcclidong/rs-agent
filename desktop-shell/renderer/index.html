@@ -298,6 +298,21 @@
               </div>
               <p class="instr-hint">按任务目录列真实文件</p>
             </div>
+            <div class="folder-compare" id="folderCompareDock" hidden>
+              <div class="folder-compare-head">
+                <span class="folder-compare-title">影像对比</span>
+                <span class="folder-compare-count" id="folderCompareCount">已选 0/2</span>
+              </div>
+              <p class="folder-compare-hint" id="folderCompareHint">勾选两幅影像后对比；也可勾选一幅与当前画布影像对比。</p>
+              <p class="folder-compare-selection" id="folderCompareSelectionText" hidden></p>
+              <p class="folder-compare-grid-notice" id="folderCompareGridNotice" hidden></p>
+              <div class="folder-compare-actions">
+                <button class="folder-compare-primary" id="folderCompareBtn" type="button" disabled>对比所选两景</button>
+                <button class="tool-text" id="folderCompareConfirmBtn" type="button" hidden>确认仍要对比</button>
+                <button class="tool-text" id="folderCompareClearBtn" type="button" hidden>清空勾选</button>
+                <button class="tool-text" id="folderCompareDockExitBtn" type="button" hidden>退出对比</button>
+              </div>
+            </div>
             <div class="folder-body">
               <p class="folder-empty" id="folderEmpty">还没有任务。新建任务，或打开一景影像开始；这里会列出任务的 input、results 与 reports 文件。</p>
               <div class="folder-groups" id="folderGroups" hidden></div>
@@ -334,6 +349,8 @@
               <div class="tool-check" data-states="scene opened">
                 <button class="tool-text" id="compareBtn" type="button" disabled>对比</button>
                 <button class="tool-text" id="splitBtn" type="button" aria-pressed="false" disabled>分屏</button>
+                <button class="tool-text" id="folderCompareModeBtn" type="button" hidden>分屏</button>
+                <button class="tool-text" id="folderCompareExitBtn" type="button" hidden>退出影像对比</button>
               </div>
             </div>
 
@@ -359,8 +376,8 @@
                   </div>
                 </div>
                 <div class="swipe-labels" id="swipeLabels" hidden aria-hidden="true">
-                  <span class="swipe-label">结果</span>
-                  <span class="swipe-label">来源快照</span>
+                  <span class="swipe-label" id="swipeLabelLeft">结果</span>
+                  <span class="swipe-label" id="swipeLabelRight">来源快照</span>
                 </div>
                 <div class="swipe-divider" id="swipeDivider" data-swipe-handle hidden
                   role="separator" aria-orientation="vertical"

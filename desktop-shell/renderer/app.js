@@ -69,6 +69,19 @@
   const folderGroups = document.getElementById('folderGroups');
   const folderEmpty = document.getElementById('folderEmpty');
   const folderTaskLabel = document.getElementById('folderTaskLabel');
+  const folderCompareDock = document.getElementById('folderCompareDock');
+  const folderCompareCount = document.getElementById('folderCompareCount');
+  const folderCompareHint = document.getElementById('folderCompareHint');
+  const folderCompareSelectionText = document.getElementById('folderCompareSelectionText');
+  const folderCompareGridNotice = document.getElementById('folderCompareGridNotice');
+  const folderCompareBtn = document.getElementById('folderCompareBtn');
+  const folderCompareConfirmBtn = document.getElementById('folderCompareConfirmBtn');
+  const folderCompareClearBtn = document.getElementById('folderCompareClearBtn');
+  const folderCompareDockExitBtn = document.getElementById('folderCompareDockExitBtn');
+  const folderCompareModeBtn = document.getElementById('folderCompareModeBtn');
+  const folderCompareExitBtn = document.getElementById('folderCompareExitBtn');
+  const swipeLabelLeft = document.getElementById('swipeLabelLeft');
+  const swipeLabelRight = document.getElementById('swipeLabelRight');
   const viewFolderBtn = document.getElementById('viewFolderBtn');
   const taskListEl = document.getElementById('taskList');
   const railTasksEmpty = document.getElementById('railTasksEmpty');
@@ -117,6 +130,12 @@
   let folderLoadPromise = null;
   let folderLoadTaskId = '';
   let folderLoadTaskRoot = '';
+  // 文件夹两景对比是独立入口：勾选最多两幅，退出后保留勾选；
+  // 与「与来源对比」共用分屏/滑动外观，但不读写 liveResult 和 openedRaster。
+  let folderCompareSelection = [];
+  let folderComparePending = null;
+  let folderCompare = null;
+  const folderPreviewCache = new Map();
   let planCounter = 0;
   const pendingPlans = new Map();
   // 同一任务内按 conversation_id 缓存对话流 DOM 与待确认方案。
@@ -227,9 +246,10 @@
   }
 
   function applyStateVisibility() {
-    // 已打开真实文件或文件夹预览时复用 empty 状态外壳，但用 opened 令牌显示画布，
+    // 已打开真实文件、文件夹预览或两景对比时复用 empty 状态外壳，但用 opened 令牌显示画布，
     // 避免把真实影像塞进 plan/result 等评审示意态。
-    const effectiveState = isOpenedView() ? 'opened' : currentState;
+    const comparingFolder = folderCompareActive();
+    const effectiveState = (comparingFolder || isOpenedView()) ? 'opened' : currentState;
     document.querySelectorAll('[data-states], [data-index]').forEach((node) => {
       const stateOk = nodeMatchesState(node, effectiveState);
       // 结果卡是对话流里的历史记录：第二景开算、打开别的影像或换指数时
@@ -239,16 +259,34 @@
     });
 
     const failureNode = document.getElementById('openFailure');
-    const showFailure = Boolean(openFailure) && !openedRaster && currentState === 'empty';
+    const showFailure = Boolean(openFailure)
+      && !openedRaster
+      && currentState === 'empty'
+      && !comparingFolder;
     if (failureNode) {
       failureNode.hidden = !showFailure;
     }
-    // 空态提示只应出现在真正的空态；成功打开或已有真实结果时不能重新叠在画布上。
+    // 空态提示只应出现在真正的空态；打开影像、预览或两景对比时不能重新叠在画布上。
     const emptyNode = document.querySelector('.well-empty');
     if (emptyNode) {
-      emptyNode.hidden = showFailure || isOpenedView() || currentState !== 'empty';
+      emptyNode.hidden = comparingFolder || showFailure || isOpenedView() || currentState !== 'empty';
     }
     updateLiveResultChrome();
+    // 两景对比时结果侧在 opened 外壳下默认隐藏，必须显式恢复左右两栏与名称。
+    if (comparingFolder) {
+      if (sourcePane) {
+        sourcePane.hidden = false;
+      }
+      if (resultPane) {
+        resultPane.hidden = false;
+      }
+      if (sourcePaneName) {
+        sourcePaneName.hidden = false;
+      }
+      if (resultPaneName) {
+        resultPaneName.hidden = false;
+      }
+    }
     canvasView.refresh();
   }
 
@@ -264,6 +302,9 @@
   }
 
   function compareIsActive() {
+    if (folderCompareActive()) {
+      return true;
+    }
     return liveCompareAvailable() ? liveCompare : currentState === 'compare';
   }
 
@@ -324,6 +365,23 @@
   }
 
   function updateCompareButtons() {
+    // 两景对比期间专用按钮接管画布；沿用「与来源对比」的两个按钮会混淆语义，
+    // 先禁用，退出影像对比后按 liveResult / 评审态自动恢复。
+    if (folderCompareActive()) {
+      if (compareBtn) {
+        compareBtn.disabled = true;
+        compareBtn.textContent = '对比';
+        compareBtn.setAttribute('aria-pressed', 'false');
+        compareBtn.title = '正在对比两幅勾选影像；请用「退出影像对比」结束';
+      }
+      if (splitBtn) {
+        splitBtn.disabled = true;
+        splitBtn.textContent = '分屏';
+        splitBtn.setAttribute('aria-pressed', 'false');
+        splitBtn.title = '正在对比两幅勾选影像';
+      }
+      return;
+    }
     const live = liveCompareAvailable();
     const review = reviewCompareAvailable();
     const canCompare = live || review;
@@ -355,6 +413,19 @@
   }
 
   function syncCompareChrome() {
+    // 文件夹两景对比与「与来源对比」共用 is-split / is-swipe 外观，
+    // 但图片、名称、滑动标签由独立的 folderCompare 快照驱动。
+    if (folderCompareActive()) {
+      applyFolderCompareChrome();
+      updateCompareButtons();
+      return;
+    }
+    if (swipeLabelLeft) {
+      swipeLabelLeft.textContent = '结果';
+    }
+    if (swipeLabelRight) {
+      swipeLabelRight.textContent = '来源快照';
+    }
     const live = liveCompareAvailable();
     const active = live ? liveCompare : currentState === 'compare';
     const mode = active ? compareMode : 'split';
@@ -381,6 +452,10 @@
   }
 
   function enterCompare(mode = 'split') {
+    // 两个入口语义独立：进入来源对比前先退出两景对比，但不删除勾选或 liveResult。
+    if (folderCompareActive()) {
+      exitFolderCompare({ silent: true });
+    }
     compareMode = mode === 'swipe' ? 'swipe' : 'split';
     if (liveCompareAvailable()) {
       if (!liveResult.sourcePreviewDataUrl) {
@@ -403,6 +478,9 @@
   }
 
   function exitCompare() {
+    if (folderCompareActive()) {
+      return exitFolderCompare();
+    }
     if (liveCompareAvailable()) {
       liveCompare = false;
       compareMode = 'split';
@@ -424,6 +502,9 @@
   }
 
   function toggleCompareMode() {
+    if (folderCompareActive()) {
+      return toggleFolderCompareMode();
+    }
     if (!compareIsActive()) {
       return enterCompare('split');
     }
@@ -431,6 +512,588 @@
     applyStateVisibility();
     showToast(compareMode === 'swipe' ? '已切换到滑动对比' : '已切换到分屏对比');
     return true;
+  }
+
+  // ---------- 文件夹两景多选对比（与「与来源对比」独立） ----------
+  function folderCompareActive() {
+    return folderCompare?.active === true;
+  }
+
+  /** 只从已合并的文件夹列表里找栅格；已登记图层同样可以参与对比。 */
+  function folderRasterEntries() {
+    if (!currentTask) {
+      return [];
+    }
+    const merged = mergedFolderEntries();
+    return ['input', 'results', 'reports']
+      .flatMap((kind) => merged[kind])
+      .filter((file) => Boolean(file?.path) && file.is_raster === true);
+  }
+
+  function folderCompareSelectionHas(filePath) {
+    const key = mentionPathKey(filePath);
+    return Boolean(key) && folderCompareSelection.some(
+      (item) => mentionPathKey(item.path) === key,
+    );
+  }
+
+  function findFolderRasterEntry(filePath) {
+    const key = mentionPathKey(filePath);
+    if (!key) {
+      return null;
+    }
+    return folderRasterEntries().find(
+      (file) => mentionPathKey(file.path) === key,
+    ) || null;
+  }
+
+  function folderCompareEntry(file) {
+    return {
+      path: file.path,
+      name: file.name || baseName(file.path),
+      is_raster: true,
+      registered: file.registered === true,
+    };
+  }
+
+  /** 勾选列表随目录刷新自动清理已不存在的文件，避免拿旧路径进入对比。 */
+  function pruneFolderCompareSelection() {
+    const available = new Set(
+      folderRasterEntries().map((file) => mentionPathKey(file.path)),
+    );
+    const next = folderCompareSelection.filter(
+      (item) => available.has(mentionPathKey(item.path)),
+    );
+    if (next.length !== folderCompareSelection.length) {
+      folderCompareSelection = next;
+      folderComparePending = null;
+    }
+  }
+
+  function resetFolderCompareSelection() {
+    folderCompareSelection = [];
+    folderComparePending = null;
+    folderCompare = null;
+    folderPreviewCache.clear();
+    body.classList.remove('folder-compare-active');
+    renderFolderCompareDock();
+  }
+
+  function toggleFolderCompareSelection(filePath, selected) {
+    const entry = findFolderRasterEntry(filePath);
+    if (!entry) {
+      return false;
+    }
+    const key = mentionPathKey(entry.path);
+    const currently = folderCompareSelectionHas(key);
+    const wanted = selected === undefined ? !currently : selected === true;
+    if (wanted === currently) {
+      renderFolderCompareDock();
+      return true;
+    }
+    if (wanted) {
+      if (folderCompareSelection.length >= 2) {
+        renderFolderCompareDock();
+        showToast('最多勾选两幅影像；先取消一幅再勾选');
+        return false;
+      }
+      folderCompareSelection = [...folderCompareSelection, folderCompareEntry(entry)];
+    } else {
+      folderCompareSelection = folderCompareSelection.filter(
+        (item) => mentionPathKey(item.path) !== key,
+      );
+    }
+    // 换勾选后旧的网格确认不再代表当前组合。
+    folderComparePending = null;
+    renderFolderCompareDock();
+    return true;
+  }
+
+  function clearFolderCompareSelection() {
+    if (folderCompareActive()) {
+      exitFolderCompare({ silent: true });
+    }
+    folderCompareSelection = [];
+    folderComparePending = null;
+    folderPreviewCache.clear();
+    renderFolderListing();
+    renderFolderCompareDock();
+    showToast('已清空影像对比勾选');
+  }
+
+  /** 从预览/打开结果里取只读文件头；不读取像元。 */
+  function previewResultMetadata(result) {
+    const files = Array.isArray(result?.scene?.files) ? result.scene.files : [];
+    const file = files.find((item) => item?.metadata) || files[0];
+    return file?.metadata || result?.scene?.metadata || null;
+  }
+
+  /** 画布当前一景可作为两景对比的另一侧；不改变 openedRaster。 */
+  function currentCanvasCompareEntry() {
+    const current = viewingRaster || openedRaster;
+    if (!current?.sourcePath || !current.previewDataUrl) {
+      return null;
+    }
+    return {
+      path: current.sourcePath,
+      name: current.fileName || baseName(current.sourcePath),
+      previewDataUrl: current.previewDataUrl,
+      metadata: previewResultMetadata(current),
+      fromCanvas: true,
+      is_raster: true,
+    };
+  }
+
+  /**
+   * 两景候选：勾满两幅时直接用勾选顺序；只勾一幅时允许叠加当前画布影像。
+   * 两幅勾选优先，避免画布恰好是其中一幅时误把同一景用两次。
+   */
+  function folderCompareCandidates() {
+    const selected = folderCompareSelection.slice(0, 2).map(folderCompareEntry);
+    if (selected.length >= 2) {
+      return selected;
+    }
+    if (selected.length === 1) {
+      const canvas = currentCanvasCompareEntry();
+      if (canvas && mentionPathKey(canvas.path) !== mentionPathKey(selected[0].path)) {
+        return [canvas, selected[0]];
+      }
+    }
+    return selected;
+  }
+
+  /**
+   * 与方案卡网格门禁同语义：CRS 不同不偷偷重投影，直接拒绝；
+   * 同 CRS 但行列/仿射不同，或元数据缺失时，先说明再要求确认。
+   */
+  function folderCompareGrid(leftMeta, rightMeta) {
+    if (!leftMeta || !rightMeta) {
+      return {
+        state: 'unknown',
+        notice: '至少一景读不到网格元数据，无法核对行列与 CRS。进入对比只按快视图并排/滑动显示，不做任何重采样。',
+      };
+    }
+    const leftCrs = planCrsKey(leftMeta);
+    const rightCrs = planCrsKey(rightMeta);
+    if (!leftCrs || !rightCrs) {
+      return {
+        state: 'needs_confirm',
+        notice: `至少一景没有可用 CRS（左：${planCrsLabel(leftMeta)}，右：${planCrsLabel(rightMeta)}），无法核对坐标系。进入对比只按快视图并排/滑动显示，不做重采样。`,
+      };
+    }
+    if (leftCrs !== rightCrs) {
+      return {
+        state: 'crs_mismatch',
+        notice: `两景 CRS 不一致：左 ${planCrsLabel(leftMeta)}，右 ${planCrsLabel(rightMeta)}。本工具不会偷偷重投影，无法并排对比；请先换成同一 CRS 的影像。`,
+      };
+    }
+    if (!planSameGrid(leftMeta, rightMeta)) {
+      const leftText = `${leftMeta.width} × ${leftMeta.height} 像元，${planGridResolutionText(leftMeta)}`;
+      const rightText = `${rightMeta.width} × ${rightMeta.height} 像元，${planGridResolutionText(rightMeta)}`;
+      return {
+        state: 'needs_confirm',
+        notice: `两景 CRS 相同，但网格不同：左 ${leftText}，右 ${rightText}。进入对比只按快视图并排/滑动显示，不做重采样对齐；请确认后再进入。`,
+      };
+    }
+    return { state: 'consistent', notice: '' };
+  }
+
+  /** 按路径取快视图；画布当前景和本轮已预览过的结果直接复用。 */
+  async function ensureFolderCompareSide(entry, scope) {
+    const key = mentionPathKey(entry.path);
+    if (!key) {
+      return null;
+    }
+    if (entry.previewDataUrl && entry.metadata) {
+      return { ...entry };
+    }
+    const cached = folderPreviewCache.get(key);
+    if (cached?.previewDataUrl) {
+      return {
+        ...folderCompareEntry(entry),
+        previewDataUrl: cached.previewDataUrl,
+        metadata: previewResultMetadata(cached),
+        fromCanvas: entry.fromCanvas === true,
+      };
+    }
+    const current = viewingRaster || openedRaster;
+    if (current?.previewDataUrl && mentionPathKey(current.sourcePath) === key) {
+      const side = {
+        ...folderCompareEntry(entry),
+        previewDataUrl: current.previewDataUrl,
+        metadata: previewResultMetadata(current),
+        fromCanvas: true,
+      };
+      folderPreviewCache.set(key, current);
+      return side;
+    }
+    if (!bridge?.previewRaster) {
+      return null;
+    }
+    try {
+      const response = await bridge.previewRaster(entry.path);
+      if (scopeIsStale(scope)) {
+        return null;
+      }
+      if (!response?.ok || !response.previewDataUrl) {
+        return null;
+      }
+      folderPreviewCache.set(key, response);
+      return {
+        ...folderCompareEntry(entry),
+        previewDataUrl: response.previewDataUrl,
+        metadata: previewResultMetadata(response),
+        fromCanvas: entry.fromCanvas === true,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  async function enterFolderCompare(options = {}) {
+    if (!requireBridge('对比两景影像')) {
+      return false;
+    }
+    const candidates = folderCompareCandidates();
+    if (candidates.length < 2) {
+      folderComparePending = null;
+      renderFolderCompareDock();
+      showToast('先勾选两幅影像，或勾选一幅并让画布显示另一景');
+      return false;
+    }
+    if (mentionPathKey(candidates[0].path) === mentionPathKey(candidates[1].path)) {
+      showToast('两幅影像不能是同一路径');
+      return false;
+    }
+    const scope = taskScope();
+    let sides = [];
+    try {
+      sides = await Promise.all(
+        candidates.slice(0, 2).map((entry) => ensureFolderCompareSide(entry, scope)),
+      );
+    } catch {
+      sides = [];
+    }
+    if (scopeIsStale(scope)) {
+      notifyScopeStale('影像对比', scope);
+      return false;
+    }
+    if (!sides[0] || !sides[1]
+      || !sides[0].previewDataUrl || !sides[1].previewDataUrl) {
+      showToast('至少一景的快视图生成失败，暂时不能对比');
+      return false;
+    }
+    const grid = folderCompareGrid(sides[0].metadata, sides[1].metadata);
+    if (grid.state === 'crs_mismatch') {
+      folderComparePending = {
+        left: sides[0],
+        right: sides[1],
+        grid,
+        requiresConfirm: false,
+        mode: options.mode === 'swipe' ? 'swipe' : 'split',
+      };
+      renderFolderCompareDock();
+      showToast('两景 CRS 不一致，无法并排对比；本工具不会偷偷重投影');
+      return false;
+    }
+    if (grid.state !== 'consistent' && options.gridConfirmed !== true) {
+      folderComparePending = {
+        left: sides[0],
+        right: sides[1],
+        grid,
+        requiresConfirm: true,
+        mode: options.mode === 'swipe' ? 'swipe' : 'split',
+      };
+      renderFolderCompareDock();
+      showToast('两景网格不能直接对齐；请先确认说明再进入对比');
+      return false;
+    }
+
+    folderComparePending = null;
+    // 进入影像对比时让出「与来源对比」的活动态，但保留 liveResult 供退出后恢复。
+    liveCompare = false;
+    compareMode = 'split';
+    folderCompare = {
+      active: true,
+      mode: options.mode === 'swipe' ? 'swipe' : 'split',
+      left: sides[0],
+      right: sides[1],
+      grid,
+    };
+    body.classList.add('folder-compare-active');
+    resetSwipeRatio();
+    applyStateVisibility();
+    updateStatusLine();
+    renderFolderCompareDock();
+    setRightPaneMode('canvas', { refresh: false });
+    fitCanvas();
+    canvasView.refresh();
+    showToast(folderCompare.mode === 'swipe' ? '已进入影像滑动对比' : '已进入影像分屏对比');
+    return true;
+  }
+
+  async function confirmFolderCompareGrid() {
+    if (!folderComparePending?.requiresConfirm) {
+      return false;
+    }
+    return enterFolderCompare({
+      gridConfirmed: true,
+      mode: folderComparePending.mode || 'split',
+    });
+  }
+
+  /**
+   * 退出影像对比：保留勾选，方便再次进入；清空按钮或切换任务才丢弃勾选。
+   * 画布恢复为进入前可展示的预览/结果，不删除 liveResult。
+   */
+  function exitFolderCompare(options = {}) {
+    if (!folderCompareActive()) {
+      return false;
+    }
+    folderCompare = null;
+    folderComparePending = null;
+    body.classList.remove('folder-compare-active');
+    if (options.clearSelection) {
+      folderCompareSelection = [];
+    }
+    if (options.restore === false) {
+      syncCompareChrome();
+      applyStateVisibility();
+      updateStatusLine();
+    } else {
+      restoreAfterFolderCompare();
+    }
+    renderFolderCompareDock();
+    if (!options.silent) {
+      showToast(options.clearSelection
+        ? '已退出影像对比，勾选已清空'
+        : '已退出影像对比，勾选保留');
+    }
+    return true;
+  }
+
+  function restoreAfterFolderCompare() {
+    if (liveResult?.previewDataUrl) {
+      if (sceneResult.getAttribute('src') !== liveResult.previewDataUrl) {
+        sceneResult.src = liveResult.previewDataUrl;
+      }
+      sceneResult.alt = `${liveResult.sourceName || '来源影像'} 的 ${liveResult.indexName} 计算结果`;
+      if (liveResultThumb) {
+        liveResultThumb.src = liveResult.previewDataUrl;
+      }
+      if (liveOverviewResultImg) {
+        liveOverviewResultImg.src = liveResult.previewDataUrl;
+        liveOverviewResultImg.alt = `${liveResult.sourceName || '来源影像'} 的 ${liveResult.indexName} 结果总览`;
+      }
+    }
+    const current = viewingRaster || openedRaster;
+    if (current?.previewDataUrl) {
+      applyCanvasRaster(current);
+    } else {
+      restoreSampleAssets();
+    }
+    updateLiveResultChrome();
+    applyStateVisibility();
+    updateStatusLine();
+  }
+
+  function toggleFolderCompareMode() {
+    if (!folderCompareActive()) {
+      return false;
+    }
+    folderCompare.mode = folderCompare.mode === 'swipe' ? 'split' : 'swipe';
+    syncCompareChrome();
+    applyStateVisibility();
+    showToast(folderCompare.mode === 'swipe'
+      ? '已切换到影像滑动对比'
+      : '已切换到影像分屏对比');
+    return true;
+  }
+
+  function updateFolderCompareToolbar() {
+    const active = folderCompareActive();
+    if (folderCompareModeBtn) {
+      folderCompareModeBtn.hidden = !active;
+      folderCompareModeBtn.textContent = active
+        ? (folderCompare.mode === 'swipe' ? '滑动' : '分屏')
+        : '分屏';
+      folderCompareModeBtn.title = active
+        ? `当前${folderCompare.mode === 'swipe' ? '滑动' : '分屏'}，点击切换`
+        : '';
+      folderCompareModeBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    if (folderCompareExitBtn) {
+      folderCompareExitBtn.hidden = !active;
+    }
+  }
+
+  function applyFolderCompareImages() {
+    if (!folderCompare) {
+      return;
+    }
+    const left = folderCompare.left || {};
+    const right = folderCompare.right || {};
+    if (left.previewDataUrl) {
+      if (scenePlan.getAttribute('src') !== left.previewDataUrl) {
+        scenePlan.src = left.previewDataUrl;
+      }
+      scenePlan.alt = `${left.name || '左景'} 的快视图（影像对比左）`;
+      scenePlan.dataset.compareSource = 'folder-left';
+    }
+    if (right.previewDataUrl) {
+      if (sceneResult.getAttribute('src') !== right.previewDataUrl) {
+        sceneResult.src = right.previewDataUrl;
+      }
+      sceneResult.alt = `${right.name || '右景'} 的快视图（影像对比右）`;
+    }
+    if (sourcePaneName) {
+      sourcePaneName.hidden = false;
+      sourcePaneName.textContent = `左 · ${left.name || '影像'}`;
+    }
+    if (resultPaneName) {
+      resultPaneName.hidden = false;
+      resultPaneName.textContent = `右 · ${right.name || '影像'}`;
+    }
+    if (liveResultPaneName) {
+      liveResultPaneName.hidden = true;
+    }
+    // 滑动时结果侧（右景）在分割线左边，来源侧（左景）在右边。
+    if (swipeLabelLeft) {
+      swipeLabelLeft.textContent = right.name || '右景';
+    }
+    if (swipeLabelRight) {
+      swipeLabelRight.textContent = left.name || '左景';
+    }
+  }
+
+  function applyFolderCompareChrome() {
+    if (!folderCompareActive()) {
+      return;
+    }
+    const split = folderCompare.mode === 'split';
+    const swipe = folderCompare.mode === 'swipe';
+    viewport?.classList.toggle('is-comparing', true);
+    viewport?.classList.toggle('is-split', split);
+    viewport?.classList.toggle('is-swipe', swipe);
+    if (swipeDivider) {
+      swipeDivider.hidden = !swipe;
+    }
+    if (swipeLabels) {
+      swipeLabels.hidden = !swipe;
+    }
+    if (swipe) {
+      applySwipeRatio(swipeRatio);
+    }
+    if (sourcePane) {
+      sourcePane.hidden = false;
+    }
+    if (resultPane) {
+      resultPane.hidden = false;
+    }
+    applyFolderCompareImages();
+    const leftName = folderCompare.left?.name || '左景';
+    const rightName = folderCompare.right?.name || '右景';
+    if (liveLayerLabel) {
+      liveLayerLabel.hidden = false;
+      liveLayerLabel.textContent = `影像对比 · ${leftName} ↔ ${rightName}`;
+    }
+    if (liveDisplayChip) {
+      liveDisplayChip.hidden = true;
+    }
+    if (liveRamp) {
+      liveRamp.hidden = true;
+    }
+    if (liveOverviewResult) {
+      liveOverviewResult.hidden = true;
+    }
+    if (liveResultShelf) {
+      liveResultShelf.hidden = true;
+    }
+    if (overviewSourceBox) {
+      overviewSourceBox.hidden = false;
+    }
+    const instr = document.getElementById('instrLayerSource');
+    if (instr) {
+      instr.textContent = '影像对比 · 两景快视图';
+    }
+    updateFolderCompareToolbar();
+  }
+
+  /** 勾选与网格门禁都显示在文件夹页顶部；确认按钮只在需要确认时出现。 */
+  function renderFolderCompareDock() {
+    if (!folderCompareDock) {
+      return;
+    }
+    const rasters = folderRasterEntries();
+    const active = folderCompareActive();
+    const pending = folderComparePending;
+    const shouldShow = rasters.length >= 2
+      || folderCompareSelection.length > 0
+      || active
+      || Boolean(pending);
+    folderCompareDock.hidden = !shouldShow;
+    if (!shouldShow) {
+      return;
+    }
+    const selectedCount = folderCompareSelection.length;
+    const candidates = folderCompareCandidates();
+    if (folderCompareCount) {
+      folderCompareCount.textContent = selectedCount >= 2
+        ? '已选 2/2'
+        : `已选 ${selectedCount}/2`;
+    }
+    if (folderCompareSelectionText) {
+      const names = folderCompareSelection
+        .map((item) => item.name || baseName(item.path))
+        .filter(Boolean);
+      folderCompareSelectionText.hidden = names.length === 0;
+      folderCompareSelectionText.textContent = names.length
+        ? `勾选：${names.join(' ↔ ')}`
+        : '';
+    }
+
+    let hint = '勾选两幅影像后对比；也可勾选一幅与当前画布影像对比。';
+    if (active) {
+      hint = `正在对比：${folderCompare.left?.name || '左景'} ↔ ${folderCompare.right?.name || '右景'}。`;
+    } else if (pending?.grid.state === 'crs_mismatch') {
+      hint = '两景 CRS 不一致，无法并排对比；本工具不会偷偷重投影。';
+    } else if (pending?.grid.state === 'needs_confirm' || pending?.grid.state === 'unknown') {
+      hint = '先确认下面的网格说明，再进入对比。';
+    } else if (selectedCount === 1 && candidates.length === 2) {
+      hint = '勾选一幅 + 当前画布影像，可组成两景对比。';
+    } else if (selectedCount >= 2) {
+      hint = '两幅影像已就绪，可进入分屏/滑动对比。';
+    }
+    if (folderCompareHint) {
+      folderCompareHint.textContent = hint;
+    }
+
+    if (folderCompareBtn) {
+      folderCompareBtn.disabled = active || candidates.length < 2;
+      folderCompareBtn.textContent = active
+        ? '对比进行中'
+        : (selectedCount >= 2 ? '对比所选两景' : '对比画布与所选');
+    }
+    if (folderCompareClearBtn) {
+      folderCompareClearBtn.hidden = selectedCount === 0;
+    }
+    if (folderCompareDockExitBtn) {
+      folderCompareDockExitBtn.hidden = !active;
+    }
+
+    const gridNotice = active ? folderCompare?.grid : pending?.grid;
+    const showNotice = Boolean(gridNotice?.notice)
+      && (active ? gridNotice.state !== 'consistent' : true);
+    if (folderCompareGridNotice) {
+      folderCompareGridNotice.hidden = !showNotice;
+      folderCompareGridNotice.dataset.state = gridNotice?.state || '';
+      folderCompareGridNotice.textContent = showNotice ? gridNotice.notice : '';
+    }
+    if (folderCompareConfirmBtn) {
+      folderCompareConfirmBtn.hidden = pending?.requiresConfirm !== true;
+      folderCompareConfirmBtn.disabled = pending?.requiresConfirm !== true;
+    }
+    updateFolderCompareToolbar();
   }
 
   function swipeRatioAt(clientX) {
@@ -554,6 +1217,32 @@
   }
 
   function updateLiveResultChrome() {
+    // 两景对比期间隐藏结果图层货架与色带，改用左右两栏快视图；
+    // liveResult 本身保留，退出对比后由 restoreAfterFolderCompare 恢复。
+    if (folderCompareActive()) {
+      document.body.classList.remove('has-live-result');
+      if (liveDisplayChip) {
+        liveDisplayChip.hidden = true;
+      }
+      if (liveRamp) {
+        liveRamp.hidden = true;
+      }
+      if (liveOverviewResult) {
+        liveOverviewResult.hidden = true;
+      }
+      if (liveResultShelf) {
+        liveResultShelf.hidden = true;
+      }
+      if (liveResultPaneName) {
+        liveResultPaneName.hidden = true;
+      }
+      if (overviewSourceBox) {
+        overviewSourceBox.hidden = false;
+      }
+      syncCompareChrome();
+      canvasView.refresh();
+      return;
+    }
     // 文件夹点选只预览时，画布先展示这一景；liveResult 仍保留在对话里，不删除。
     const hasLiveResult = Boolean(liveResult) && isOpenedView() && !previewOnly;
     document.body.classList.toggle('has-live-result', hasLiveResult);
@@ -793,6 +1482,10 @@
         ? `未配置模型，可用离线指数指令 · ${serviceText}`
         : `未配置模型 · ${serviceText}`;
 
+    if (folderCompareActive()) {
+      statusModel.textContent = `${base} · 正在对比两景影像（左 ${folderCompare.left?.name || '影像'} / 右 ${folderCompare.right?.name || '影像'}）`;
+      return;
+    }
     if (!openedRaster && currentState !== 'empty') {
       statusModel.textContent = `评审示意 · 不是真实结果 · ${base}`;
       return;
@@ -841,6 +1534,12 @@
   }
 
   function setState(next, options = {}) {
+    // 任何会重写画布的状态切换都先退出两景对比；勾选保留，下一次进入可直接复用。
+    if (folderCompareActive()) {
+      folderCompare = null;
+      folderComparePending = null;
+      body.classList.remove('folder-compare-active');
+    }
     if (!options.keepOpened) {
       openedRaster = null;
       viewingRaster = null;
@@ -880,6 +1579,7 @@
     aboutState.textContent = LABELS[currentState];
     // 分屏 / 滑动、来源快照与按钮禁用状态统一由一个入口同步。
     syncCompareChrome();
+    renderFolderCompareDock();
 
     if (options.updateUrl !== false) {
       try {
@@ -1101,6 +1801,20 @@
 
   function folderFileEntry(file) {
     const entry = makeNode('li', 'folder-file-item');
+    if (file.is_raster) {
+      // 复选框只负责多选对比，不拦文件名按钮的预览点击。
+      const select = document.createElement('input');
+      select.type = 'checkbox';
+      select.className = 'folder-file-select';
+      select.dataset.folderSelect = file.path || '';
+      select.checked = folderCompareSelectionHas(file.path);
+      select.title = '勾选用于两景对比（最多两幅）';
+      select.setAttribute(
+        'aria-label',
+        `勾选 ${file.name || baseName(file.path)} 用于影像对比`,
+      );
+      entry.appendChild(select);
+    }
     const button = makeNode('button', 'folder-file');
     button.type = 'button';
     button.dataset.folderFile = file.path || '';
@@ -1137,6 +1851,8 @@
       return;
     }
     const entriesByKind = mergedFolderEntries();
+    // 目录刷新后丢掉已不存在的勾选，再按最新列表重画复选框。
+    pruneFolderCompareSelection();
     const kinds = [
       ['input', '输入'],
       ['results', '结果'],
@@ -1158,6 +1874,7 @@
       folderEmpty.textContent = '还没有任务。新建任务，或打开一景影像开始；这里会列出任务的 input、results 与 reports 文件。';
       folderGroups.hidden = true;
       folderGroups.textContent = '';
+      renderFolderCompareDock();
       return;
     }
 
@@ -1166,6 +1883,7 @@
       folderEmpty.textContent = `「${currentTask.name || currentTask.task_id}」里还没有文件。打开影像会登记到任务；计算或报告文件落盘后也会出现在这里。`;
       folderGroups.hidden = true;
       folderGroups.textContent = '';
+      renderFolderCompareDock();
       return;
     }
 
@@ -1191,6 +1909,7 @@
       }
       folderGroups.appendChild(group);
     }
+    renderFolderCompareDock();
   }
 
   async function refreshFolderListing() {
@@ -1792,6 +2511,8 @@
     viewingRaster = null;
     previewOnly = false;
     folderListing = null;
+    // 勾选与快视图缓存也属于上一个任务，换任务必须清空，避免拿旧路径对比。
+    resetFolderCompareSelection();
     // 对话流缓存同样按任务隔离；换任务必须整批丢弃，避免把上一个任务的
     // 方案卡 / 结果卡串到新任务里。
     conversationLiveCache.clear();
@@ -2212,6 +2933,36 @@
     }
     await selectFolderFile(file.dataset.folderFile);
   });
+
+  folderGroups?.addEventListener('change', (event) => {
+    const select = event.target.closest('[data-folder-select]');
+    if (!select) {
+      return;
+    }
+    const changed = toggleFolderCompareSelection(
+      select.dataset.folderSelect,
+      select.checked,
+    );
+    // 超过两幅时 toggle 会拒绝；把复选框恢复为真实勾选状态。
+    if (!changed) {
+      select.checked = folderCompareSelectionHas(select.dataset.folderSelect);
+    }
+  });
+
+  folderCompareBtn?.addEventListener('click', () => {
+    if (!folderCompareBtn.disabled) {
+      enterFolderCompare();
+    }
+  });
+  folderCompareConfirmBtn?.addEventListener('click', () => {
+    if (!folderCompareConfirmBtn.disabled) {
+      confirmFolderCompareGrid();
+    }
+  });
+  folderCompareClearBtn?.addEventListener('click', clearFolderCompareSelection);
+  folderCompareDockExitBtn?.addEventListener('click', () => exitFolderCompare());
+  folderCompareModeBtn?.addEventListener('click', () => toggleFolderCompareMode());
+  folderCompareExitBtn?.addEventListener('click', () => exitFolderCompare());
 
   function renderSidecar(status) {
     sidecarStatus = status || null;
@@ -5051,6 +5802,10 @@
     const working = workings[workings.length - 1] || null;
     const reviewFlag = document.querySelector('.review-flag');
     const compareActive = compareIsActive();
+    const folderCompareCandidatesNow = folderCompareCandidates();
+    const folderGridNow = folderCompare?.grid || folderComparePending?.grid || null;
+    const folderLeft = folderCompare?.left || folderComparePending?.left || null;
+    const folderRight = folderCompare?.right || folderComparePending?.right || null;
     const paneRect = (node) => {
       if (!node) {
         return null;
@@ -5201,7 +5956,9 @@
       liveShelfName: liveResultName?.textContent || '',
       split: viewport?.classList.contains('is-split') || false,
       compareActive,
-      compareMode: compareActive ? compareMode : '',
+      compareMode: compareActive
+        ? (folderCompareActive() ? folderCompare.mode : compareMode)
+        : '',
       swipe: viewport?.classList.contains('is-swipe') || false,
       swipeRatio: Math.round(swipeRatio * 10000) / 10000,
       swipeDividerVisible: visible(swipeDivider),
@@ -5297,6 +6054,38 @@
         : null,
       folderItemCount: document.querySelectorAll('#folderGroups [data-folder-file]').length,
       folderGroupCount: document.querySelectorAll('#folderGroups .folder-group').length,
+      folderCheckboxCount: document.querySelectorAll('#folderGroups [data-folder-select]').length,
+      folderCompareDockVisible: visible(folderCompareDock),
+      folderCompareSelection: folderCompareSelection.map((item) => item.path),
+      folderCompareCandidates: folderCompareCandidatesNow.map((item) => item.path),
+      folderCompareCanEnter: folderCompareCandidatesNow.length >= 2,
+      folderCompareActive: folderCompareActive(),
+      folderCompareMode: folderCompare?.mode || '',
+      folderCompareLeftPath: folderLeft?.path || '',
+      folderCompareLeftName: folderLeft?.name || '',
+      folderCompareRightPath: folderRight?.path || '',
+      folderCompareRightName: folderRight?.name || '',
+      folderCompareLeftSrcKind: String(folderLeft?.previewDataUrl || '').startsWith('data:image/')
+        ? 'data-url' : 'other',
+      folderCompareRightSrcKind: String(folderRight?.previewDataUrl || '').startsWith('data:image/')
+        ? 'data-url' : 'other',
+      folderCompareLeftUsesCanvas: folderLeft?.fromCanvas === true,
+      folderCompareRightUsesCanvas: folderRight?.fromCanvas === true,
+      folderCompareLeftPreview: scenePlan.getAttribute('src') || '',
+      folderCompareRightPreview: sceneResult.getAttribute('src') || '',
+      folderCompareGridState: folderGridNow?.state || '',
+      folderCompareGridNotice: folderGridNow?.notice || '',
+      folderComparePending: Boolean(folderComparePending),
+      folderCompareNeedsConfirm: folderComparePending?.requiresConfirm === true,
+      folderCompareConfirmVisible: visible(folderCompareConfirmBtn),
+      folderCompareBtnDisabled: Boolean(folderCompareBtn?.disabled),
+      folderCompareBtnText: folderCompareBtn?.textContent || '',
+      folderCompareDockExitVisible: visible(folderCompareDockExitBtn),
+      folderCompareModeBtnVisible: visible(folderCompareModeBtn),
+      folderCompareModeBtnText: folderCompareModeBtn?.textContent || '',
+      folderCompareExitVisible: visible(folderCompareExitBtn),
+      swipeLabelLeft: swipeLabelLeft?.textContent || '',
+      swipeLabelRight: swipeLabelRight?.textContent || '',
       taskModalVisible: Boolean(taskModal && !taskModal.hidden),
       taskWorkspaceHint: taskWorkspaceHint?.textContent || '',
     };
@@ -5355,6 +6144,12 @@
     if (!result || result.ok !== true) {
       showToast(result?.message || '预览影像失败');
       return;
+    }
+    // 点文件名预览会重写画布：先退出两景对比（勾选保留），避免对比态和新预览串图。
+    if (folderCompareActive()) {
+      folderCompare = null;
+      folderComparePending = null;
+      body.classList.remove('folder-compare-active');
     }
     previewOnly = true;
     body.dataset.previewOnly = 'true';
@@ -6480,6 +7275,30 @@
     async selectFolderFile(filePath) {
       const response = await selectFolderFile(filePath);
       return { response, snapshot: probeSnapshot() };
+    },
+    toggleFolderCompare(filePath) {
+      toggleFolderCompareSelection(filePath, !folderCompareSelectionHas(filePath));
+      return probeSnapshot();
+    },
+    async enterFolderCompare() {
+      const ok = await enterFolderCompare();
+      return { ok, snapshot: probeSnapshot() };
+    },
+    async confirmFolderCompareGrid() {
+      const ok = await confirmFolderCompareGrid();
+      return { ok, snapshot: probeSnapshot() };
+    },
+    exitFolderCompare() {
+      const ok = exitFolderCompare();
+      return { ok, snapshot: probeSnapshot() };
+    },
+    toggleFolderCompareMode() {
+      const ok = toggleFolderCompareMode();
+      return { ok, snapshot: probeSnapshot() };
+    },
+    clearFolderCompareSelection() {
+      clearFolderCompareSelection();
+      return probeSnapshot();
     },
     setRightPane(mode) {
       setRightPaneMode(mode);

@@ -1845,7 +1845,107 @@ button.chip:hover {
   pointer-events: none;
 }
 
-/* ---------- 文件夹视图 ---------- */
+/* ---------- 文件夹视图：两景多选对比 ---------- */
+.folder-compare {
+  flex: 0 0 auto;
+  margin: 0 12px 4px;
+  padding: 8px 10px 9px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-s);
+  background: var(--color-paper-bright);
+}
+
+.folder-compare-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.folder-compare-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-ink-soft);
+}
+
+.folder-compare-count {
+  font-size: 10.5px;
+  color: var(--color-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.folder-compare-hint,
+.folder-compare-selection,
+.folder-compare-grid-notice {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--color-ink-faint);
+  overflow-wrap: anywhere;
+}
+
+.folder-compare-selection {
+  color: var(--color-ink-soft);
+}
+
+.folder-compare-grid-notice {
+  padding: 5px 7px;
+  border-radius: 0.2rem;
+  background: rgba(155, 120, 55, 0.1);
+  color: #7a5b24;
+}
+
+.folder-compare-grid-notice[data-state="crs_mismatch"] {
+  background: rgba(155, 60, 45, 0.1);
+  color: #8a3b30;
+}
+
+.folder-compare-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.folder-compare-primary {
+  display: inline-flex;
+  align-items: center;
+  height: 1.7rem;
+  padding: 0 10px;
+  border: 1px solid var(--color-line);
+  border-radius: var(--radius-s);
+  background: var(--color-paper);
+  font-size: 11.5px;
+  color: var(--color-ink);
+}
+
+.folder-compare-primary:disabled {
+  color: var(--color-ink-faint);
+  cursor: default;
+  opacity: 0.6;
+}
+
+.folder-file-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.folder-file-item .folder-file {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.folder-file-select {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--color-ink-soft);
+  cursor: pointer;
+}
+
 .folder-body {
   flex: 1 1 auto;
   min-height: 0;

@@ -2027,6 +2027,30 @@ async function probeStep(step) {
       `window.rsAgentProbe.selectFolderFile(${JSON.stringify(step.path || '')})`,
     );
   }
+  if (step.type === 'folderCompareToggle' || step.type === 'folderSelectToggle') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.toggleFolderCompare(${JSON.stringify(step.path || '')})`,
+      ),
+    };
+  }
+  if (step.type === 'folderCompareEnter') {
+    return js.executeJavaScript('window.rsAgentProbe.enterFolderCompare()');
+  }
+  if (step.type === 'folderCompareConfirm') {
+    return js.executeJavaScript('window.rsAgentProbe.confirmFolderCompareGrid()');
+  }
+  if (step.type === 'folderCompareExit') {
+    return js.executeJavaScript('window.rsAgentProbe.exitFolderCompare()');
+  }
+  if (step.type === 'folderCompareMode') {
+    return js.executeJavaScript('window.rsAgentProbe.toggleFolderCompareMode()');
+  }
+  if (step.type === 'folderCompareClear') {
+    return {
+      snapshot: await js.executeJavaScript('window.rsAgentProbe.clearFolderCompareSelection()'),
+    };
+  }
   if (step.type === 'rightPane') {
     return {
       snapshot: await js.executeJavaScript(
