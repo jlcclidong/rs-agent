@@ -2374,6 +2374,34 @@
     return plan?.bands?.[role]?.path || '';
   }
 
+  /**
+   * 本次开算实际使用的主来源。
+   *
+   * 方案卡声明的 sourcePath 仍是首选；但如果用户把每个角色都换成了别的影像，
+   * 旧 sourcePath 已经不在本次计算里，这时必须退到第一个已绑定角色路径，
+   * 否则来源快照会绑到一张本次根本没参与计算的影像上。
+   */
+  function planPrimarySource(plan) {
+    const declaredPath = String(plan?.sourcePath || '');
+    const rolePaths = [];
+    for (const role of plan?.definition?.roles || []) {
+      const rolePath = planRolePath(plan, role);
+      if (rolePath) {
+        rolePaths.push(rolePath);
+      }
+    }
+    const declaredKey = mentionPathKey(declaredPath);
+    const declaredUsed = Boolean(declaredKey)
+      && rolePaths.some((rolePath) => mentionPathKey(rolePath) === declaredKey);
+    const path = declaredPath && (!rolePaths.length || declaredUsed)
+      ? declaredPath
+      : (rolePaths[0] || declaredPath || '');
+    const name = path && mentionPathKey(path) === declaredKey
+      ? (plan?.sourceName || baseName(path))
+      : baseName(path);
+    return { path, name };
+  }
+
   function planRoleBand(plan, role) {
     const band = Number(plan?.bands?.[role]?.band);
     return Number.isFinite(band) && band >= 1 ? band : 0;
@@ -3073,8 +3101,9 @@
     const crsText = sceneMeta.crs_epsg
       ? `EPSG:${sceneMeta.crs_epsg}`
       : (sceneMeta.crs || '坐标系见计算记录');
+    const primarySource = planPrimarySource(plan);
     appendDetailRows(table, [
-      ['输入', plan?.sourceName || openedRaster?.fileName || '—'],
+      ['输入', primarySource.name || openedRaster?.fileName || '—'],
       ['波段', planBandText(plan)],
       ['还原', reflectanceText],
       ['网格', `${crsText}，${response.result?.width || '?'} × ${response.result?.height || '?'}`],
@@ -3087,31 +3116,50 @@
     return turn;
   }
 
-  function sourceSnapshotAtResult(plan) {
-    // 在结果写入的这一刻冻结来源身份与快视图，后续切换图层不能改写这次对比的来源。
-    const firstRolePath = plan?.definition?.roles
-      ?.map((role) => planRolePath(plan, role))
-      .find(Boolean) || '';
-    const sourcePath = plan?.sourcePath || firstRolePath || openedRaster?.sourcePath || '';
-    const candidates = [openedRaster, viewingRaster, plan].filter(Boolean);
-    const matched = candidates.find((item) => {
-      const itemPath = item.sourcePath || '';
-      return Boolean(itemPath) && itemPath === sourcePath && item.previewDataUrl;
+  /**
+   * 在结果写入这一刻冻结本次主来源的身份与快视图。
+   *
+   * 只接受路径等于主来源的预览；内存里没有该路径的预览时，用已有
+   * previewRaster 桥为该来源生成一次。取不到就留空，绝不拿本次结果
+   * 的预览顶替来源，后续打开别的图层也不能改写这份快照。
+   */
+  async function sourceSnapshotAtResult(plan) {
+    const primary = planPrimarySource(plan);
+    const sourcePath = primary.path || openedRaster?.sourcePath || '';
+    const sourceKey = mentionPathKey(sourcePath);
+    const candidates = [openedRaster, viewingRaster].filter(Boolean);
+    let matched = candidates.find((item) => {
+      const itemKey = mentionPathKey(item.sourcePath);
+      return Boolean(itemKey) && itemKey === sourceKey && item.previewDataUrl;
     });
+    if (!matched && sourcePath && bridge) {
+      try {
+        const response = await bridge.previewRaster(sourcePath);
+        if (response?.ok
+          && response.previewDataUrl
+          && mentionPathKey(response.sourcePath) === sourceKey) {
+          matched = response;
+        }
+      } catch {
+        // 来源预览取不到时按不可对比处理，不能让结果预览冒充来源侧。
+      }
+    }
     return {
-      sourceLayerId: sourcePath || matched?.sourcePath || '',
-      sourceName: plan?.sourceName || openedRaster?.fileName || baseName(sourcePath),
+      sourceLayerId: sourcePath || '',
+      sourceName: primary.name || baseName(sourcePath),
       sourcePreviewDataUrl: matched?.previewDataUrl || '',
       sourcePreviewPath: matched?.preview?.previewPngPath
         || matched?.preview?.previewPath
+        || matched?.previewPngPath
         || '',
     };
   }
 
-  function applyLiveResult(response, plan) {
+  async function applyLiveResult(response, plan) {
     const name = response.index || plan.definition.name;
-    const sourceName = plan?.sourceName || openedRaster?.fileName || baseName(plan?.sourcePath);
-    const sourceSnapshot = sourceSnapshotAtResult(plan);
+    const primary = planPrimarySource(plan);
+    const sourceName = primary.name || openedRaster?.fileName || baseName(primary.path);
+    const sourceSnapshot = await sourceSnapshotAtResult(plan);
     liveResult = {
       indexKey: response.indexKey || plan.index,
       indexName: name,
@@ -3134,19 +3182,22 @@
     previewOnly = false;
     body.dataset.previewOnly = '';
     body.dataset.liveResultRetained = 'true';
-    if (openedRaster && (!plan?.sourcePath || openedRaster.sourcePath === plan.sourcePath)) {
+    if (openedRaster
+      && mentionPathKey(openedRaster.sourcePath) === mentionPathKey(sourceSnapshot.sourceLayerId)) {
       viewingRaster = openedRaster;
       body.dataset.viewingSourcePath = openedRaster.sourcePath || '';
-    } else if (plan?.sourcePath) {
+    } else if (sourceSnapshot.sourceLayerId) {
       viewingRaster = {
-        sourcePath: plan.sourcePath,
-        fileName: sourceName,
-        previewDataUrl: response.previewDataUrl || '',
-        scene: plan.scene || null,
+        sourcePath: sourceSnapshot.sourceLayerId,
+        fileName: sourceSnapshot.sourceName || sourceName,
+        // 只使用为本次来源路径冻结的快照；没有就留空，
+        // 绝不能再把 response.previewDataUrl（结果图）写进来源侧。
+        previewDataUrl: sourceSnapshot.sourcePreviewDataUrl || '',
+        scene: planSceneFor(plan, sourceSnapshot.sourceLayerId) || plan.scene || null,
       };
       body.classList.add('has-opened-raster');
       body.dataset.openState = 'opened';
-      body.dataset.viewingSourcePath = plan.sourcePath;
+      body.dataset.viewingSourcePath = sourceSnapshot.sourceLayerId;
     }
     if (response.previewDataUrl) {
       sceneResult.src = response.previewDataUrl;
@@ -3346,13 +3397,14 @@
     }
     try {
       const rolePaths = plan.definition.roles.map((role) => planRolePath(plan, role)).filter(Boolean);
+      const primarySource = planPrimarySource(plan);
       const params = plan.index === 'savi'
         ? { soil_l: Number.isFinite(Number(plan.soilL)) ? Number(plan.soilL) : 0.5 }
         : undefined;
       const response = await bridge.computeIndex({
         index: plan.index,
         // sourcePath 只是主来源（预览/记录）；计算以每角色 bands[role].path 为准。
-        sourcePath: plan.sourcePath || rolePaths[0] || '',
+        sourcePath: primarySource.path || rolePaths[0] || '',
         bands: plan.bands,
         params,
         confirmed: true,
@@ -3380,7 +3432,7 @@
           button.textContent = `已按 ${name} 开算`;
         }
         appendResultCard(response, plan);
-        applyLiveResult(response, plan);
+        await applyLiveResult(response, plan);
         // 真结果写进任务 results/ 后刷新文件夹，使右栏「结果」分组立刻列出新文件；
         // 右栏仍停在刚切过去的核对画布。
         await refreshFolderListing();

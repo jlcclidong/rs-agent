@@ -201,6 +201,58 @@ test('隐藏窗：分屏与滑动都显示结果/来源快照，滑动夹在 5%�
   assert.equal(dragged.canvas.zoomPercent, 100);
 });
 
+test('隐藏窗：开算主来源是角色选图 B、当前 openedRaster 是 A 时，来源快照仍绑定 B', {
+  timeout: 240000,
+}, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-compare-primary-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // 先打开 B 登记图层，再打开 A：openedRaster 变成 A，B 仍留在任务图层里。
+  const sourceB = createReflectanceFixture(path.join(dir, 'source-b.tif'));
+  const openedA = createFixtureGeoTiff(path.join(dir, 'opened-a.tif'));
+
+  const run = await runWorkspace([
+    { type: 'open', path: sourceB },
+    { type: 'open', path: openedA },
+    { type: 'intent', text: '看看植被情况' },
+    // 方案卡默认指向 openedRaster（A）；这里把两个角色都改成实际开算的 B。
+    { type: 'planRole', options: { role: 'red', path: sourceB, band: 3 } },
+    { type: 'planRole', options: { role: 'nir', path: sourceB, band: 4 } },
+    { type: 'confirmStart' },
+    { type: 'actionFinish' },
+    { type: 'canvasClick', button: 'compareBtn' },
+  ]);
+  t.after(() => fs.rmSync(run.work, { recursive: true, force: true }));
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+  const steps = run.payload.steps;
+  for (const step of steps) {
+    assert.equal(step.error, undefined, `步骤 ${step.step.type} 失败：${step.error}`);
+  }
+
+  const computed = steps[6].snapshot;
+  assert.equal(computed.resultVisible, true);
+  assert.equal(computed.sourceSnapshotAvailable, true, '应为实际主来源生成来源快照');
+  assert.equal(path.resolve(computed.sourceSnapshotPath), path.resolve(sourceB),
+    '来源快照必须绑定本次角色实际使用的 B');
+  assert.equal(computed.sourceSnapshotName, path.basename(sourceB));
+  assert.notEqual(path.resolve(computed.sourceSnapshotPath), path.resolve(openedA),
+    '来源快照不能被当前 openedRaster A 顶替');
+  assert.notEqual(path.resolve(computed.sourceSnapshotPath), path.resolve(computed.resultOutputPath),
+    '来源快照不能是本次结果输出路径');
+  assert.match(computed.sourceSnapshotPreviewPath, /\.png$/);
+  assert.equal(run.payload.computeRequests[0].sourcePath, sourceB,
+    '开算请求的主来源也应是实际参与计算的 B');
+
+  const compared = steps[7].snapshot;
+  assert.equal(compared.compareActive, true);
+  assert.equal(compared.sourcePaneUsesSnapshot, true, '对比来源侧只读结果写入时冻结的快照');
+  assert.equal(compared.sourcePaneMatchesResult, false, '来源侧和结果侧不能是同一张图');
+  assert.equal(compared.sourcePaneMatchesOpened, false, '来源侧不能跟随后来打开的 A');
+  assert.equal(compared.sourcePaneSrcKind, 'data-url');
+  assert.equal(compared.resultSrcKind, 'data-url', '结果侧仍应显示结果预览');
+  assert.equal(compared.resultPaneVisible, true);
+  assert.match(compared.sourcePaneName, /source-b\.tif/);
+});
+
 test('隐藏窗：无结果时对比入口禁用，命令入口给出诚实中文提示', {
   timeout: 180000,
 }, async (t) => {
