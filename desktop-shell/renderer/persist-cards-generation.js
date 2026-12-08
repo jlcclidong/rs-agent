@@ -39,6 +39,10 @@
   /**
    * 单调代数：schedule 拍快照时记下 current，直接落盘时 invalidate；
    * 定时器触发时 isStale 为真就丢弃这次旧快照。
+   *
+   * persistConversationCards 自己也会在开头 invalidate 并记下 writeGeneration：
+   * await 写盘返回后必须再核一次，期间若有更新的直接落盘（再次 invalidate），
+   * 这次在途响应就作废，不能更新摘要。
    */
   function createPersistCardsState() {
     let generation = 0;
@@ -54,6 +58,49 @@
         return token !== generation;
       },
     };
+  }
+
+  /**
+   * 写盘响应是否仍可应用：await 返回时 token 未过期才允许更新摘要。
+   * 在途写盘结果已过期时调用方应静默返回 null，不弹错、不写当前对话状态。
+   */
+  function shouldApplyPersistWrite(state, writeGeneration) {
+    return Boolean(state) && typeof state.isStale === 'function'
+      ? !state.isStale(writeGeneration)
+      : false;
+  }
+
+  /**
+   * 对话打开令牌：每次开始切换对话就前进。
+   *
+   * currentConversation 在 getConversation 等待期间会被清空，但只要切换目标
+   * 恰好还是同一 id，旧 hydrate 单看 conversationStillCurrent 可能重新为真；
+   * 令牌能让所有更早发出的 hydrate 在每次 await 后确定作废。
+   */
+  function createConversationSwitchGuard() {
+    let generation = 0;
+    return {
+      current() {
+        return generation;
+      },
+      beginSwitch() {
+        generation += 1;
+        return generation;
+      },
+      isCurrent(token) {
+        return token === generation;
+      },
+    };
+  }
+
+  /**
+   * 被 stash 的对话若仍在 hydrate（DOM 只挂了一半），不得写入活卡缓存。
+   * 半截缓存会让切回时 restore 假成功，跳过磁盘上的完整 hydrate。
+   */
+  function shouldDiscardIncompleteStash(conversationId, hydrateInFlightConversationId) {
+    return Boolean(conversationId)
+      && Boolean(hydrateInFlightConversationId)
+      && conversationId === hydrateInFlightConversationId;
   }
 
   /**
@@ -92,6 +139,9 @@
     LIVE_RESULT_CACHE_FIELDS,
     conversationStillCurrent,
     createPersistCardsState,
+    shouldApplyPersistWrite,
+    createConversationSwitchGuard,
+    shouldDiscardIncompleteStash,
     snapshotLiveResult,
     reattachLiveResult,
   };

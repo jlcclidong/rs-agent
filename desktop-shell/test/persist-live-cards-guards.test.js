@@ -14,6 +14,9 @@ const assert = require('node:assert/strict');
 const {
   conversationStillCurrent,
   createPersistCardsState,
+  shouldApplyPersistWrite,
+  createConversationSwitchGuard,
+  shouldDiscardIncompleteStash,
   snapshotLiveResult,
   reattachLiveResult,
 } = require('../renderer/persist-cards-generation');
@@ -50,6 +53,78 @@ test('直接落盘后迟到的定时快照不得再写盘', () => {
   };
   fireFreshTimer();
   assert.deepEqual(writes, [newCards]);
+});
+
+test('在途写盘 await 期间又有直接落盘：旧响应不得应用', () => {
+  const state = createPersistCardsState();
+  const applied = [];
+  let summaryUpdates = 0;
+
+  // 定时器已通过 schedule 的 isStale 检查；persistConversationCards 开头
+  // invalidate 后记下本次 writeGeneration，并已发出 IPC。
+  state.invalidate();
+  const writeGeneration = state.current();
+
+  // 模拟 await 期间用户又触发一次直接落盘：再次 invalidate。
+  const newerGeneration = state.invalidate();
+  assert.equal(
+    shouldApplyPersistWrite(state, writeGeneration),
+    false,
+    '期间有更新的直接落盘时，旧 writeGeneration 必须过期',
+  );
+
+  const oldResponse = { ok: true, conversation: { conversation_id: 'conversation-a' } };
+  if (shouldApplyPersistWrite(state, writeGeneration)) {
+    applied.push(oldResponse.conversation);
+    summaryUpdates += 1;
+  }
+  assert.deepEqual(applied, [], '旧响应不得写回当前对话');
+  assert.equal(summaryUpdates, 0, '旧响应不得更新摘要');
+
+  // 更新的一次写盘自己仍可应用。
+  assert.equal(shouldApplyPersistWrite(state, newerGeneration), true);
+});
+
+test('hydrate 进行中切换对话：旧身份立即失效且半截 DOM 不得进活卡缓存', () => {
+  const guard = createConversationSwitchGuard();
+  let currentConversation = { conversation_id: 'conversation-a' };
+  const hydrateInFlightConversationId = 'conversation-a';
+  const cache = new Map();
+
+  // hydrate 进入时记下打开令牌。
+  const hydrateToken = guard.current();
+  assert.equal(guard.isCurrent(hydrateToken), true);
+  assert.equal(conversationStillCurrent('conversation-a', currentConversation), true);
+
+  // 开始切换到另一段对话：先推进打开令牌，再清空当前身份。
+  guard.beginSwitch();
+  currentConversation = null;
+
+  // 旧 hydrate 每次 await 后都会看到两项都失效，必须立即停止。
+  assert.equal(
+    conversationStillCurrent('conversation-a', currentConversation),
+    false,
+    '清空身份后旧 hydrate 的 conversationStillCurrent 必须为 false',
+  );
+  assert.equal(guard.isCurrent(hydrateToken), false, '旧 hydrate 的打开令牌必须过期');
+
+  // 切走时该对话的 hydrate 还没完成：stash 不得留下可 restore 成功的缓存。
+  const conversationId = 'conversation-a';
+  const hasContent = true;
+  const discard = shouldDiscardIncompleteStash(conversationId, hydrateInFlightConversationId);
+  assert.equal(discard, true, 'hydrate 在途的对话必须丢弃半截 DOM');
+  if (hasContent && !discard) {
+    cache.set(conversationId, { fragment: {} });
+  }
+  assert.equal(
+    cache.has(conversationId),
+    false,
+    '半截缓存必须让 restore 返回 false，改走磁盘完整 hydrate',
+  );
+
+  // 正常完成的 hydrate 不在飞行中时，stash 仍可缓存完整 DOM。
+  assert.equal(shouldDiscardIncompleteStash('conversation-b', ''), false);
+  assert.equal(shouldDiscardIncompleteStash('', 'conversation-a'), false);
 });
 
 test('hydrate 只认当前对话 id，切走后立即失效', () => {

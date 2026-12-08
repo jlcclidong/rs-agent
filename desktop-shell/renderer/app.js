@@ -1810,17 +1810,30 @@
     const scope = taskScope();
     // 先按「切走瞬间」的 DOM 暂存当前对话，再异步读取目标对话；
     // 目标命中缓存时直接挂回，方案卡 / 结果卡与确认按钮都保持原样。
-    const previousConversationId = currentConversation?.conversation_id || '';
+    const previousConversation = currentConversation;
+    const previousConversationId = previousConversation?.conversation_id || '';
+    // 开始切换就推进打开令牌，作废所有更早发出的 hydrate / 打开请求。
+    const openToken = conversationSwitchGuard.beginSwitch();
     stashLiveConversation(previousConversationId);
+    // 闭合身份窗口：getConversation 等待期间不能再把旧对话当成当前对话。
+    // 旧 hydrate 的 conversationStillCurrent(旧 id) 会立刻为 false，
+    // 不得再写对话区 DOM、pendingPlans、liveResult 或画布。
+    currentConversation = null;
     const response = await bridge.getConversation(scope.taskRoot, conversationId);
-    if (!scopeIsCurrent(scope)) {
-      // 对话属于发起任务；切任务后不重绘当前任务，也不更新它的对话列表。
+    if (!scopeIsCurrent(scope) || !conversationSwitchGuard.isCurrent(openToken)) {
+      // 对话属于发起任务，或已被更新的一次打开取代：
+      // 不重绘当前任务，也不把旧任务的对话身份带过来。
       return { ...(response || {}), stale: true };
     }
     if (!response?.ok) {
       showToast(response?.message || '读取对话失败');
-      // 读取失败时尽量把刚才暂存的旧对话挂回去，不把对话区留空。
-      restoreLiveConversation(previousConversationId);
+      // 读取失败时把旧对话对象和 DOM 一起挂回去，保证身份与对话区一致。
+      currentConversation = previousConversation;
+      if (!restoreLiveConversation(previousConversationId) && previousConversation) {
+        // 旧对话恰好仍在 hydrate（半截 DOM 已丢弃）时缓存恢复会返回 false，
+        // 至少按已知消息重绘，不能只留下空对话区。
+        renderConversation(previousConversation);
+      }
       return response || { ok: false };
     }
     currentConversation = response.conversation;
@@ -1829,6 +1842,10 @@
       renderConversation(response.conversation);
       // 内存里没有活卡缓存（例如整窗重启）：按会话 JSON 里的 cards 重建 DOM。
       await hydrateConversationCards(response.conversation);
+    }
+    // hydrate 等异步恢复期间又切走了：不把旧对话的标题、摘要写回当前任务。
+    if (!conversationSwitchGuard.isCurrent(openToken)) {
+      return { ...response, stale: true };
     }
     resetMentions();
     renderTaskList();
@@ -2455,6 +2472,9 @@
       persistCardsTimer = null;
     }
     persistCardsState.invalidate();
+    // 记下本次写盘的代数：await 返回后若已有更新的直接落盘（再次 invalidate），
+    // 这次在途响应必须作废，不能覆盖或摘要更新成旧 cards。
+    const writeGeneration = persistCardsState.current();
     const scope = options.scope || taskScope();
     const conversationId = options.conversationId
       || (options.conversation || currentConversation)?.conversation_id
@@ -2467,6 +2487,10 @@
       : collectConversationCards();
     try {
       const response = await bridge.setConversationCards(scope.taskRoot, conversationId, cards);
+      // 在途写盘结果已过期：期间有更新的直接落盘，旧响应静默作废。
+      if (!shouldApplyPersistWrite(writeGeneration)) {
+        return null;
+      }
       if (!response?.ok) {
         if (scopeIsCurrent(scope)) {
           showToast(response?.message || '写入对话卡片失败');
@@ -2481,7 +2505,8 @@
       }
       return response.conversation;
     } catch (error) {
-      if (scopeIsCurrent(scope)) {
+      // 失败返回同样要核代数；过期响应不得弹错，避免干扰更新的写盘。
+      if (shouldApplyPersistWrite(writeGeneration) && scopeIsCurrent(scope)) {
         showToast(error?.message || '写入对话卡片失败');
       }
       return null;
@@ -2489,9 +2514,20 @@
   }
 
   let persistCardsTimer = null;
-  // 单调代数：直接落盘后前进，用来作废尚未发出的 250ms 快照。
+  // 单调代数：直接落盘后前进，用来作废尚未发出的 250ms 快照与已发出的在途写盘。
   const persistCardsState = persistCardsApi?.createPersistCardsState?.()
     || { current: () => 0, invalidate: () => 0, isStale: () => false };
+  // 对话打开令牌：开始切换就前进，让更早发出的 hydrate 在每次 await 后作废。
+  const conversationSwitchGuard = persistCardsApi?.createConversationSwitchGuard?.()
+    || { current: () => 0, beginSwitch: () => 0, isCurrent: () => true };
+  // 正在 hydrate 的对话 id；stash 时据此丢弃半截 DOM，绝不写入活卡缓存。
+  let hydrateInFlightConversationId = '';
+
+  function shouldApplyPersistWrite(writeGeneration) {
+    return persistCardsApi?.shouldApplyPersistWrite
+      ? persistCardsApi.shouldApplyPersistWrite(persistCardsState, writeGeneration)
+      : !persistCardsState.isStale(writeGeneration);
+  }
 
   // 对话 id 是 hydrate 的硬绑定；缺省不传时保持旧的调用行为。
   function conversationStillCurrent(conversationId) {
@@ -2743,35 +2779,48 @@
     if (!cards.length || !targetConversationId) {
       return false;
     }
+    // 进入时记下打开令牌：即使切回同一 id，更早发出的 hydrate 也必须作废。
+    const openToken = conversationSwitchGuard.current();
+    const stillCurrent = () => conversationStillCurrent(targetConversationId)
+      && conversationSwitchGuard.isCurrent(openToken);
     const scope = taskScope();
     let lastResultCard = null;
-    for (const card of cards) {
-      if (!card || typeof card !== 'object' || scopeIsStale(scope)) {
-        continue;
-      }
-      if (!conversationStillCurrent(targetConversationId)) {
-        return false;
-      }
-      if (card.type === 'plan') {
-        const plan = await hydratePlanCard(card, targetConversationId);
-        // hydratePlanCard 返回 null 表示等元数据期间已经切走。
-        if (!plan || !conversationStillCurrent(targetConversationId)) {
+    // 标记该对话 hydrate 未完成：若此刻被 stash，半截 DOM 不能进活卡缓存。
+    hydrateInFlightConversationId = targetConversationId;
+    try {
+      for (const card of cards) {
+        if (!card || typeof card !== 'object' || scopeIsStale(scope)) {
+          continue;
+        }
+        if (!stillCurrent()) {
           return false;
         }
-      } else if (card.type === 'result') {
-        const plan = pendingPlans.get(card.planId) || null;
-        renderResultCardFromData(card, plan);
-        lastResultCard = card;
+        if (card.type === 'plan') {
+          const plan = await hydratePlanCard(card, targetConversationId);
+          // hydratePlanCard 返回 null 表示等元数据期间已经切走。
+          if (!plan || !stillCurrent()) {
+            return false;
+          }
+        } else if (card.type === 'result') {
+          const plan = pendingPlans.get(card.planId) || null;
+          renderResultCardFromData(card, plan);
+          lastResultCard = card;
+        }
+      }
+      if (lastResultCard && stillCurrent()) {
+        const plan = pendingPlans.get(lastResultCard.planId) || null;
+        await restoreLiveResultFromCard(lastResultCard, plan, targetConversationId);
+        if (!stillCurrent()) {
+          return false;
+        }
+      }
+      return true;
+    } finally {
+      // 只有仍是自己的 id 才清除，避免误清后来对话的 hydrate 标记。
+      if (hydrateInFlightConversationId === targetConversationId) {
+        hydrateInFlightConversationId = '';
       }
     }
-    if (lastResultCard && conversationStillCurrent(targetConversationId)) {
-      const plan = pendingPlans.get(lastResultCard.planId) || null;
-      await restoreLiveResultFromCard(lastResultCard, plan, targetConversationId);
-      if (!conversationStillCurrent(targetConversationId)) {
-        return false;
-      }
-    }
-    return true;
   }
 
   function clearLiveConversation() {
@@ -2801,20 +2850,34 @@
     const hasContent = Boolean(liveTranscript?.firstChild)
       || pendingPlans.size > 0
       || Boolean(liveResult);
+    // 该对话的 hydrate 还没完成就被切走：对话区 DOM 只有半截。
+    // 若把它写进 conversationLiveCache，切回时 restore 会假成功并跳过磁盘
+    // 完整 hydrate；这里直接丢弃半截 DOM，让 restore 返回 false。
+    const discardIncomplete = persistCardsApi?.shouldDiscardIncompleteStash
+      ? persistCardsApi.shouldDiscardIncompleteStash(
+        conversationId,
+        hydrateInFlightConversationId,
+      )
+      : Boolean(conversationId) && conversationId === hydrateInFlightConversationId;
     if (conversationId && liveTranscript && hasContent) {
       const fragment = document.createDocumentFragment();
       while (liveTranscript.firstChild) {
         fragment.appendChild(liveTranscript.firstChild);
       }
-      conversationLiveCache.set(conversationId, {
-        fragment,
-        pendingPlans: new Map(pendingPlans),
-        planCounter,
-        // 切回要用自己的 liveResult，避免 A 的结果留给 B、对比时串话。
-        liveResult: persistCardsApi?.snapshotLiveResult
-          ? persistCardsApi.snapshotLiveResult(liveResult)
-          : null,
-      });
+      if (!discardIncomplete) {
+        conversationLiveCache.set(conversationId, {
+          fragment,
+          pendingPlans: new Map(pendingPlans),
+          planCounter,
+          // 切回要用自己的 liveResult，避免 A 的结果留给 B、对比时串话。
+          liveResult: persistCardsApi?.snapshotLiveResult
+            ? persistCardsApi.snapshotLiveResult(liveResult)
+            : null,
+        });
+      } else {
+        // 丢弃半截 DOM，同时删掉可能残留的旧缓存，保证切回一定走磁盘 hydrate。
+        conversationLiveCache.delete(conversationId);
+      }
     }
     // 无论是否命中缓存，当前活动流的方案引用都不能带到下一段对话。
     pendingPlans.clear();
@@ -2840,6 +2903,10 @@
     // fragment 就成了空壳；下次切回命中空壳会跳过 renderConversation 而白屏。
     // 成功挂回后键已删除，下次切走时 stashLiveConversation 会重新暂存。
     conversationLiveCache.delete(conversationId);
+    // 半截缓存（hydrate 未完成就切走）必须回退到磁盘完整 hydrate。
+    if (cached.incomplete === true) {
+      return false;
+    }
     if (!cached.fragment?.firstChild) {
       // 空壳缓存（子节点已被搬走）没有可恢复内容，回退到磁盘重绘。
       return false;
