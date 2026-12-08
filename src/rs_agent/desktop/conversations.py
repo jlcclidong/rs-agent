@@ -2,7 +2,8 @@
 
 对话按任务保存在 ``<任务目录>/conversations/``：``index.json`` 记录会话索引，
 每个会话一个 JSON 文件。写入沿用任务元数据的做法，先写临时文件再 ``os.replace``，
-避免留下写了一半的历史。这里只保存纯文本消息，不保存任何密钥或模型请求参数。
+避免留下写了一半的历史。消息仍是纯文本；``cards`` 另外保存方案卡 / 结果卡的
+可恢复快照（只存预览 PNG、结果 GeoTIFF 等路径，不存 dataURL 或密钥）。
 """
 
 from __future__ import annotations
@@ -84,6 +85,29 @@ def _read_json(path: Path, description: str) -> Any:
         raise ValueError(f"无法读取{description}：{path}（{exc}）") from exc
 
 
+def _normalize_cards(raw_cards: Any) -> list[dict[str, Any]]:
+    """把 cards 规整成普通字典列表。
+
+    旧会话没有 ``cards`` 字段时必须按空列表处理，不能因此打不开历史；
+    单个损坏的卡片只跳过，不让整段对话失效。写入前做一次 JSON 往返，
+    确保 Path / numpy 标量等值不会在落盘时炸掉。
+    """
+    if raw_cards is None:
+        return []
+    if not isinstance(raw_cards, list):
+        return []
+    cleaned: list[dict[str, Any]] = []
+    for entry in raw_cards:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            # 只保留能 JSON 序列化的普通值；卡片本身不承载二进制。
+            cleaned.append(json.loads(json.dumps(entry, ensure_ascii=False)))
+        except (TypeError, ValueError):
+            continue
+    return cleaned
+
+
 @dataclass(frozen=True)
 class ConversationMessage:
     """会话中的一条纯文本消息。"""
@@ -162,6 +186,8 @@ class Conversation:
     created_at: str
     updated_at: str
     messages: list[ConversationMessage] = field(default_factory=list)
+    # 方案卡 / 结果卡的恢复快照；旧会话缺失时默认为空列表。
+    cards: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def summary(self) -> ConversationSummary:
@@ -182,6 +208,7 @@ class Conversation:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "messages": [message.to_dict() for message in self.messages],
+            "cards": _normalize_cards(self.cards),
         }
 
     @classmethod
@@ -203,6 +230,8 @@ class Conversation:
             created_at=str(payload.get("created_at") or ""),
             updated_at=str(payload.get("updated_at") or ""),
             messages=messages,
+            # 缺 cards 的旧会话必须仍能打开；损坏的条目由 _normalize_cards 跳过。
+            cards=_normalize_cards(payload.get("cards")),
         )
 
 
@@ -276,6 +305,42 @@ def load_conversation(task: Task, conversation_id: str) -> Conversation:
     return conversation
 
 
+def _update_conversation_summary(task: Task, conversation: Conversation) -> None:
+    """把指定会话的摘要写回索引，保留其它会话顺序。"""
+    summaries = list_conversations(task)
+    updated: list[ConversationSummary] = []
+    found = False
+    for summary in summaries:
+        if summary.conversation_id == conversation.conversation_id:
+            updated.append(conversation.summary)
+            found = True
+        else:
+            updated.append(summary)
+    if not found:
+        updated.append(conversation.summary)
+    _write_index(task, updated)
+
+
+def set_conversation_cards(
+    task: Task,
+    conversation_id: str,
+    cards: list[dict[str, Any]],
+) -> Conversation:
+    """整体替换会话里的卡片快照，不改写纯文本消息。
+
+    渲染进程在出方案卡 / 开算出结果卡后调用；只保存预览 PNG、结果 GeoTIFF
+    等路径，巨大 dataURL 不应进入会话 JSON。
+    """
+    if not isinstance(cards, list):
+        raise ValueError("cards 必须是列表")
+    conversation = load_conversation(task, conversation_id)
+    conversation.cards = _normalize_cards(cards)
+    conversation.updated_at = _now_iso()
+    _write_json(conversation_path(task, conversation_id), conversation.to_dict())
+    _update_conversation_summary(task, conversation)
+    return conversation
+
+
 def append_message(
     task: Task,
     conversation_id: str,
@@ -299,16 +364,5 @@ def append_message(
     )
     conversation.updated_at = _now_iso()
     _write_json(conversation_path(task, conversation_id), conversation.to_dict())
-    summaries = list_conversations(task)
-    updated: list[ConversationSummary] = []
-    found = False
-    for summary in summaries:
-        if summary.conversation_id == conversation_id:
-            updated.append(conversation.summary)
-            found = True
-        else:
-            updated.append(summary)
-    if not found:
-        updated.append(conversation.summary)
-    _write_index(task, updated)
+    _update_conversation_summary(task, conversation)
     return conversation

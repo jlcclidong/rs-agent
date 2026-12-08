@@ -45,6 +45,11 @@ contextBridge.exposeInMainWorld('rsAgent', {
     ipcRenderer.invoke('conversation:get', { taskRoot, conversationId }),
   appendMessage: (taskRoot, conversationId, role, content) =>
     ipcRenderer.invoke('conversation:append', { taskRoot, conversationId, role, content }),
+  // 方案卡 / 结果卡快照整体写回会话 JSON；只传路径与统计摘要。
+  setConversationCards: (taskRoot, conversationId, cards) =>
+    ipcRenderer.invoke('conversation:set-cards', { taskRoot, conversationId, cards }),
+  // 整窗重启后把已落盘的预览 PNG 读回 dataURL，恢复结果画布与来源快照。
+  readPreviewImage: (imagePath) => ipcRenderer.invoke('preview:read-image', imagePath),
   // 对话真发：主进程只转发 sidecar /agent/chat，渲染进程不直接发模型 HTTP。
   sendChat: (request) => ipcRenderer.invoke('chat:send', request || {}),
   // @ 选中任务文件后，只读读取文件头，用于方案卡展示来源与波段。

@@ -426,6 +426,51 @@ async function appendConversationMessageOnDisk(taskRoot, conversationId, role, c
 }
 
 /**
+ * 整体替换会话里的方案卡 / 结果卡快照。
+ *
+ * 只传路径与统计摘要，不把 dataURL 写进 conversations/*.json；
+ * 纯文本消息仍由 /conversation/append 维护。
+ */
+async function setConversationCardsOnDisk(taskRoot, conversationId, cards) {
+  const response = await postSidecar('/conversation/cards', {
+    task_root: taskRoot,
+    conversation_id: conversationId,
+    cards: Array.isArray(cards) ? cards : [],
+  });
+  if (!response.body?.ok) {
+    return responseFailure(response, '写入对话卡片失败');
+  }
+  return response.body;
+}
+
+/**
+ * 把任务里已落盘的预览 PNG 读成 dataURL，供整窗重启后恢复结果卡 / 来源快照。
+ *
+ * 只在主进程读文件；渲染进程拿不到任意文件系统。限制为普通 PNG 文件，
+ * 避免把其它二进制或目录当成图片返回。
+ */
+function readPreviewImageAsDataUrl(inputPath) {
+  const raw = typeof inputPath === 'string' ? inputPath.trim() : '';
+  if (!raw) {
+    return { ok: false, message: '缺少预览图片路径' };
+  }
+  const absolute = path.resolve(raw);
+  if (!/\.png$/i.test(absolute)) {
+    return { ok: false, message: '预览图必须是 PNG 文件' };
+  }
+  try {
+    const stat = fs.statSync(absolute);
+    if (!stat.isFile()) {
+      return { ok: false, message: `不是普通文件：${absolute}` };
+    }
+    const dataUrl = `data:image/png;base64,${fs.readFileSync(absolute).toString('base64')}`;
+    return { ok: true, path: absolute, dataUrl };
+  } catch (error) {
+    return { ok: false, message: describeFailure(error) };
+  }
+}
+
+/**
  * 对话真发只走 sidecar：主进程不构造模型请求，也不接触密钥。
  * selectedPaths 是用户本轮 @ 选入的任务内文件；sidecar 会再次校验归属。
  */
@@ -1402,6 +1447,29 @@ function registerIpc() {
       return { ok: false, message: describeFailure(error) };
     }
   });
+  ipcMain.handle('conversation:set-cards', async (_event, request = {}) => {
+    const taskRoot = typeof request.taskRoot === 'string' && request.taskRoot
+      ? request.taskRoot
+      : currentTask?.root;
+    const conversationId = typeof request.conversationId === 'string'
+      ? request.conversationId
+      : '';
+    if (!taskRoot || !conversationId) {
+      return { ok: false, message: '当前没有可写入的对话' };
+    }
+    try {
+      return await setConversationCardsOnDisk(
+        taskRoot,
+        conversationId,
+        request.cards,
+      );
+    } catch (error) {
+      return { ok: false, message: describeFailure(error) };
+    }
+  });
+  ipcMain.handle('preview:read-image', async (_event, imagePath) => (
+    readPreviewImageAsDataUrl(imagePath)
+  ));
   // 对话真发：渲染进程只给文本与 @ 路径，主进程只转发 sidecar。
   ipcMain.handle('chat:send', async (_event, request = {}) => {
     await probeDelay('chat');

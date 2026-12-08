@@ -73,6 +73,7 @@ _TASK_ENDPOINTS = frozenset(
         "/conversation/list",
         "/conversation/get",
         "/conversation/append",
+        "/conversation/cards",
         "/layer/list",
         "/layer/register",
     }
@@ -140,6 +141,7 @@ def _task_modules() -> dict[str, Any]:
                 "list_conversations": conversations_module.list_conversations,
                 "load_conversation": conversations_module.load_conversation,
                 "append_message": conversations_module.append_message,
+                "set_conversation_cards": conversations_module.set_conversation_cards,
                 "conversations_dir": conversations_module.conversations_dir,
             }
         )
@@ -604,6 +606,33 @@ def _append_conversation_message(payload: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _set_conversation_cards(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """整体替换方案卡 / 结果卡快照，不改写纯文本消息。"""
+    modules = _task_modules()
+    workspace_root = _workspace_root(payload)
+    task_root = _writable_task_root(_task_root(payload), workspace_root)
+    conversation_id = payload.get("conversation_id")
+    if not isinstance(conversation_id, str) or not conversation_id.strip():
+        raise RequestError("conversation_id 必须是非空字符串")
+    cards = payload.get("cards")
+    if cards is None:
+        cards = []
+    if not isinstance(cards, list):
+        raise RequestError("cards 必须是列表")
+
+    def replace() -> tuple[Any, Any]:
+        task = modules["open_task"](task_root)
+        return task, modules["set_conversation_cards"](task, conversation_id, cards)
+
+    with _TASK_LOCK:
+        task, conversation = _run_task_operation(replace)
+    return {
+        "ok": True,
+        "task": _task_summary(task),
+        "conversation": conversation.to_dict(),
+    }
+
+
 def _agent_chat(payload: Mapping[str, Any]) -> dict[str, Any]:
     """真发一轮模型请求，并让 Python 侧把用户消息和助手回复写入历史。
 
@@ -838,6 +867,8 @@ def _task_endpoint(pathname: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         return _get_conversation(payload)
     if pathname == "/conversation/append":
         return _append_conversation_message(payload)
+    if pathname == "/conversation/cards":
+        return _set_conversation_cards(payload)
     if pathname == "/layer/list":
         return _list_task_layers(payload)
     if pathname == "/layer/register":

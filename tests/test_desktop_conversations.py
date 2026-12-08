@@ -17,7 +17,9 @@ from rs_agent.desktop import (
     list_layers,
     load_conversation,
     register_layer,
+    set_conversation_cards,
 )
+from rs_agent.desktop.conversations import conversation_path
 from rs_agent.desktop.conversation_context import build_agent_context, capability_text
 from tests.raster_factory import write_tif
 
@@ -130,3 +132,79 @@ def test_new_conversation_sees_existing_layers(tmp_path: Path) -> None:
     context = build_agent_context(task, layers, tool_names=("compute_ndvi",))
     assert "复用影像" in context
     assert str(source.resolve()) in context
+
+
+def test_old_conversation_without_cards_still_loads(tmp_path: Path) -> None:
+    """旧会话 JSON 没有 cards 字段时按空列表恢复，不能因此打不开。"""
+    task = create_task(tmp_path, "旧会话", task_id="legacy-cards")
+    conversation = create_conversation(task, title="没有卡片")
+    append_message(task, conversation.conversation_id, "user", "先打开影像")
+
+    path = conversation_path(task, conversation.conversation_id)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert "cards" in payload  # 新写入默认带空列表
+    payload.pop("cards")
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    reloaded = load_conversation(task, conversation.conversation_id)
+    assert reloaded.cards == []
+    assert reloaded.messages[0].content == "先打开影像"
+
+
+def test_conversation_cards_round_trip_without_data_urls(tmp_path: Path) -> None:
+    """方案卡 / 结果卡按路径与摘要 round-trip，不把巨大 dataURL 写进 JSON。"""
+    task = create_task(tmp_path, "卡片落盘", task_id="cards-round-trip")
+    conversation = create_conversation(task, title="卡片")
+    cards = [
+        {
+            "type": "plan",
+            "id": "live-plan-1",
+            "index": "ndvi",
+            "indexChosen": True,
+            "bands": {
+                "red": {"path": "/data/scene.tif", "band": 3},
+                "nir": {"path": "/data/scene.tif", "band": 4},
+            },
+            "confirmed": True,
+        },
+        {
+            "type": "result",
+            "planId": "live-plan-1",
+            "indexKey": "ndvi",
+            "outputPath": "/data/results/ndvi.tif",
+            "previewPngPath": "/data/results/ndvi.png",
+            "sourceLayerId": "/data/scene.tif",
+            "sourceName": "scene.tif",
+            "sourcePreviewPath": "/data/results/scene.png",
+            "statistics": {"mean": 0.42, "min": -0.2, "max": 0.9},
+        },
+    ]
+
+    updated = set_conversation_cards(task, conversation.conversation_id, cards)
+    assert updated.cards == cards
+
+    payload = json.loads(
+        conversation_path(task, conversation.conversation_id).read_text(encoding="utf-8")
+    )
+    assert payload["cards"] == cards
+    serialized = json.dumps(payload)
+    assert "data:image" not in serialized
+
+    reloaded = load_conversation(task, conversation.conversation_id)
+    assert reloaded.cards == cards
+    # 卡片不属于文本消息，索引里的 message_count 不能被它们改写。
+    summaries = list_conversations(task)
+    assert summaries[0].message_count == 0
+
+
+def test_corrupt_card_entries_are_skipped(tmp_path: Path) -> None:
+    """cards 里混入非字典条目时只跳过坏条目，不让整段会话失效。"""
+    task = create_task(tmp_path, "损坏卡片", task_id="cards-corrupt")
+    conversation = create_conversation(task, title="混入坏条目")
+    path = conversation_path(task, conversation.conversation_id)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["cards"] = [{"type": "plan", "id": "ok"}, "坏条目", 3]
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    reloaded = load_conversation(task, conversation.conversation_id)
+    assert reloaded.cards == [{"type": "plan", "id": "ok"}]

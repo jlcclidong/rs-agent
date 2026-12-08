@@ -387,11 +387,16 @@ POST /layer/register      {"task_root":"/abs/task","path":"/abs/scene.tif","disp
   -> {"ok":true,"task":{...},"layer":{...},"created":true,"layers":[...]}
 
 POST /conversation/create {"task_root":"/abs/task","title?":"第一段"}
-  -> {"ok":true,"task":{...},"conversation":{"conversation_id":...,"title":...,"messages":[]}}
+  -> {"ok":true,"task":{...},"conversation":{"conversation_id":...,"title":...,"messages":[],"cards":[]}}
 
 POST /conversation/list   {"task_root":"/abs/task"} -> {"ok":true,"task":{...},"conversations":[...]}
 POST /conversation/get    {"task_root":"/abs/task","conversation_id":"..."} -> {"ok":true,"task":{...},"conversation":{...}}
+POST /conversation/append {"task_root":"/abs/task","conversation_id":"...","role":"user|assistant","content":"..."}
+POST /conversation/cards  {"task_root":"/abs/task","conversation_id":"...","cards":[{"type":"plan",...},{"type":"result",...}]}
+  -> {"ok":true,"task":{...},"conversation":{...}}
 ```
+
+`conversation.cards` 保存方案卡 / 结果卡的恢复快照：方案卡记录指数、角色波段、确认状态；结果卡记录结果 GeoTIFF、预览 PNG 与来源快照路径、统计摘要。旧会话没有 `cards` 字段时按空列表读取；卡片不写入巨大 dataURL，整窗重启后由渲染进程按路径重新读取预览。
 
 `/workspace/list` 只扫描工作区下一层含 `task.json` 的目录；坏目录跳过并写入 `warnings`。`/workspace/open`、`/layer/list` 只扫任务自身，不把工作区根当作额外扫描根，也不扫描 `userData/previews`。`/layer/register` 对同一路径去重，只登记路径，不复制、移动或覆盖原始影像。并发任务/对话请求在同一 sidecar 进程内串行执行，避免 `index.json` 被并发读改写覆盖。
 

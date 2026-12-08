@@ -1825,6 +1825,8 @@
     expandedTaskIds.add(scope.taskId);
     if (!restoreLiveConversation(conversationId)) {
       renderConversation(response.conversation);
+      // 内存里没有活卡缓存（例如整窗重启）：按会话 JSON 里的 cards 重建 DOM。
+      await hydrateConversationCards(response.conversation);
     }
     resetMentions();
     renderTaskList();
@@ -1968,6 +1970,7 @@
     currentConversation = {
       ...summary,
       ...(Array.isArray(conversation?.messages) ? { messages: conversation.messages } : {}),
+      ...(Array.isArray(conversation?.cards) ? { cards: conversation.cards } : {}),
     };
     if (currentTask?.task_id) {
       const existing = taskConversations.get(currentTask.task_id) || [];
@@ -2360,6 +2363,354 @@
       bandText,
       layerDesc: `${bandText.replace(' · ', '，')}快视图，${sizeText}`,
     };
+  }
+
+  // ---------- 方案卡 / 结果卡落盘与整窗重启恢复 ----------
+  // 会话 JSON 只保存路径与统计摘要；dataURL 仍然只存在于内存和当前画布。
+  function planCardSnapshot(plan) {
+    const bands = {};
+    for (const role of plan?.definition?.roles || []) {
+      const item = plan?.bands?.[role] || {};
+      bands[role] = {
+        path: item.path || '',
+        band: Number(item.band) >= 1 ? Number(item.band) : '',
+        inferred: item.inferred === true,
+      };
+    }
+    return {
+      type: 'plan',
+      version: 1,
+      id: plan?.id || '',
+      index: plan?.index || 'ndvi',
+      indexChosen: plan?.indexChosen !== false,
+      ambiguous: Array.isArray(plan?.ambiguous) ? plan.ambiguous.slice() : [],
+      sourcePath: plan?.sourcePath || '',
+      sourceName: plan?.sourceName || '',
+      soilL: Number.isFinite(Number(plan?.soilL)) ? Number(plan.soilL) : 0.5,
+      bands,
+      confirmed: plan?.confirmed === true,
+      imageCandidates: (Array.isArray(plan?.imageCandidates) ? plan.imageCandidates : [])
+        .filter((file) => file?.path)
+        .map((file) => ({
+          path: file.path,
+          name: file.name || baseName(file.path),
+        })),
+      gridResampleConfirmed: plan?.gridResampleConfirmed === true,
+      calibrationConfirmations: { ...(plan?.calibrationConfirmations || {}) },
+      calibrationInputs: { ...(plan?.calibrationInputs || {}) },
+    };
+  }
+
+  /** 按对话流顺序收集活卡；结果卡数据直接读它落盘时的 dataset.card。 */
+  function collectConversationCards() {
+    const cards = [];
+    const turns = liveTranscript ? [...liveTranscript.children] : [];
+    for (const turn of turns) {
+      if (turn.hasAttribute('data-live-plan')) {
+        const plan = pendingPlans.get(turn.dataset.planId);
+        if (plan) {
+          cards.push(planCardSnapshot(plan));
+        }
+        continue;
+      }
+      if (!turn.hasAttribute('data-live-result')) {
+        continue;
+      }
+      let data = null;
+      try {
+        data = JSON.parse(turn.dataset.card || '');
+      } catch {
+        data = null;
+      }
+      if (!data || data.type !== 'result') {
+        continue;
+      }
+      // 最新结果卡的来源快照只活在 liveResult 里；落盘前补进卡片描述。
+      if (liveResult && liveResult.outputPath && liveResult.outputPath === data.outputPath) {
+        data = {
+          ...data,
+          sourceLayerId: liveResult.sourceLayerId || data.sourceLayerId || '',
+          sourceName: liveResult.sourceName || data.sourceName || '',
+          sourcePreviewPath: liveResult.sourcePreviewPath || data.sourcePreviewPath || '',
+          previewPath: data.previewPath || liveResult.previewPath || '',
+          previewPngPath: data.previewPngPath || liveResult.previewPngPath || '',
+        };
+      }
+      cards.push(data);
+    }
+    return cards;
+  }
+
+  /**
+   * 把当前对话的方案卡 / 结果卡快照写回会话 JSON。
+   *
+   * 只写发起任务的对话；切走后返回也不会把旧卡写进新任务。
+   */
+  async function persistConversationCards(options = {}) {
+    const scope = options.scope || taskScope();
+    const conversationId = options.conversationId
+      || (options.conversation || currentConversation)?.conversation_id
+      || '';
+    if (!bridge || !scope?.taskRoot || !conversationId) {
+      return null;
+    }
+    const cards = Array.isArray(options.cards)
+      ? options.cards
+      : collectConversationCards();
+    try {
+      const response = await bridge.setConversationCards(scope.taskRoot, conversationId, cards);
+      if (!response?.ok) {
+        if (scopeIsCurrent(scope)) {
+          showToast(response?.message || '写入对话卡片失败');
+        }
+        return null;
+      }
+      // 只有仍在看同一段对话时才更新当前摘要；切走后只写盘，不改新对话状态。
+      if (scopeIsCurrent(scope)
+        && response.conversation
+        && response.conversation.conversation_id === currentConversation?.conversation_id) {
+        updateConversationSummary(response.conversation);
+      }
+      return response.conversation;
+    } catch (error) {
+      if (scopeIsCurrent(scope)) {
+        showToast(error?.message || '写入对话卡片失败');
+      }
+      return null;
+    }
+  }
+
+  let persistCardsTimer = null;
+  function schedulePersistConversationCards() {
+    const scope = taskScope();
+    const conversationId = currentConversation?.conversation_id || '';
+    if (!conversationId) {
+      return;
+    }
+    // 立刻拍下这次改动对应的卡片，避免 250ms 内切走对话后把旧卡写进新对话。
+    const cards = collectConversationCards();
+    if (persistCardsTimer) {
+      clearTimeout(persistCardsTimer);
+    }
+    persistCardsTimer = setTimeout(() => {
+      persistCardsTimer = null;
+      void persistConversationCards({ scope, conversationId, cards });
+    }, 250);
+  }
+
+  /** 把方案卡 JSON 重建为运行期 plan 对象；波段选择与确认状态都保留。 */
+  function planFromCard(card) {
+    const indexKey = intentApi.INDEXES[card?.index] ? card.index : 'ndvi';
+    const definition = intentApi.INDEXES[indexKey];
+    const plan = {
+      id: card?.id || '',
+      index: indexKey,
+      definition,
+      bands: {},
+      missing: [],
+      rolesInferred: false,
+      ambiguous: Array.isArray(card?.ambiguous) ? card.ambiguous.slice() : [],
+      indexChosen: card?.indexChosen !== false,
+      soilL: Number.isFinite(Number(card?.soilL)) ? Number(card.soilL) : 0.5,
+      sourcePath: card?.sourcePath || '',
+      sourceName: card?.sourceName || '',
+      scene: null,
+      sceneByPath: {},
+      sceneNames: {},
+      imageCandidates: (Array.isArray(card?.imageCandidates) ? card.imageCandidates : [])
+        .filter((file) => file?.path)
+        .map((file) => ({ path: file.path, name: file.name || baseName(file.path) })),
+      confirmed: card?.confirmed === true,
+      // 这两个门禁确认要等文件头元数据回来、签名稳定后再恢复。
+      gridResampleConfirmed: false,
+      calibrationConfirmations: {},
+      calibrationInputs: {},
+    };
+    const rawBands = card?.bands && typeof card.bands === 'object' ? card.bands : {};
+    for (const role of definition.roles) {
+      const item = rawBands[role] || {};
+      plan.bands[role] = {
+        path: item.path || '',
+        band: Number(item.band) >= 1 ? Number(item.band) : '',
+        inferred: item.inferred === true,
+      };
+    }
+    updatePlanDerived(plan);
+    return plan;
+  }
+
+  async function hydratePlanCard(card) {
+    const plan = planFromCard(card);
+    appendPlanCard(plan);
+    // 角色行会在 metadata 缺失时懒加载；这里主动等齐，恢复后按钮状态立即正确。
+    const paths = [];
+    for (const role of plan.definition.roles) {
+      const filePath = planRolePath(plan, role);
+      if (filePath && !paths.some((item) => mentionPathKey(item) === mentionPathKey(filePath))) {
+        paths.push(filePath);
+      }
+    }
+    for (const filePath of paths) {
+      if (!planSceneFor(plan, filePath)) {
+        await ensurePlanScene(plan, filePath);
+      }
+    }
+    // 签名在首次渲染时已按角色路径/波段固定，此时恢复确认不会又被清空。
+    plan.gridResampleConfirmed = card?.gridResampleConfirmed === true;
+    plan.calibrationConfirmations = { ...(card?.calibrationConfirmations || {}) };
+    plan.calibrationInputs = { ...(card?.calibrationInputs || {}) };
+    if (plan.card?.isConnected) {
+      renderPlanRoles(plan, plan.bandsHolder);
+    }
+    return plan;
+  }
+
+  async function loadPreviewDataUrl(imagePath) {
+    if (!imagePath || !bridge?.readPreviewImage) {
+      return '';
+    }
+    try {
+      const response = await bridge.readPreviewImage(imagePath);
+      return response?.ok ? (response.dataUrl || '') : '';
+    } catch {
+      return '';
+    }
+  }
+
+  /** 预览 PNG 丢失时，用现有 previewRaster 桥按结果 GeoTIFF 重新生成一次。 */
+  async function regeneratePreview(rasterPath) {
+    if (!rasterPath || !bridge?.previewRaster) {
+      return null;
+    }
+    try {
+      const response = await bridge.previewRaster(rasterPath);
+      return response?.ok ? response : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 用会话 JSON 的结果卡恢复全局 liveResult 与画布。
+   *
+   * 来源快照优先读 sourcePreviewPath；读不到才退回按 sourceLayerId 重新预览，
+   * 绝不会拿结果图冒充来源侧。
+   */
+  async function restoreLiveResultFromCard(card, plan) {
+    let resultDataUrl = await loadPreviewDataUrl(card?.previewPngPath);
+    if (!resultDataUrl) {
+      const regeneratedResult = await regeneratePreview(card?.outputPath);
+      resultDataUrl = regeneratedResult?.previewDataUrl || '';
+    }
+    let sourceDataUrl = await loadPreviewDataUrl(card?.sourcePreviewPath);
+    let sourcePreviewPath = card?.sourcePreviewPath || '';
+    if (!sourceDataUrl && card?.sourceLayerId) {
+      const regeneratedSource = await regeneratePreview(card.sourceLayerId);
+      sourceDataUrl = regeneratedSource?.previewDataUrl || '';
+      sourcePreviewPath = regeneratedSource?.preview?.previewPngPath
+        || regeneratedSource?.preview?.previewPath
+        || sourcePreviewPath;
+    }
+    const indexName = card?.indexName || plan?.definition?.name || '指数';
+    liveResult = {
+      indexKey: card?.indexKey || plan?.index || '',
+      indexName,
+      outputPath: card?.outputPath || '',
+      resultsDir: card?.resultsDir || '',
+      previewPath: card?.previewPath || '',
+      previewPngPath: card?.previewPngPath || '',
+      previewMode: card?.previewMode || '',
+      previewRamp: card?.previewRamp || '',
+      previewDataUrl: resultDataUrl,
+      sourceLayerId: card?.sourceLayerId || '',
+      sourceName: card?.sourceName || '',
+      sourcePreviewDataUrl: sourceDataUrl,
+      sourcePreviewPath,
+      statistics: card?.statistics || null,
+      completedAt: card?.completedAt || '',
+      plan: plan || null,
+    };
+    liveCompare = false;
+    compareMode = 'split';
+    previewOnly = false;
+    body.dataset.previewOnly = '';
+    body.dataset.liveResultRetained = 'true';
+    if (card?.sourceLayerId) {
+      const sourceName = card.sourceName || baseName(card.sourceLayerId);
+      viewingRaster = {
+        sourcePath: card.sourceLayerId,
+        fileName: sourceName,
+        previewDataUrl: sourceDataUrl,
+        scene: planSceneFor(plan, card.sourceLayerId) || plan?.scene || null,
+      };
+      body.classList.add('has-opened-raster');
+      body.dataset.openState = 'opened';
+      body.dataset.viewingSourcePath = card.sourceLayerId;
+    }
+    if (resultDataUrl) {
+      sceneResult.src = resultDataUrl;
+      sceneResult.alt = `${liveResult.sourceName || '来源影像'} 的 ${indexName} 计算结果`;
+      if (liveResultThumb) {
+        liveResultThumb.src = resultDataUrl;
+      }
+      if (liveOverviewResultImg) {
+        liveOverviewResultImg.src = resultDataUrl;
+        liveOverviewResultImg.alt = `${liveResult.sourceName || '来源影像'} 的 ${indexName} 结果总览`;
+      }
+    }
+    if (liveResultName) {
+      liveResultName.textContent = baseName(card?.outputPath) || `${indexName} 结果`;
+    }
+    if (liveResultDesc) {
+      liveResultDesc.textContent = `${indexName}，Float32，NoData = −9999`;
+    }
+    const stats = card?.statistics || {};
+    if (liveRampTicks && Number.isFinite(Number(stats.min)) && Number.isFinite(Number(stats.max))) {
+      const min = Number(stats.min);
+      const max = Number(stats.max);
+      const values = [min, min + (max - min) / 3, min + ((max - min) * 2) / 3, max];
+      liveRampTicks.textContent = '';
+      for (const value of values) {
+        liveRampTicks.appendChild(makeNode('span', '', formatNumber(value, 2)));
+      }
+    }
+    updateLiveResultChrome();
+    applyStateVisibility();
+    updateStatusLine();
+    setRightPaneMode('canvas', { refresh: false });
+    canvasView.refresh();
+  }
+
+  /**
+   * 从会话 JSON 的 cards 重建活卡。
+   *
+   * 顺序按落盘数组：先方案卡、后结果卡；只有最后一张结果卡接管全局
+   * liveResult 与画布，和运行期「最新结果可对比」的语义一致。
+   */
+  async function hydrateConversationCards(conversation) {
+    const cards = Array.isArray(conversation?.cards) ? conversation.cards : [];
+    if (!cards.length) {
+      return false;
+    }
+    const scope = taskScope();
+    let lastResultCard = null;
+    for (const card of cards) {
+      if (!card || typeof card !== 'object' || scopeIsStale(scope)) {
+        continue;
+      }
+      if (card.type === 'plan') {
+        await hydratePlanCard(card);
+      } else if (card.type === 'result') {
+        const plan = pendingPlans.get(card.planId) || null;
+        renderResultCardFromData(card, plan);
+        lastResultCard = card;
+      }
+    }
+    if (lastResultCard) {
+      const plan = pendingPlans.get(lastResultCard.planId) || null;
+      await restoreLiveResultFromCard(lastResultCard, plan);
+    }
+    return true;
   }
 
   function clearLiveConversation() {
@@ -3081,6 +3432,7 @@
         plan.calibrationConfirmations[entry.role] = checkbox.checked;
         syncPlanConfirm(plan);
         syncPlanAsk(plan);
+        schedulePersistConversationCards();
         showToast(checkbox.checked
           ? (entry.integer
             ? `已确认${roleLabel}的定标系数，可以开算`
@@ -3236,6 +3588,7 @@
         plan.gridResampleConfirmed = checkbox.checked;
         syncPlanConfirm(plan);
         syncPlanAsk(plan);
+        schedulePersistConversationCards();
         showToast(checkbox.checked
           ? '已确认按 bilinear 重采样，可以开算'
           : '已取消重采样确认');
@@ -3278,7 +3631,7 @@
       button.textContent = '请先选择指数';
       button.title = '这句话同时像植被和水体；先在卡上选定 NDVI 或 NDWI';
     } else {
-      button.textContent = `按 ${name} 开算`;
+      button.textContent = plan.confirmed ? `已按 ${name} 开算` : `按 ${name} 开算`;
       if (grid.state === 'loading') {
         button.title = '正在读取所选影像的网格元数据，读取完成前不能开算';
       } else if (grid.state === 'crs_mismatch') {
@@ -3289,6 +3642,8 @@
         button.title = '正在读取所选波段的定标信息，读取完成前不能开算';
       } else if (calibration.state === 'needs_confirm' && calibration.confirmed !== true) {
         button.title = '所选波段是整数 DN 或缺少可靠 scale/offset；请先在卡上确认本次计算的定标方式';
+      } else if (plan.confirmed) {
+        button.title = '这次方案已经确认并开算过；结果卡在下方';
       } else {
         button.title = ready ? '' : '每个角色都要选择影像和波段，并确认机器猜测的波段后才能开算';
       }
@@ -3400,6 +3755,7 @@
         updatePlanDerived(plan);
         renderPlanRoles(plan, holder);
         syncPlanAsk(plan);
+        schedulePersistConversationCards();
         if (nextPath) {
           ensurePlanScene(plan, nextPath);
         }
@@ -3434,6 +3790,7 @@
         updatePlanDerived(plan);
         renderPlanRoles(plan, holder);
         syncPlanAsk(plan);
+        schedulePersistConversationCards();
         showToast(`${info.label || role}：${item.band ? `已选第 ${item.band} 波段` : '波段已清空'}`);
       });
       bandField.appendChild(bandSelect);
@@ -3654,12 +4011,24 @@
     }
   }
 
+  function reservePlanId(planId) {
+    const match = /^live-plan-(\d+)$/.exec(String(planId || ''));
+    if (match) {
+      planCounter = Math.max(planCounter, Number(match[1]));
+    }
+  }
+
   function appendPlanCard(plan) {
     const turn = appendLiveTurn('turn live-turn');
     turn.dataset.livePlan = '';
     turn.dataset.index = plan.indexChosen === false ? '' : (plan.index || '');
     turn.dataset.sourcePath = plan.sourcePath || '';
-    plan.id = `live-plan-${++planCounter}`;
+    if (plan.id) {
+      // hydrate 时沿用落盘 id，结果卡里的 planId 才能重新绑定同一份 plan。
+      reservePlanId(plan.id);
+    } else {
+      plan.id = `live-plan-${++planCounter}`;
+    }
     turn.dataset.planId = plan.id;
     plan.turn = turn;
     pendingPlans.set(plan.id, plan);
@@ -3721,6 +4090,7 @@
     indexSelect.addEventListener('change', () => {
       if (indexSelect.value) {
         switchPlanIndex(plan, indexSelect.value);
+        schedulePersistConversationCards();
       }
     });
     indexDd.appendChild(indexSelect);
@@ -3745,6 +4115,7 @@
         if (Number.isFinite(value) && value >= 0) {
           plan.soilL = value;
           formulaDd.textContent = planFormulaText(plan);
+          schedulePersistConversationCards();
         }
       };
       soilInput.addEventListener('input', applySoil);
@@ -3859,18 +4230,69 @@
     return turn;
   }
 
-  function appendResultCard(response, plan) {
-    const name = response.index || plan.definition.name;
-    const stats = response.statistics || {};
+  /**
+   * 把一次真实计算结果压成可落盘 / 可恢复的结果卡描述。
+   *
+   * 只保存结果 GeoTIFF、预览 PNG 等路径与统计摘要，不保存 dataURL；
+   * 来源快照字段由 applyLiveResult 生成后再补进来。
+   */
+  function resultCardDataFromResponse(response, plan) {
+    const reflectance = response.result?.reflectance || {};
+    const reflectanceText = Object.entries(reflectance)
+      .map(([role, item]) => `${role}: ${item.source}（scale=${item.scale}, offset=${item.offset}）`)
+      .join('；') || '见本次计算记录';
+    const sceneMeta = plan?.scene?.files?.[0]?.metadata
+      || plan?.scene?.metadata
+      || {};
+    const crsText = sceneMeta.crs_epsg
+      ? `EPSG:${sceneMeta.crs_epsg}`
+      : (sceneMeta.crs || '坐标系见计算记录');
+    const primarySource = plan ? planPrimarySource(plan) : { name: '' };
+    return {
+      type: 'result',
+      version: 1,
+      planId: plan?.id || '',
+      indexKey: response.indexKey || plan?.index || '',
+      indexName: response.index || plan?.definition?.name || '指数',
+      outputPath: response.outputPath || '',
+      resultsDir: response.results_dir || '',
+      previewPath: response.preview?.previewPath || '',
+      previewPngPath: response.preview?.previewPngPath || '',
+      previewMode: response.preview?.mode || '',
+      previewRamp: response.preview?.ramp || '',
+      statistics: response.statistics || null,
+      completedAt: response.completedAt || '',
+      reflectanceText,
+      crsText,
+      width: response.result?.width ?? null,
+      height: response.result?.height ?? null,
+      bandText: plan ? planBandText(plan) : '',
+      inputName: primarySource.name || openedRaster?.fileName || '',
+      disclaimer: plan?.definition?.disclaimer || '',
+      sourceLayerId: '',
+      sourceName: '',
+      sourcePreviewPath: '',
+    };
+  }
+
+  /**
+   * 按结果卡描述重画一张卡。真实计算和整窗重启后的 hydrate 共用同一入口，
+   * 保证统计、公式、来源说明与「与来源对比」按钮不会两套。
+   */
+  function renderResultCardFromData(data, plan) {
+    const name = data.indexName || plan?.definition?.name || '指数';
+    const stats = data.statistics || {};
     const turn = appendLiveTurn('turn live-turn');
     turn.dataset.liveResult = '';
-    turn.dataset.index = plan.index;
-    turn.dataset.outputPath = response.outputPath || '';
+    turn.dataset.index = data.indexKey || plan?.index || '';
+    turn.dataset.outputPath = data.outputPath || '';
+    // 卡片自带的恢复描述；persist 时直接读它，避免再从 DOM 文本反推。
+    turn.dataset.card = JSON.stringify(data);
 
     const panel = makeNode('div', 'result-panel');
     const head = makeNode('div', 'result-head');
     head.appendChild(makeNode('h2', '', name));
-    const when = response.completedAt ? new Date(response.completedAt) : new Date();
+    const when = data.completedAt ? new Date(data.completedAt) : new Date();
     head.appendChild(makeNode('p', 'result-when', `${when.toLocaleString('zh-CN')}，本地`));
     panel.appendChild(head);
     panel.appendChild(makeNode(
@@ -3903,7 +4325,7 @@
       'warn-well',
       '未做云掩膜。云、阴影和填充值没有单独剔除，解读时请结合真彩核对。',
     ));
-    panel.appendChild(makeNode('p', 'disclaimer', plan.definition.disclaimer));
+    panel.appendChild(makeNode('p', 'disclaimer', data.disclaimer || '结果仅用于辅助判读。'));
 
     const actions = makeNode('div', 'actions');
     const compare = makeNode('button', 'btn-primary', '与来源对比');
@@ -3915,29 +4337,39 @@
     const details = makeNode('details', 'folds');
     details.appendChild(makeNode('summary', '', '这次用了什么'));
     const table = makeNode('table', 'detail-table');
-    const reflectance = response.result?.reflectance || {};
-    const reflectanceText = Object.entries(reflectance)
-      .map(([role, item]) => `${role}: ${item.source}（scale=${item.scale}, offset=${item.offset}）`)
-      .join('；') || '见本次计算记录';
-    const sceneMeta = plan?.scene?.files?.[0]?.metadata
-      || plan?.scene?.metadata
-      || {};
-    const crsText = sceneMeta.crs_epsg
-      ? `EPSG:${sceneMeta.crs_epsg}`
-      : (sceneMeta.crs || '坐标系见计算记录');
-    const primarySource = planPrimarySource(plan);
     appendDetailRows(table, [
-      ['输入', primarySource.name || openedRaster?.fileName || '—'],
-      ['波段', planBandText(plan)],
-      ['还原', reflectanceText],
-      ['网格', `${crsText}，${response.result?.width || '?'} × ${response.result?.height || '?'}`],
-      ['输出', response.outputPath || '—'],
+      ['输入', data.inputName || '—'],
+      ['波段', data.bandText || '—'],
+      ['还原', data.reflectanceText || '见本次计算记录'],
+      ['网格', `${data.crsText || '坐标系见计算记录'}，${data.width || '?'} × ${data.height || '?'}`],
+      ['输出', data.outputPath || '—'],
     ]);
     details.appendChild(table);
     panel.appendChild(details);
     turn.appendChild(panel);
     turn.scrollIntoView?.({ block: 'nearest' });
     return turn;
+  }
+
+  function appendResultCard(response, plan) {
+    return renderResultCardFromData(resultCardDataFromResponse(response, plan), plan);
+  }
+
+  /** 结果真正写入后，把只在内存里的来源快照路径补进对应结果卡的恢复描述。 */
+  function updateResultCardSnapshotData(turn, live) {
+    if (!turn?.dataset || !live) {
+      return;
+    }
+    let data;
+    try {
+      data = JSON.parse(turn.dataset.card || '{}');
+    } catch {
+      data = {};
+    }
+    data.sourceLayerId = live.sourceLayerId || '';
+    data.sourceName = live.sourceName || '';
+    data.sourcePreviewPath = live.sourcePreviewPath || '';
+    turn.dataset.card = JSON.stringify(data);
   }
 
   /**
@@ -4182,6 +4614,10 @@
         { scope },
       );
     }
+    if (options.persist || currentConversation?.conversation_id) {
+      // 方案卡本身也要能跨整窗重启恢复，而不只是纯文本摘要。
+      await persistConversationCards({ scope });
+    }
     return card;
   }
 
@@ -4238,6 +4674,8 @@
       button.disabled = true;
       button.textContent = `正在计算 ${name}…`;
     }
+    // 先把确认后的方案状态落盘；即使计算中途退出，重启后也能看到同一组波段/系数。
+    await persistConversationCards({ scope });
     try {
       const rolePaths = plan.definition.roles.map((role) => planRolePath(plan, role)).filter(Boolean);
       const primarySource = planPrimarySource(plan);
@@ -4291,11 +4729,14 @@
         if (button) {
           button.textContent = `已按 ${name} 开算`;
         }
-        appendResultCard(response, plan);
+        const resultTurn = appendResultCard(response, plan);
         await applyLiveResult(response, plan);
+        // 来源快照在 applyLiveResult 里才冻结；补进结果卡后立刻落盘。
+        updateResultCardSnapshotData(resultTurn, liveResult);
         // 真结果写进任务 results/ 后刷新文件夹，使右栏「结果」分组立刻列出新文件；
         // 右栏仍停在刚切过去的核对画布。
         await refreshFolderListing();
+        await persistConversationCards({ scope });
       } else {
         appendNeedsCard(response || {}, plan);
         // 快视图失败但结果已写出时，刷新右栏让它仍能看到 results/ 里的新文件。
@@ -5506,9 +5947,10 @@
       if (plan.card?.isConnected) {
         renderPlanRoles(plan, plan.bandsHolder);
       }
+      await persistConversationCards();
       return probeSnapshot();
     },
-    setPlanIndex(options = {}) {
+    async setPlanIndex(options = {}) {
       const plan = options.planId
         ? pendingPlans.get(options.planId)
         : [...pendingPlans.values()].pop();
@@ -5517,9 +5959,10 @@
         return probeSnapshot();
       }
       switchPlanIndex(plan, indexKey);
+      await persistConversationCards();
       return probeSnapshot();
     },
-    setPlanSoilL(options = {}) {
+    async setPlanSoilL(options = {}) {
       const plan = options.planId
         ? pendingPlans.get(options.planId)
         : [...pendingPlans.values()].pop();
@@ -5535,9 +5978,10 @@
       if (input) {
         input.value = String(value);
       }
+      await persistConversationCards();
       return probeSnapshot();
     },
-    setPlanGridConfirm(options = {}) {
+    async setPlanGridConfirm(options = {}) {
       const plan = options.planId
         ? pendingPlans.get(options.planId)
         : [...pendingPlans.values()].pop();
@@ -5555,9 +5999,10 @@
       }
       syncPlanConfirm(plan);
       syncPlanAsk(plan);
+      await persistConversationCards();
       return probeSnapshot();
     },
-    setPlanCalibration(options = {}) {
+    async setPlanCalibration(options = {}) {
       const plan = options.planId
         ? pendingPlans.get(options.planId)
         : [...pendingPlans.values()].pop();
@@ -5605,6 +6050,7 @@
       }
       syncPlanConfirm(plan);
       syncPlanAsk(plan);
+      await persistConversationCards();
       return probeSnapshot();
     },
     async computeDirect(request) {

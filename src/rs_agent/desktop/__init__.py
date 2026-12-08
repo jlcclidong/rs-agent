@@ -41,6 +41,7 @@ from rs_agent.desktop.conversations import (
     create_conversation,
     list_conversations,
     load_conversation,
+    set_conversation_cards,
 )
 from rs_agent.desktop.grid_preflight import (
     GridDifference,
@@ -161,6 +162,7 @@ __all__ = [
     "read_raster_metadata",
     "register_discovered_layers",
     "register_layer",
+    "set_conversation_cards",
     "unique_path",
     "unregister_layer",
     "update_layer_role",
