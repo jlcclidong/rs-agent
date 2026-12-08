@@ -30,7 +30,7 @@ from rs_agent.desktop.conversations import (
     create_conversation,
     load_conversation,
 )
-from rs_agent.desktop.tasks import create_task
+from rs_agent.desktop.tasks import create_task, register_layer
 
 
 class _MockOpenAIHandler(BaseHTTPRequestHandler):
@@ -261,13 +261,59 @@ def test_chat_without_model_never_calls_network(
 
 
 def test_selected_paths_must_belong_to_current_task(tmp_path: Path) -> None:
-    """@ 引用不属于当前任务的文件时直接拒绝。"""
+    """未登记到当前任务的外部文件仍直接拒绝。"""
     task = create_task(tmp_path / "workspace", "任务", task_id="chat-path")
     conversation = create_conversation(task)
     outside = tmp_path / "outside.tif"
     outside.write_bytes(b"not a raster")
 
     with pytest.raises(ValueError):
+        run_chat_turn(
+            task,
+            conversation.conversation_id,
+            "看看这个",
+            selected_paths=[str(outside)],
+            agent_factory=lambda _name: object(),
+        )
+
+
+def test_registered_external_selected_paths_are_allowed(
+    tmp_path: Path, mock_openai: type[_MockOpenAIHandler]
+) -> None:
+    """已登记进 layers.json 的外部路径可被 @ 选中并经 run_chat_turn 发给模型。"""
+    task = create_task(tmp_path / "workspace", "外部登记任务", task_id="chat-external")
+    conversation = create_conversation(task)
+    outside = tmp_path / "outside.tif"
+    outside.write_bytes(b"not a raster but a real file")
+    register_layer(task, outside)
+
+    result = run_chat_turn(
+        task,
+        conversation.conversation_id,
+        "请说明这个 @ 文件",
+        selected_paths=[str(outside)],
+    )
+
+    assert result["reply"].startswith("收到。")
+    assert len(mock_openai.requests) == 1
+    # 外部路径应进入上下文，而不是在归属校验处被拒绝。
+    prompt_text = json.dumps(mock_openai.requests[0]["payload"], ensure_ascii=False)
+    assert str(outside.resolve()) in prompt_text
+
+    reloaded = load_conversation(task, conversation.conversation_id)
+    assert [message.role for message in reloaded.messages] == ["user", "assistant"]
+
+
+def test_unregistered_external_selected_path_is_rejected_even_if_file_exists(
+    tmp_path: Path,
+) -> None:
+    """文件真实存在但未登记时，外部路径仍然拒绝，不因存在性放宽归属。"""
+    task = create_task(tmp_path / "workspace", "未登记任务", task_id="chat-unregistered")
+    conversation = create_conversation(task)
+    outside = tmp_path / "exists-but-unregistered.tif"
+    outside.write_bytes(b"real file")
+
+    with pytest.raises(ValueError, match="不属于当前任务"):
         run_chat_turn(
             task,
             conversation.conversation_id,

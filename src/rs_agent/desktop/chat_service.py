@@ -301,20 +301,32 @@ def create_chat_agent(model: Any | None = None, *, task: Task | None = None) -> 
 
 
 def _normalize_selected_paths(task: Task, selected_paths: Sequence[str] | None) -> list[str]:
-    """把 ``@`` 选入路径规范到当前任务内；不属于任务的文件直接拒绝。"""
+    """把 ``@`` 选入路径规范到当前任务或已登记图层。
+
+    任务目录内的物理文件沿用原有归属判断；任务目录外只有在当前任务
+    ``layers.json`` 里精确登记过的路径才放行，未登记的外部路径仍直接拒绝。
+    """
     if not selected_paths:
         return []
     task_root = task.root.resolve()
+    # 登记表缺失或损坏时视为没有已登记图层，外部路径继续按未登记拒绝。
+    try:
+        registered = {
+            Path(layer.path).expanduser().resolve() for layer in list_layers(task)
+        }
+    except (OSError, ValueError):
+        registered = set()
     normalized: list[str] = []
     for raw in selected_paths:
         text = str(raw or "").strip()
         if not text:
             continue
         path = Path(text).expanduser().resolve()
-        try:
-            path.relative_to(task_root)
-        except ValueError as exc:
-            raise ValueError(f"@ 引用的文件不属于当前任务：{path}") from exc
+        if path not in registered:
+            try:
+                path.relative_to(task_root)
+            except ValueError as exc:
+                raise ValueError(f"@ 引用的文件不属于当前任务：{path}") from exc
         if not path.is_file():
             raise ValueError(f"@ 引用的文件不存在或不可读：{path}")
         if str(path) not in normalized:

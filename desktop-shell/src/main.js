@@ -780,6 +780,45 @@ function readableTaskFile(taskRoot, candidate) {
 }
 
 /**
+ * 判断候选路径是否已登记在发起任务的 layers.json。
+ *
+ * 菜单打开任务目录外的影像时会登记绝对路径但不复制进 input/；开算与逐角色
+ * 波段校验必须按登记表放行这些路径。注册表缺失、损坏或条目路径无效都视为未登记。
+ */
+function isRegisteredTaskLayer(taskRoot, candidate) {
+  if (!taskRoot || typeof candidate !== 'string' || !path.isAbsolute(candidate)) {
+    return false;
+  }
+  let payload = null;
+  try {
+    payload = JSON.parse(fs.readFileSync(path.join(taskRoot, 'layers.json'), 'utf8'));
+  } catch {
+    return false;
+  }
+  // 与 tasks._load_layers 一致：既接受 {"layers": [...]} 也接受裸数组。
+  const entries = Array.isArray(payload)
+    ? payload
+    : (payload && Array.isArray(payload.layers) ? payload.layers : null);
+  if (!entries) {
+    return false;
+  }
+  const target = path.resolve(candidate);
+  for (const entry of entries) {
+    if (!entry || typeof entry.path !== 'string' || !entry.path) {
+      continue;
+    }
+    try {
+      if (path.resolve(entry.path) === target) {
+        return true;
+      }
+    } catch {
+      // 单条坏路径只跳过，不影响其它已登记图层。
+    }
+  }
+  return false;
+}
+
+/**
  * 用户确认方案后的唯一计算入口：薄封装 sidecar `POST /index/compute`。
  *
  * 未显式确认（confirmed !== true）或还没有打开真实影像时，只返回停问，
@@ -830,11 +869,15 @@ async function handleComputeIndex(request = {}) {
       || (rememberedOpenedSource && rememberedOpenedSource === sourcePath)
     ),
   );
-  // 方案卡可以从 @ 选中的当前任务文件开算；此时每个角色都必须带路径，
-  // 仅“文件夹里点选预览过”仍不能当开算来源。
+  // 方案卡可以从 @ 选中的文件开算：任务目录内可读文件，或已登记在发起任务
+  // layers.json 的外部绝对路径。此时每个角色都必须带路径；仅“文件夹里点选
+  // 预览过”仍不能当开算来源。
   const bandsCarryPaths = Boolean(normalized.bands)
     && Object.values(normalized.bands).every((item) => Boolean(item.path));
-  const matchesTaskFile = bandsCarryPaths && readableTaskFile(taskRoot, sourcePath);
+  const sourceIsRegistered = Boolean(sourcePath)
+    && isRegisteredTaskLayer(taskRoot, sourcePath);
+  const matchesTaskFile = bandsCarryPaths
+    && (readableTaskFile(taskRoot, sourcePath) || sourceIsRegistered);
   if (!sourcePath || (!matchesOpened && !matchesTaskFile)) {
     return needsInput(
       'raster_not_opened',
@@ -858,8 +901,9 @@ async function handleComputeIndex(request = {}) {
       '还没有当前任务；请先新建任务或打开影像，再按确认的方案开算。',
     );
   }
-  // 每个带路径的波段都必须属于发起任务；已打开影像沿用既有行为，
-  // 允许它登记在任务外。@ 指定的任务文件则必须真实落在任务目录内。
+  // 每个带路径的波段都必须属于发起任务：任务目录内可读文件，或已登记在
+  // 发起任务 layers.json 的外部绝对路径。已打开影像沿用既有行为，允许它
+  // 登记在任务外。
   for (const [role, item] of Object.entries(normalized.bands)) {
     if (!item.path) {
       continue;
@@ -867,10 +911,11 @@ async function handleComputeIndex(request = {}) {
     if (matchesOpened && item.path === sourcePath) {
       continue;
     }
-    if (!readableTaskFile(taskRoot, item.path)) {
+    if (!readableTaskFile(taskRoot, item.path)
+      && !isRegisteredTaskLayer(taskRoot, item.path)) {
       return needsInput(
         'invalid_bands',
-        `波段 ${role} 的文件不属于当前任务或不可读：${item.path}`,
+        `波段 ${role} 的文件不属于当前任务、未登记或不可读：${item.path}`,
       );
     }
   }

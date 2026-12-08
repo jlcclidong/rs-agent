@@ -1288,6 +1288,26 @@
 
   // ---------- @ 引用当前任务文件 ----------
   const MENTION_KIND_LABELS = { input: '输入影像', results: '结果', reports: '报告' };
+  const MENTION_KIND_ORDER = ['input', 'results', 'reports'];
+
+  // layers.json 的角色（input/result/report）与文件分组（input/results/reports）不完全同名。
+  function mentionKindForLayerRole(role) {
+    const text = String(role || '').toLowerCase();
+    if (text === 'result' || text === 'results') {
+      return 'results';
+    }
+    if (text === 'report' || text === 'reports') {
+      return 'reports';
+    }
+    return 'input';
+  }
+
+  // 渲染进程没有 node:path；两边返回的路径都已由 sidecar 解析成绝对路径，
+  // 这里只做分隔符与尾斜杠归一，用于按绝对路径去重。
+  function mentionPathKey(filePath) {
+    const text = String(filePath || '').trim();
+    return text ? text.replace(/\\/g, '/').replace(/\/+$/, '') : '';
+  }
 
   function renderMentionChips() {
     if (!mentionChips) {
@@ -1339,18 +1359,54 @@
     try {
       const response = await bridge.listTaskLayers(currentTask.root);
       const files = response?.files_by_kind || {};
-      const collected = [];
-      for (const kind of ['input', 'results', 'reports']) {
+      const byPath = new Map();
+      for (const kind of MENTION_KIND_ORDER) {
         for (const file of files[kind] || []) {
-          collected.push({
+          const key = mentionPathKey(file.path);
+          if (!key) {
+            continue;
+          }
+          byPath.set(key, {
             path: file.path,
             name: file.name || baseName(file.path),
             kind: file.kind || kind,
             relativePath: file.relative_path || file.name || baseName(file.path),
             isRaster: Boolean(file.is_raster),
+            registered: false,
           });
         }
       }
+      // /layer/list 同时返回已登记图层（含任务目录外的绝对路径）。按绝对路径
+      // 合并去重；物理文件已在 files_by_kind 里出现时只补 registered 标记。
+      for (const layer of response?.layers || []) {
+        const key = mentionPathKey(layer?.path);
+        if (!key) {
+          continue;
+        }
+        const existing = byPath.get(key);
+        if (existing) {
+          existing.registered = true;
+          continue;
+        }
+        const layerName = layer.display_name || baseName(layer.path);
+        byPath.set(key, {
+          path: layer.path,
+          name: layerName,
+          kind: mentionKindForLayerRole(layer.role),
+          // 任务外路径不假装落在任务根下，直接用显示名/文件名。
+          relativePath: layerName,
+          isRaster: /\.tiff?$/i.test(String(layer.path || '')),
+          registered: true,
+        });
+      }
+      const collected = [...byPath.values()];
+      // 稳定排序把后补的已登记外部图层归回 input/results/reports 分组，
+      // 不破坏原有分组顺序；未知角色排在最后，不吞掉任何候选。
+      const kindRank = (kind) => {
+        const index = MENTION_KIND_ORDER.indexOf(kind);
+        return index < 0 ? MENTION_KIND_ORDER.length : index;
+      };
+      collected.sort((left, right) => kindRank(left.kind) - kindRank(right.kind));
       mentionCandidates = collected;
       mentionTaskId = currentTask.task_id;
       return mentionCandidates;
@@ -3235,6 +3291,10 @@
     composerInput.placeholder = composerInput.dataset.scenePlaceholder || '询问这景影像';
     applyStateVisibility();
     setRightPaneMode('canvas', { refresh: false });
+    // 打开影像会把外部绝对路径登记进当前任务 layers.json；这里失效 @ 候选
+    // 缓存，下一次打开 @ 菜单必须重新读取，不能返回打开前的旧列表。
+    mentionCandidates = [];
+    mentionTaskId = '';
     refreshFolderListing();
     showToast(`已打开 ${result.fileName}（仅预览，尚未开算）`);
   }
