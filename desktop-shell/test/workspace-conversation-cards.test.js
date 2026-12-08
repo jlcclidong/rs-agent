@@ -140,3 +140,71 @@ test('隐藏窗：切到另一对话再切回，方案卡 / 结果卡仍在且�
   assert.equal(restoredResult.planVisible, true, '结果卡所在对话的方案卡也应保留');
   assert.equal(steps[11].computeRequests.length, 1, '切回对话不能重复计算');
 });
+
+test('隐藏窗：无 keepOpened 清流后点列表切回，对话区不得只剩空壳', {
+  timeout: 240000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-conv-shell-case-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const fixture = createReflectanceFixture(path.join(base, 'conversation-shell.tif'));
+
+  // 步骤 6 / 8 / 11 都是「点列表回 A」；conversationOpen 的标题钩子最终仍调用
+  // openConversationById，与点击 [data-conversation-id] 是同一条产品路径。
+  const run = await runWorkspace([
+    { type: 'taskCreate', name: '空壳修复任务' },
+    { type: 'conversationCreate', title: 'A' },
+    { type: 'open', path: fixture },
+    { type: 'submitComposer', text: '算 NDVI' },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
+    // 新建 B 并离开 A：A 的对话流被 stash 进缓存。
+    { type: 'conversationCreate', title: 'B' },
+    // 第一次点列表回 A：restore 会把 fragment 子节点搬回对话流，缓存项变成空壳。
+    { type: 'conversationOpen', title: 'A' },
+    // 纯往返：B → A；A 的方案卡仍应可见。
+    { type: 'conversationOpen', title: 'B' },
+    { type: 'conversationOpen', title: 'A' },
+    // 无 keepOpened 的清流：评审 empty 态保持对话流可见，showReview 内部会调用
+    // clearLiveConversation，并再经 setState(state, {updateUrl:false}) 清一次。
+    { type: 'review', state: 'empty' },
+    // 清流后再 B → A：修复前这里会命中空壳并跳过磁盘重绘，对话区空白。
+    { type: 'conversationOpen', title: 'B' },
+    { type: 'conversationOpen', title: 'A' },
+  ], { base });
+
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+  const steps = run.payload.steps;
+
+  const aId = steps[1].snapshot.currentConversationId;
+  assert.ok(aId, 'A 对话应已创建');
+
+  const planned = steps[3].snapshot;
+  assert.equal(planned.planVisible, true, 'A 里应已有方案卡');
+  assert.equal(planned.planIndex, 'ndvi');
+
+  const bSnapshot = steps[5].snapshot;
+  const bId = bSnapshot.currentConversationId;
+  assert.ok(bId, 'B 对话应已创建');
+  assert.notEqual(bId, aId, 'B 应是另一段对话');
+  assert.equal(bSnapshot.planVisible, false, '新对话 B 不应残留 A 的方案卡');
+
+  const backToA = steps[6].snapshot;
+  assert.equal(backToA.currentConversationId, aId, '应已点列表切回 A');
+  assert.equal(backToA.planVisible, true, '第一次切回 A 时方案卡应仍可见');
+
+  const roundTripA = steps[8].snapshot;
+  assert.equal(roundTripA.currentConversationId, aId, '纯往返后应回到 A');
+  assert.equal(roundTripA.planVisible, true, '纯往返后 A 的方案卡仍应可见');
+
+  const cleared = steps[9].snapshot;
+  assert.equal(cleared.planVisible, false, '评审 empty 态清流后不应再有活卡');
+  assert.equal((cleared.liveText || '').trim(), '', '清流后对话区应为空');
+
+  const afterShell = steps[11].snapshot;
+  assert.equal(afterShell.currentConversationId, aId, '最后应回到 A');
+  // 修复目标：不得空白。方案卡可以因清流丢失，但必须至少重绘磁盘纯文本历史。
+  const liveText = (afterShell.liveText || '').trim();
+  assert.ok(
+    afterShell.planVisible === true || liveText !== '',
+    `清流后切回 A 的对话区不得空白（planVisible=${afterShell.planVisible}, liveText=${JSON.stringify(liveText)}）`,
+  );
+});

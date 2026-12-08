@@ -2366,6 +2366,13 @@
     if (liveTranscript) {
       liveTranscript.textContent = '';
     }
+    // setState(!keepOpened) 也会走到这里。只删除「当前对话」的缓存项：
+    // 若清流后仍留着该对话的旧 fragment，下次切回会命中已被抽空的空壳，
+    // 跳过 renderConversation 重绘，对话区就变空白。
+    const conversationId = currentConversation?.conversation_id || '';
+    if (conversationId) {
+      conversationLiveCache.delete(conversationId);
+    }
     pendingPlans.clear();
     planCounter = 0;
   }
@@ -2403,6 +2410,14 @@
   function restoreLiveConversation(conversationId) {
     const cached = conversationId ? conversationLiveCache.get(conversationId) : null;
     if (!cached) {
+      return false;
+    }
+    // 取到缓存即移除键：下面会把 fragment 的子节点搬回对话流，若仍保留该键，
+    // fragment 就成了空壳；下次切回命中空壳会跳过 renderConversation 而白屏。
+    // 成功挂回后键已删除，下次切走时 stashLiveConversation 会重新暂存。
+    conversationLiveCache.delete(conversationId);
+    if (!cached.fragment?.firstChild) {
+      // 空壳缓存（子节点已被搬走）没有可恢复内容，回退到磁盘重绘。
       return false;
     }
     if (liveTranscript) {
@@ -5764,6 +5779,17 @@
       const response = first
         ? await openConversationById(first.conversation_id)
         : { ok: false, message: '当前任务还没有对话' };
+      return { response, snapshot: probeSnapshot() };
+    },
+    // 测试用极小钩子：按标题找到任务列表里的对话，仍走 openConversationById，
+    // 与点击 [data-conversation-id] 是同一函数；不改变产品行为。
+    async openConversationByTitle(title) {
+      const wanted = String(title || '').trim();
+      const conversations = taskConversations.get(currentTask?.task_id) || [];
+      const match = conversations.find((item) => String(item.title || '') === wanted);
+      const response = match
+        ? await openConversationById(match.conversation_id)
+        : { ok: false, message: `找不到标题为「${wanted}」的对话` };
       return { response, snapshot: probeSnapshot() };
     },
     async listFolder() {

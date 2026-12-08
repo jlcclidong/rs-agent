@@ -1920,6 +1920,11 @@ async function probeStep(step) {
     );
   }
   if (step.type === 'conversationOpen') {
+    if (step.title) {
+      return js.executeJavaScript(
+        `window.rsAgentProbe.openConversationByTitle(${JSON.stringify(step.title)})`,
+      );
+    }
     return js.executeJavaScript(
       step.conversationId
         ? `window.rsAgentProbe.openConversation(${JSON.stringify(step.conversationId)})`
