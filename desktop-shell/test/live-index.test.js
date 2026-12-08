@@ -93,9 +93,11 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
     // 拉长计算 IPC，稳定观察对话里的「工作中 · 计算中」。
     { type: 'setDelay', compute: 250 },
     { type: 'submitComposer', text: '看看植被情况' },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirmStart' },
     { type: 'actionFinish' },
     { type: 'submitComposer', text: '看看水体' },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirmStart' },
     { type: 'actionFinish' },
     { type: 'command', command: 'compare-source' },
@@ -106,7 +108,7 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
 
   const steps = run.payload.steps;
-  assert.equal(steps.length, 11);
+  assert.equal(steps.length, 13);
   const open = steps[0].snapshot;
   assert.equal(open.openState, 'opened');
   assert.equal(open.resultPaneVisible, false, '刚打开时不应伪造结果图层');
@@ -120,7 +122,8 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   assert.equal(ndviPlan.planVisible, true);
   assert.equal(ndviPlan.planIndex, 'ndvi');
   assert.match(ndviPlan.planButton, /按 NDVI 开算/);
-  assert.equal(ndviPlan.planConfirmDisabled, false, '已打开影像且角色齐全时开算按钮可点');
+  assert.equal(ndviPlan.planConfirmDisabled, true, '浮点缺 scale/offset 时先停问');
+  assert.equal(ndviPlan.planCalibrationNeeded, true);
   assert.match(ndviPlan.planText, /本次不做云掩膜/);
   assert.match(ndviPlan.planText, /计算细节/);
   assert.match(ndviPlan.planText, /NDVI = \(NIR/);
@@ -133,13 +136,13 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   assert.equal(ndviPlan.resultVisible, false, '方案卡阶段不得有结果');
 
   // 点方案卡上的按钮后，对话里先出现「工作中 · 计算中」，再被结果卡替换。
-  const ndviComputing = steps[3].snapshot;
+  const ndviComputing = steps[4].snapshot;
   assert.equal(ndviComputing.workingVisible, true, '计算期间对话里应有「工作中」');
   assert.equal(ndviComputing.workingStage, 'compute');
   assert.match(ndviComputing.workingText, /^工作中 · 计算中$/);
   assert.equal(ndviComputing.resultVisible, false);
 
-  const ndviResult = steps[4].snapshot;
+  const ndviResult = steps[5].snapshot;
   assert.equal(ndviResult.resultVisible, true, '确认后应有真实结果卡');
   assert.equal(ndviResult.resultIndex, 'ndvi');
   assert.match(ndviResult.resultText, /已按确认的方案算完 NDVI/);
@@ -165,13 +168,13 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
     '计算输出必须在显式 results_dir 下',
   );
 
-  const ndwiPlan = steps[5].snapshot;
+  const ndwiPlan = steps[6].snapshot;
   assert.equal(ndwiPlan.planIndex, 'ndwi');
   assert.match(ndwiPlan.planButton, /按 NDWI 开算/);
-  assert.equal(steps[6].snapshot.workingStage, 'compute');
-  assert.equal(steps[6].snapshot.workingVisible, true);
+  assert.equal(steps[8].snapshot.workingStage, 'compute');
+  assert.equal(steps[8].snapshot.workingVisible, true);
 
-  const ndwiResult = steps[7].snapshot;
+  const ndwiResult = steps[9].snapshot;
   assert.equal(ndwiResult.resultVisible, true);
   assert.equal(ndwiResult.resultIndex, 'ndwi');
   assert.match(ndwiResult.resultText, /NDWI/);
@@ -183,7 +186,7 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
     run.payload.computeRequests[1].results_dir,
   );
 
-  const compare = steps[8].snapshot;
+  const compare = steps[10].snapshot;
   assert.equal(compare.split, true, '与来源对比应进入真实分屏');
   assert.equal(compare.sourcePaneVisible, true);
   assert.equal(compare.resultPaneVisible, true);
@@ -192,15 +195,16 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   assert.equal(compare.resultSrcKind, 'data-url', '对比结果必须是本次真实结果');
   assert.equal(compare.resultSrcIsSample, false);
 
-  assert.equal(steps[9].snapshot.planIndex, 'evi');
-  assert.match(steps[9].snapshot.planButton, /按 EVI 开算/);
-  assert.equal(steps[10].snapshot.planIndex, 'savi');
-  assert.match(steps[10].snapshot.planButton, /按 SAVI 开算/);
+  assert.equal(steps[11].snapshot.planIndex, 'evi');
+  assert.match(steps[11].snapshot.planButton, /按 EVI 开算/);
+  assert.equal(steps[12].snapshot.planIndex, 'savi');
+  assert.match(steps[12].snapshot.planButton, /按 SAVI 开算/);
 
   assert.equal(run.payload.computeRequests.length, 2);
   for (const request of run.payload.computeRequests) {
     assert.equal(request.confirmed, true);
     assert.equal(request.roles_confirmed, true, '只有确认后的请求才把 roles_confirmed 设为 true');
+    assert.equal(request.calibrationConfirmed, true, '未缩放浮点要带上方案卡确认');
     assert.ok(request.results_dir, '计算必须显式传 results_dir');
   }
 });

@@ -62,13 +62,13 @@ npm start
 流程固定为：
 
 1. 先把用户气泡和方案卡写进对话；方案卡先列数据、指数、波段角色、云掩膜，公式与还原细节收在「计算细节」折叠里；
-2. 主按钮写「按 NDVI 开算」（或 NDWI / EVI / SAVI），旁边是弱文本「调整波段」；
+2. 主按钮写「按 NDVI 开算」（或 NDWI / EVI / SAVI），旁边是弱文本「调整波段」；主按钮是否可点由「角色/波段齐全 + 网格门禁 + 定标门禁」共同决定；
 3. 只有用户点主按钮时，渲染进程才通过 `rsAgent.computeIndex()` 请求主进程，主进程再 `POST /index/compute`；
-4. 主进程显式把 `roles_confirmed` 设为 JSON 布尔 `true`，并使用已打开影像的绝对路径和用户确认的波段号；
+4. 主进程显式把 `roles_confirmed` 设为 JSON 布尔 `true`，并使用已打开影像的绝对路径和用户确认的波段号；整数 DN 在方案卡确认过的 `scale`/`offset` 原样透传，并带上 `calibration_confirmed: true`；
 5. 真算结果写入当前任务的 `results/`（`<task_root>/results`），结果快视图单独写到 `userData/previews/<会话ID>/preview-<序号>-<时间戳>/`；输出新 GeoTIFF，不覆盖源影像；
 6. 成功后，结果卡的有效像元、最小/最大、均值、标准差和输出路径都来自这次计算结果；画布与总览改用本次结果经 `POST /preview`（`png: true`）生成的真实 PNG，右栏自动切到「核对画布」。
 
-没有点确认、或还没有打开真实影像时，主进程只返回停问，不访问 sidecar。整数 DN 缺少已确认的 `scale`/`offset`、不同 CRS、缺蓝光的 EVI 等 `NeedsInput` 会直接在对话里展示，不会暗降为 NDVI，也不会写出假结果。NDVI 结果卡使用「绿度代理」措辞，不把它说成植被覆盖度百分比。
+没有点确认、或还没有打开真实影像时，主进程只返回停问，不访问 sidecar。整数 DN 缺少已确认的 `scale`/`offset`、没有可靠 geotiff `scale`/`offset` 的浮点、不同 CRS、缺蓝光的 EVI 等会在**开算前就停在方案卡**：整数显示可编辑的 scale/offset（文件值优先，缺失时给 0.0001 / 0 提示）并要求勾选确认，浮点缺系数要求勾选「按当前数值当作反射率直接计算（不定标写文件）」；两类确认都不会调用 `radiometric_calibration` 或写回源文件。`NeedsInput` 仍会原样展示，不会暗降为 NDVI，也不会写出假结果。NDVI 结果卡使用「绿度代理」措辞，不把它说成植被覆盖度百分比。
 
 「与来源对比」使用本次真实结果写入时冻结的来源快照和本次真实结果图；之后打开或预览其它影像不会改写这次对比的来源侧。结果卡只保留与来源对比，不提供尚未接线的报告入口。
 
@@ -328,7 +328,7 @@ curl http://127.0.0.1:43127/health
 }
 ```
 
-`bands` 里的每一项还可带 `scale`、`offset`、`product`、`metadata_path`、`metadata_band`。省略 `output_path` 时沿用 `IndexService` 的默认行为，写到 `results/` 下带时间戳和随机后缀的新文件；显式输出与任一输入 `resolve()` 相同会停问，不覆盖输入。默认输出 Float32、NoData `-9999`；EVI 2.5/6/7.5/1、SAVI L=0.5、NDWI 仍为 McFeeters。
+`bands` 里的每一项还可带 `scale`、`offset`、`product`、`metadata_path`、`metadata_band`。整数 DN 使用方案卡确认后的 `scale`/`offset` 时必须同时带 `calibration_confirmed: true`；浮点按当前数值直接算时不传显式系数。省略 `output_path` 时沿用 `IndexService` 的默认行为，写到 `results/` 下带时间戳和随机后缀的新文件；显式输出与任一输入 `resolve()` 相同会停问，不覆盖输入。默认输出 Float32、NoData `-9999`；EVI 2.5/6/7.5/1、SAVI L=0.5、NDWI 仍为 McFeeters。
 
 成功时返回 `{"ok":true, ...IndexResult.to_dict()}` 并写出真实 GeoTIFF。需要确认时保留 Service 的完整结构：
 

@@ -85,6 +85,7 @@ test('隐藏窗：有预览影像与真实结果时都能滚轮缩放、按住�
     { type: 'canvasWheel', options: { deltaY: 1000000 } },
     { type: 'canvasClick', button: 'fitBtn' },
     { type: 'intent', text: '看看植被情况' },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirm' },
     { type: 'canvasWheel', options: { deltaY: -100 } },
     { type: 'canvasDrag', options: { dx: -36, dy: 24 } },
@@ -92,7 +93,7 @@ test('隐藏窗：有预览影像与真实结果时都能滚轮缩放、按住�
   ]);
   t.after(() => fs.rmSync(run.work, { recursive: true, force: true }));
   assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
-  assert.equal(run.payload.steps.length, 14);
+  assert.equal(run.payload.steps.length, 15);
   for (const step of run.payload.steps) {
     assert.equal(step.error, undefined, `步骤 ${step.step.type} 失败：${step.error}`);
     assert.ok(step.snapshot, `步骤 ${step.step.type} 缺少 snapshot`);
@@ -149,7 +150,7 @@ test('隐藏窗：有预览影像与真实结果时都能滚轮缩放、按住�
   assert.equal(refit.canvas.panY, 0);
 
   // 真实结果出来后，画布仍要可缩放、可平移，且顶栏适应能再次复位。
-  const computed = run.payload.steps[10].snapshot;
+  const computed = run.payload.steps[11].snapshot;
   assert.equal(computed.resultVisible, true, '确认后应出现真实结果');
   assert.equal(computed.resultPaneVisible, true);
   assert.equal(computed.canvas.enabled, true, '有真实结果时画布手势应可用');
@@ -158,13 +159,13 @@ test('隐藏窗：有预览影像与真实结果时都能滚轮缩放、按住�
   assert.equal(computed.canvas.panX, 0);
   assert.equal(computed.canvas.panY, 0);
 
-  const resultWheel = run.payload.steps[11].snapshot;
+  const resultWheel = run.payload.steps[12].snapshot;
   assert.ok(resultWheel.canvas.zoomPercent > 100, '结果图也应支持滚轮放大');
-  const resultDrag = run.payload.steps[12].snapshot;
+  const resultDrag = run.payload.steps[13].snapshot;
   near(resultDrag.canvas.panX, resultWheel.canvas.panX - 36, 0.5, '结果图拖平移应生效');
   near(resultDrag.canvas.panY, resultWheel.canvas.panY + 24, 0.5, '结果图拖平移应生效');
 
-  const resultFit = run.payload.steps[13].snapshot;
+  const resultFit = run.payload.steps[14].snapshot;
   assert.equal(resultFit.canvas.zoomPercent, 100, '结果图适应后应回到 100%');
   assert.equal(resultFit.canvas.panX, 0);
   assert.equal(resultFit.canvas.panY, 0);

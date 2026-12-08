@@ -2456,13 +2456,15 @@
     }
     // 网格门禁：元数据没到齐、CRS 不同或同 CRS 但网格不同且未勾选确认时都不能开算。
     const grid = evaluatePlanGrid(plan);
-    if (grid.state === 'consistent') {
-      return true;
+    const gridReady = grid.state === 'consistent'
+      || (grid.state === 'needs_confirm' && plan.gridResampleConfirmed === true);
+    if (!gridReady) {
+      return false;
     }
-    if (grid.state === 'needs_confirm') {
-      return plan.gridResampleConfirmed === true;
-    }
-    return false;
+    // 定标门禁：整数 DN 或浮点缺可靠 scale/offset 时，必须先在同一张卡上确认。
+    const calibration = evaluatePlanCalibration(plan);
+    return calibration.state === 'consistent'
+      || (calibration.state === 'needs_confirm' && calibration.confirmed === true);
   }
 
   function planRoleFileLabel(plan, role) {
@@ -2580,6 +2582,350 @@
     return (plan?.definition?.roles || [])
       .map((role) => `${role}:${mentionPathKey(planRolePath(plan, role))}:${planRoleBand(plan, role)}`)
       .join('|');
+  }
+
+  /** 与 IndexService 一致：1.0 / 0.0 视为文件没有写可靠的 scale/offset。 */
+  function planIdentityScaleOffset(scale, offset) {
+    const s = Number(scale);
+    const o = Number(offset);
+    return Number.isFinite(s) && Number.isFinite(o)
+      && Math.abs(s - 1) <= 1e-12
+      && Math.abs(o) <= 1e-12;
+  }
+
+  /** dtype 只看 kind：uint8/uint16/int16/... 都算整数 DN。 */
+  function planDtypeIsInteger(dtype) {
+    const value = String(dtype || '').trim().toLowerCase();
+    return /^(?:u?int\d*|bool)$/.test(value);
+  }
+
+  /**
+   * 读取角色波段的 dtype 与 scale/offset；只查已缓存的 scene 文件头，不读像元。
+   * scene.bands 带单波段信息，metadata 的数组作为旧缓存/字段缺失时的回退。
+   */
+  function planBandCalibrationMeta(plan, role) {
+    const pathValue = planRolePath(plan, role);
+    const bandValue = planRoleBand(plan, role);
+    if (!pathValue || !bandValue) {
+      return null;
+    }
+    const scene = planSceneFor(plan, pathValue);
+    const metadata = planFileMetadata(plan, pathValue);
+    const index = bandValue - 1;
+    const sceneBand = Array.isArray(scene?.bands)
+      ? scene.bands.find((item) => Number(item?.band) === bandValue)
+      : null;
+    const dtypes = Array.isArray(metadata?.band_dtypes) ? metadata.band_dtypes : [];
+    let dtype = sceneBand?.dtype || dtypes[index] || '';
+    if (!dtype && metadata?.dtype && metadata.dtype !== 'mixed') {
+      dtype = metadata.dtype;
+    }
+    if (!dtype) {
+      return null;
+    }
+    const presentFlags = Array.isArray(metadata?.band_scale_offset_present)
+      ? metadata.band_scale_offset_present
+      : [];
+    const scaleValues = Array.isArray(metadata?.band_scales) ? metadata.band_scales : [];
+    const offsetValues = Array.isArray(metadata?.band_offsets) ? metadata.band_offsets : [];
+    let scale = sceneBand?.scale;
+    let offset = sceneBand?.offset;
+    let present = sceneBand?.scale_offset_present;
+    if (scale === undefined || scale === null) {
+      scale = scaleValues[index];
+    }
+    if (offset === undefined || offset === null) {
+      offset = offsetValues[index];
+    }
+    if (present === undefined || present === null) {
+      present = presentFlags[index];
+    }
+    if (present === undefined || present === null) {
+      // 没有显式标记时按非 identity 数值推断；identity 仍视为缺失。
+      present = Number.isFinite(Number(scale)) && Number.isFinite(Number(offset))
+        && !planIdentityScaleOffset(scale, offset);
+    }
+    const hasScale = Number.isFinite(Number(scale));
+    const hasOffset = Number.isFinite(Number(offset));
+    const reliable = present === true && hasScale && hasOffset
+      && !planIdentityScaleOffset(scale, offset);
+    return {
+      path: pathValue,
+      band: bandValue,
+      dtype: String(dtype),
+      integer: planDtypeIsInteger(dtype),
+      hasScale,
+      hasOffset,
+      scale: hasScale ? Number(scale) : null,
+      offset: hasOffset ? Number(offset) : null,
+      present: reliable,
+    };
+  }
+
+  function planCalibrationSignature(plan) {
+    return (plan?.definition?.roles || [])
+      .map((role) => `${role}:${mentionPathKey(planRolePath(plan, role))}:${planRoleBand(plan, role)}`)
+      .join('|');
+  }
+
+  function planCalibrationEntry(plan, role) {
+    const entry = plan.calibrationEntries?.find((item) => item.role === role);
+    return entry || null;
+  }
+
+  /**
+   * 取整型角色要透传给 IndexService 的 scale/offset。
+   * 优先使用用户在方案卡上的输入，其次文件里非 identity 的真实值；
+   * 文件没有时用 0.0001 / 0 作为提示默认值，但仍必须由用户勾选确认。
+   */
+  function planCalibrationCoefficients(plan, role) {
+    const entry = planCalibrationEntry(plan, role);
+    const input = plan.calibrationInputs?.[role] || {};
+    const hasInputScale = input.scale !== undefined && input.scale !== '';
+    const hasInputOffset = input.offset !== undefined && input.offset !== '';
+    const scale = hasInputScale
+      ? Number(input.scale)
+      : (entry?.present ? Number(entry.scale) : 0.0001);
+    const offset = hasInputOffset
+      ? Number(input.offset)
+      : (entry?.present ? Number(entry.offset) : 0);
+    const valid = Number.isFinite(scale) && Number.isFinite(offset)
+      && !planIdentityScaleOffset(scale, offset);
+    return { scale, offset, valid };
+  }
+
+  /**
+   * 开算前的定标门禁：逐角色检查 dtype 与文件里的 scale/offset。
+   *
+   * 状态：
+   * - incomplete：角色路径/波段还没选全；
+   * - loading：已选路径但文件头元数据未返回；
+   * - consistent：全部是已写可靠 scale/offset 的浮点反射率；
+   * - needs_confirm：有整数 DN（含文件未写系数）或浮点缺少可靠系数。
+   *
+   * 不调用 radiometric_calibration，也不写回源文件；确认只影响本次计算请求。
+   */
+  function evaluatePlanCalibration(plan) {
+    const signature = planCalibrationSignature(plan);
+    if (plan.calibrationSignature !== signature) {
+      // 换影像/换波段后旧确认与旧输入不再代表当前组合。
+      plan.calibrationSignature = signature;
+      plan.calibrationConfirmations = {};
+      plan.calibrationInputs = {};
+    }
+    plan.calibrationConfirmations = plan.calibrationConfirmations || {};
+    plan.calibrationInputs = plan.calibrationInputs || {};
+
+    const roles = plan?.definition?.roles || [];
+    const result = {
+      state: 'incomplete',
+      notice: '',
+      entries: [],
+      neededRoles: [],
+      integerRoles: [],
+      floatMissingRoles: [],
+      confirmed: false,
+    };
+    const apply = () => {
+      plan.calibrationState = result.state;
+      plan.calibrationNotice = result.notice;
+      plan.calibrationNeededRoles = result.neededRoles.slice();
+      plan.calibrationEntries = result.entries.slice();
+      plan.calibrationConfirmed = result.confirmed;
+      return result;
+    };
+
+    if (!roles.length) {
+      return apply();
+    }
+    let missingPath = false;
+    let missingBand = false;
+    let missingMetadata = false;
+    for (const role of roles) {
+      const pathValue = planRolePath(plan, role);
+      const bandValue = planRoleBand(plan, role);
+      if (!pathValue) {
+        missingPath = true;
+        continue;
+      }
+      if (!bandValue) {
+        missingBand = true;
+        continue;
+      }
+      const meta = planBandCalibrationMeta(plan, role);
+      if (!meta) {
+        missingMetadata = true;
+        continue;
+      }
+      result.entries.push({ role, ...meta });
+    }
+
+    if (missingPath || missingBand) {
+      return apply();
+    }
+    if (missingMetadata || result.entries.length !== roles.length) {
+      result.state = 'loading';
+      result.notice = '正在读取所选波段的定标信息…';
+      return apply();
+    }
+
+    for (const entry of result.entries) {
+      if (entry.integer) {
+        result.neededRoles.push(entry.role);
+        result.integerRoles.push(entry.role);
+      } else if (!entry.present) {
+        result.neededRoles.push(entry.role);
+        result.floatMissingRoles.push(entry.role);
+      }
+    }
+    if (!result.neededRoles.length) {
+      result.state = 'consistent';
+      result.confirmed = true;
+      return apply();
+    }
+
+    result.state = 'needs_confirm';
+    // 先写入本轮条目，供 planCalibrationCoefficients 校验整型系数，
+    // 避免拿上一轮（换影像/换波段前）的条目判断。
+    plan.calibrationEntries = result.entries.slice();
+    result.confirmed = result.neededRoles.every((role) => {
+      if (plan.calibrationConfirmations[role] !== true) {
+        return false;
+      }
+      const entry = result.entries.find((item) => item.role === role);
+      return entry?.integer ? planCalibrationCoefficients(plan, role).valid : true;
+    });
+    const roleLabel = (role) => intentApi.ROLE_INFO[role]?.label || role;
+    const details = result.entries
+      .filter((entry) => result.neededRoles.includes(entry.role))
+      .map((entry) => {
+        const label = roleLabel(entry.role);
+        if (entry.integer) {
+          return entry.present
+            ? `${label}为整数 ${entry.dtype}，文件 scale=${entry.scale}、offset=${entry.offset}`
+            : `${label}为整数 ${entry.dtype}，文件未写可靠 scale/offset`;
+        }
+        return `${label}为浮点 ${entry.dtype}，缺少可靠 scale/offset`;
+      })
+      .join('；');
+    result.notice = `${details}。本工具不会偷偷调用 radiometric_calibration 或写回源文件；请在下面对话卡里确认本次计算使用的系数后再开算。`;
+    return apply();
+  }
+
+  function planCalibrationInputValue(plan, entry, key) {
+    const input = plan.calibrationInputs?.[entry.role] || {};
+    if (input[key] !== undefined && input[key] !== '') {
+      return String(input[key]);
+    }
+    if (entry.present && Number.isFinite(Number(entry[key]))) {
+      return String(entry[key]);
+    }
+    return key === 'scale' ? '0.0001' : '0';
+  }
+
+  /**
+   * 定标提示放在角色行与网格提示下方；与网格确认并存时各自勾选，
+   * 两个门禁都满足后按钮才可点。
+   */
+  function renderPlanCalibrationNotice(plan) {
+    const holder = plan?.calibrationHolder;
+    if (!holder) {
+      return;
+    }
+    const calibration = evaluatePlanCalibration(plan);
+    holder.textContent = '';
+    if (calibration.state === 'consistent' || calibration.state === 'incomplete') {
+      return;
+    }
+    const well = makeNode('div', 'warn-well plan-calibration');
+    well.dataset.livePlanCalibration = calibration.state;
+    const text = makeNode('p', 'plan-calibration-notice', calibration.notice);
+    text.dataset.liveCalibrationNotice = '';
+    well.appendChild(text);
+    if (calibration.state !== 'needs_confirm') {
+      holder.appendChild(well);
+      return;
+    }
+
+    const needed = calibration.entries.filter(
+      (entry) => calibration.neededRoles.includes(entry.role),
+    );
+    for (const entry of needed) {
+      const roleLabel = intentApi.ROLE_INFO[entry.role]?.label || entry.role;
+      const row = makeNode('div', 'plan-calibration-role');
+      row.dataset.liveCalibrationRole = entry.role;
+      row.dataset.dtype = entry.dtype;
+      row.dataset.integer = entry.integer ? 'true' : 'false';
+      row.dataset.scaleOffsetPresent = entry.present ? 'true' : 'false';
+      const detail = entry.integer
+        ? (entry.present
+          ? `${roleLabel}（${entry.dtype}）文件已写 scale/offset`
+          : `${roleLabel}（${entry.dtype}）缺少可靠 scale/offset，下面为常见提示值`)
+        : `${roleLabel}（${entry.dtype}）缺少可靠 scale/offset`;
+      row.appendChild(makeNode('span', 'plan-calibration-detail', detail));
+
+      if (entry.integer) {
+        const fields = makeNode('div', 'plan-calibration-fields');
+        for (const key of ['scale', 'offset']) {
+          const field = makeNode('label', 'plan-calibration-field');
+          field.appendChild(makeNode('span', '', key === 'scale' ? 'scale' : 'offset'));
+          const input = document.createElement('input');
+          input.type = 'number';
+          input.step = 'any';
+          input.value = planCalibrationInputValue(plan, entry, key);
+          input.dataset.liveCalibrationInput = key;
+          input.dataset.role = entry.role;
+          input.setAttribute('aria-label', `${roleLabel} ${key}`);
+          const applyValue = () => {
+            const scaleInput = row.querySelector('[data-live-calibration-input="scale"]');
+            const offsetInput = row.querySelector('[data-live-calibration-input="offset"]');
+            plan.calibrationInputs[entry.role] = {
+              scale: scaleInput ? scaleInput.value : '',
+              offset: offsetInput ? offsetInput.value : '',
+            };
+            syncPlanConfirm(plan);
+            syncPlanAsk(plan);
+          };
+          input.addEventListener('input', applyValue);
+          input.addEventListener('change', applyValue);
+          field.appendChild(input);
+          fields.appendChild(field);
+        }
+        row.appendChild(fields);
+      }
+
+      const label = makeNode('label', 'plan-calibration-confirm');
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = plan.calibrationConfirmations[entry.role] === true;
+      checkbox.dataset.liveCalibrationConfirm = '';
+      checkbox.dataset.role = entry.role;
+      checkbox.setAttribute(
+        'aria-label',
+        entry.integer
+          ? `确认${roleLabel}使用上述 scale/offset 直接计算`
+          : `确认${roleLabel}按当前数值当作反射率直接计算`,
+      );
+      checkbox.addEventListener('change', () => {
+        plan.calibrationConfirmations[entry.role] = checkbox.checked;
+        syncPlanConfirm(plan);
+        syncPlanAsk(plan);
+        showToast(checkbox.checked
+          ? (entry.integer
+            ? `已确认${roleLabel}的定标系数，可以开算`
+            : `已确认${roleLabel}按当前数值直接计算`)
+          : `已取消${roleLabel}的定标确认`);
+      });
+      label.append(
+        checkbox,
+        document.createTextNode(entry.integer
+          ? '我确认使用上述 scale/offset 直接计算，不另行定标写文件'
+          : '按当前数值当作反射率直接计算（不定标写文件）'),
+      );
+      row.appendChild(label);
+      well.appendChild(row);
+    }
+    holder.appendChild(well);
   }
 
   /**
@@ -2753,6 +3099,7 @@
     }
     const ready = planIsReady(plan);
     const grid = evaluatePlanGrid(plan);
+    const calibration = evaluatePlanCalibration(plan);
     button.disabled = !ready;
     button.setAttribute('aria-disabled', ready ? 'false' : 'true');
     const name = plan?.definition?.name || '指数';
@@ -2767,6 +3114,10 @@
         button.title = '所选影像 CRS 不一致；本工具不会偷偷重投影，请先换成同一 CRS 的影像';
       } else if (grid.state === 'needs_confirm' && plan.gridResampleConfirmed !== true) {
         button.title = '所选影像网格不一致；请先勾选确认按 bilinear 重采样到参考网格';
+      } else if (calibration.state === 'loading') {
+        button.title = '正在读取所选波段的定标信息，读取完成前不能开算';
+      } else if (calibration.state === 'needs_confirm' && calibration.confirmed !== true) {
+        button.title = '所选波段是整数 DN 或缺少可靠 scale/offset；请先在卡上确认本次计算的定标方式';
       } else {
         button.title = ready ? '' : '每个角色都要选择影像和波段，并确认机器猜测的波段后才能开算';
       }
@@ -2781,6 +3132,7 @@
     }
     const name = plan?.definition?.name || '指数';
     const grid = evaluatePlanGrid(plan);
+    const calibration = evaluatePlanCalibration(plan);
     if (plan?.ambiguous?.length && !plan.indexChosen) {
       ask.textContent = '先选择指数（NDVI 或 NDWI），再为每个角色指定影像和波段。';
     } else if (grid.state === 'loading') {
@@ -2789,6 +3141,10 @@
       ask.textContent = '所选影像 CRS 不一致；本工具不会偷偷重投影，请先换成同一 CRS 的影像。';
     } else if (grid.state === 'needs_confirm' && plan.gridResampleConfirmed !== true) {
       ask.textContent = `所选影像网格不一致；勾选确认重采样后才能按 ${name} 开算。`;
+    } else if (calibration.state === 'loading') {
+      ask.textContent = '正在读取所选波段的定标信息…';
+    } else if (calibration.state === 'needs_confirm' && calibration.confirmed !== true) {
+      ask.textContent = `所选波段是整数 DN 或缺少可靠 scale/offset；确认定标方式后才能按 ${name} 开算。`;
     } else if (planIsReady(plan)) {
       ask.textContent = `可以先按 ${name} 开始吗？`;
     } else {
@@ -2935,6 +3291,7 @@
       holder.appendChild(makeNode('p', 'plan-missing', `缺少角色：${roleText}`));
     }
     renderPlanGridNotice(plan);
+    renderPlanCalibrationNotice(plan);
     syncPlanConfirm(plan);
     syncPlanAsk(plan);
   }
@@ -3231,13 +3588,16 @@
     const roles = makeNode('dl', 'plan-lead plan-roles');
     roles.dataset.liveBands = '';
     const gridHolder = makeNode('div', 'plan-grid-holder');
+    const calibrationHolder = makeNode('div', 'plan-calibration-holder');
     plan.card = card;
     plan.bandsHolder = roles;
     plan.gridHolder = gridHolder;
+    plan.calibrationHolder = calibrationHolder;
     plan.formulaDd = formulaDd;
     renderPlanRoles(plan, roles);
     card.appendChild(roles);
     card.appendChild(gridHolder);
+    card.appendChild(calibrationHolder);
 
     const details = makeNode('details', 'folds');
     details.appendChild(makeNode('summary', '', '计算细节'));
@@ -3247,7 +3607,7 @@
       : '每个角色都按你选择的影像和波段计算。';
     appendDetailRows(table, [
       ['公式', planFormulaText(plan)],
-      ['反射率', '使用文件中的浮点反射率；整数 DN 缺少已确认系数时会停问，不自行定标。'],
+      ['反射率', '文件已写可靠 scale/offset 的浮点直接计算；整数 DN 或缺少系数的浮点会在本卡先确认，不自行定标写文件。'],
       ['波段来源', !hasSource && !plan.rolesInferred
         ? '尚未选择影像；角色行先留空，补齐文件和波段后才可开算。'
         : inferredText],
@@ -3654,6 +4014,7 @@
     if (!planIsReady(plan)) {
       syncPlanConfirm(plan);
       const grid = evaluatePlanGrid(plan);
+      const calibration = evaluatePlanCalibration(plan);
       let reason = 'plan_incomplete';
       let message = '角色还没有选全：每个角色都要选择影像和波段，机器猜测的波段也要人工确认后才能开算。';
       if (plan.ambiguous?.length && !plan.indexChosen) {
@@ -3667,6 +4028,12 @@
       } else if (grid.state === 'needs_confirm' && plan.gridResampleConfirmed !== true) {
         reason = 'plan_grid_unconfirmed';
         message = '所选影像来自不同网格；先勾选确认按 bilinear 重采样到参考网格，才会开算。';
+      } else if (calibration.state === 'loading') {
+        reason = 'plan_calibration_loading';
+        message = '正在读取所选波段的定标信息；读取完成前不会开算。';
+      } else if (calibration.state === 'needs_confirm' && calibration.confirmed !== true) {
+        reason = 'plan_calibration_unconfirmed';
+        message = '所选波段是整数 DN 或浮点缺少可靠 scale/offset；先在方案卡上确认本次计算的定标方式，才会开算。';
       }
       appendNeedsCard({ reason, message }, plan);
       return probeSnapshot();
@@ -3690,13 +4057,30 @@
       const params = plan.index === 'savi'
         ? { soil_l: Number.isFinite(Number(plan.soilL)) ? Number(plan.soilL) : 0.5 }
         : undefined;
+      // 定标门禁已通过：整数 DN 透传确认后的 scale/offset；浮点「按当前数值」不传显式系数，
+      // 由服务层按 float_reflectance 直接计算。绝不调用 radiometric_calibration 写源文件。
+      const calibration = evaluatePlanCalibration(plan);
+      const calibrationNeeded = calibration.state === 'needs_confirm';
+      const bands = {};
+      for (const role of plan.definition.roles) {
+        const item = plan.bands?.[role] || {};
+        const entry = planCalibrationEntry(plan, role);
+        const band = { path: item.path, band: item.band };
+        if (calibrationNeeded && entry?.integer) {
+          const coefficients = planCalibrationCoefficients(plan, role);
+          band.scale = coefficients.scale;
+          band.offset = coefficients.offset;
+        }
+        bands[role] = band;
+      }
       const response = await bridge.computeIndex({
         index: plan.index,
         // sourcePath 只是主来源（预览/记录）；计算以每角色 bands[role].path 为准。
         sourcePath: primarySource.path || rolePaths[0] || '',
-        bands: plan.bands,
+        bands,
         params,
         confirmed: true,
+        calibrationConfirmed: calibrationNeeded,
         // 主进程必须按发起任务落盘，不能在延迟期间改用 currentTask。
         taskRoot: scope.taskRoot,
         taskId: scope.taskId,
@@ -3793,6 +4177,7 @@
     const plan = plans[plans.length - 1] || null;
     const planModel = plan ? pendingPlans.get(plan.dataset.planId) : null;
     const planGrid = planModel ? evaluatePlanGrid(planModel) : null;
+    const planCalibration = planModel ? evaluatePlanCalibration(planModel) : null;
     const result = results[results.length - 1] || null;
     const need = needs[needs.length - 1] || null;
     const working = workings[workings.length - 1] || null;
@@ -3832,6 +4217,26 @@
       planGridReferenceRole: planGrid?.referenceRole || '',
       planGridMismatchRoles: planGrid?.mismatchRoles ? planGrid.mismatchRoles.slice() : [],
       planGridConfirmVisible: Boolean(plan?.querySelector('[data-live-grid-confirm]')),
+      planCalibrationState: planCalibration?.state || '',
+      planCalibrationNeeded: Boolean(planCalibration && planCalibration.state === 'needs_confirm'),
+      planCalibrationConfirmed: Boolean(
+        planCalibration?.state === 'needs_confirm' && planCalibration.confirmed === true,
+      ),
+      planCalibrationNotice: planCalibration?.notice || '',
+      planCalibrationRoles: (planCalibration?.entries || []).map((entry) => ({
+        role: entry.role,
+        dtype: entry.dtype,
+        integer: entry.integer,
+        scale: entry.scale,
+        offset: entry.offset,
+        scaleOffsetPresent: entry.present,
+        needed: planCalibration?.neededRoles?.includes(entry.role) === true,
+        confirmed: planModel?.calibrationConfirmations?.[entry.role] === true,
+        inputScale: planModel?.calibrationInputs?.[entry.role]?.scale ?? '',
+        inputOffset: planModel?.calibrationInputs?.[entry.role]?.offset ?? '',
+      })),
+      planCalibrationConfirmVisible: Boolean(plan?.querySelector('[data-live-calibration-confirm]')),
+      planCalibrationInputVisible: Boolean(plan?.querySelector('[data-live-calibration-input]')),
       planText: plan?.textContent || '',
       planBands: plan?.querySelector('[data-live-bands]')?.textContent || '',
       planFormula: plan?.querySelector('[data-live-formula]')?.textContent || '',
@@ -4907,6 +5312,56 @@
       plan.gridResampleConfirmed = confirmed;
       if (plan.card?.isConnected) {
         renderPlanGridNotice(plan);
+      }
+      syncPlanConfirm(plan);
+      syncPlanAsk(plan);
+      return probeSnapshot();
+    },
+    setPlanCalibration(options = {}) {
+      const plan = options.planId
+        ? pendingPlans.get(options.planId)
+        : [...pendingPlans.values()].pop();
+      if (!plan) {
+        return probeSnapshot();
+      }
+      const calibration = evaluatePlanCalibration(plan);
+      if (calibration.state !== 'needs_confirm') {
+        return probeSnapshot();
+      }
+      const confirmed = options.confirmed !== false;
+      const bands = options.bands && typeof options.bands === 'object' ? options.bands : {};
+      const wantedRoles = Array.isArray(options.roles)
+        ? options.roles.map((role) => String(role))
+        : calibration.neededRoles;
+      for (const role of wantedRoles) {
+        if (!calibration.neededRoles.includes(role)) {
+          continue;
+        }
+        const entry = planCalibrationEntry(plan, role);
+        if (!entry) {
+          continue;
+        }
+        if (entry.integer) {
+          const supplied = bands[role] && typeof bands[role] === 'object' ? bands[role] : {};
+          const fallback = planCalibrationCoefficients(plan, role);
+          const scaleValue = Object.prototype.hasOwnProperty.call(supplied, 'scale')
+            ? supplied.scale
+            : (options.scale !== undefined ? options.scale : fallback.scale);
+          const offsetValue = Object.prototype.hasOwnProperty.call(supplied, 'offset')
+            ? supplied.offset
+            : (options.offset !== undefined ? options.offset : fallback.offset);
+          plan.calibrationInputs[role] = {
+            scale: String(scaleValue),
+            offset: String(offsetValue),
+          };
+          plan.calibrationConfirmations[role] = confirmed
+            && planCalibrationCoefficients(plan, role).valid;
+        } else {
+          plan.calibrationConfirmations[role] = confirmed;
+        }
+      }
+      if (plan.card?.isConnected) {
+        renderPlanCalibrationNotice(plan);
       }
       syncPlanConfirm(plan);
       syncPlanAsk(plan);

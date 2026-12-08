@@ -93,6 +93,7 @@ test('开算结果写进当前任务 results/，结果快视图留在预览缓�
   const run = await runWorkspace([
     { type: 'open', path: fixture },
     { type: 'intent', text: '看看植被情况' },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirm' },
     { type: 'folderList' },
   ]);
@@ -106,7 +107,7 @@ test('开算结果写进当前任务 results/，结果快视图留在预览缓�
   assert.equal(opened.currentTaskResultsDir, resultsDir,
     'Task DTO 的 results_dir 应与 <task_root>/results 一致');
 
-  const computed = run.payload.steps[2].snapshot;
+  const computed = run.payload.steps[3].snapshot;
   assert.equal(computed.resultVisible, true, '确认后应有真实结果');
   assert.equal(computed.resultIndex, 'ndvi');
   assert.equal(computed.rightPaneMode, 'canvas', '开算成功后应切到核对画布');
@@ -173,12 +174,16 @@ test('四指数真实开算都写任务 results/，每次结果都刷新进文�
   const run = await runWorkspace([
     { type: 'open', path: fixture },
     { type: 'intent', text: '看看植被情况' },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirm' },
     { type: 'intent', text: '看看水体' },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirm' },
     { type: 'intent', text: '看看 EVI' },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirm' },
     { type: 'intent', text: '看看 SAVI' },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirm' },
   ]);
   t.after(() => fs.rmSync(run.work, { recursive: true, force: true }));
@@ -188,10 +193,10 @@ test('四指数真实开算都写任务 results/，每次结果都刷新进文�
   const taskRoot = steps[0].snapshot.currentTaskRoot;
   const resultsDir = path.join(taskRoot, 'results');
   const expected = [
-    { step: 2, index: 'ndvi' },
-    { step: 4, index: 'ndwi' },
-    { step: 6, index: 'evi' },
-    { step: 8, index: 'savi' },
+    { step: 3, index: 'ndvi' },
+    { step: 6, index: 'ndwi' },
+    { step: 9, index: 'evi' },
+    { step: 12, index: 'savi' },
   ];
   const outputs = [];
   for (const { step, index } of expected) {

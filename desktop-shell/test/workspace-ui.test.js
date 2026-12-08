@@ -77,6 +77,7 @@ test('隐藏窗：多个任务列出且展开只挂对话；无任务开影像�
     { type: 'open', path: fixture },
     { type: 'conversationCreate', title: '影像之后的新对话' },
     { type: 'intent', text: '看看植被情况' },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirm' },
     { type: 'conversationCreate', title: '结果之后的新对话' },
     { type: 'workspace' },
@@ -118,19 +119,19 @@ test('隐藏窗：多个任务列出且展开只挂对话；无任务开影像�
   assert.equal(afterNewChat.taskRowCount, 2, '新对话不能新建任务');
   assert.notEqual(afterNewChat.currentConversationId, afterConversations.currentConversationId);
 
-  const afterResult = steps[7].snapshot;
+  const afterResult = steps[8].snapshot;
   assert.equal(afterResult.hasLiveResult, true, '确认后应有真实结果');
   assert.equal(afterResult.resultPaneVisible, true);
   assert.equal(afterResult.resultSrcKind, 'data-url');
 
-  const afterResultChat = steps[8].snapshot;
+  const afterResultChat = steps[9].snapshot;
   assert.equal(afterResultChat.hasLiveResult, true, '新对话不得清掉已有结果');
   assert.equal(afterResultChat.resultPaneVisible, true);
   assert.equal(afterResultChat.openState, 'opened');
   assert.equal(afterResultChat.openedRasterPath, fixture);
   assert.equal(afterResultChat.conversationItems.length, 4);
 
-  const workspace = steps[9];
+  const workspace = steps[10];
   assert.equal(workspace.info.workspace_root, run.workspaceRoot);
   assert.equal(workspace.listing.workspace_root, run.workspaceRoot);
   assert.equal(workspace.listing.tasks.length, 2);

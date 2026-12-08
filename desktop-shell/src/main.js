@@ -752,6 +752,21 @@ function normalizeBands(rawBands) {
       }
       entry.path = path.resolve(raw.path);
     }
+    // 整型 DN 在方案卡上确认后的 scale/offset 原样透传给 IndexService；
+    // 浮点「按当前数值」不传系数，仍走服务层 float_reflectance。
+    const hasScale = raw && typeof raw === 'object'
+      && raw.scale !== undefined && raw.scale !== null && raw.scale !== '';
+    const hasOffset = raw && typeof raw === 'object'
+      && raw.offset !== undefined && raw.offset !== null && raw.offset !== '';
+    if (hasScale || hasOffset) {
+      const scale = Number(raw.scale);
+      const offset = Number(raw.offset);
+      if (!hasScale || !hasOffset || !Number.isFinite(scale) || !Number.isFinite(offset)) {
+        return { error: `波段 ${role} 的 scale/offset 必须同时给出有限数字` };
+      }
+      entry.scale = scale;
+      entry.offset = offset;
+    }
     bands[role] = entry;
   }
   if (!Object.keys(bands).length) {
@@ -847,6 +862,8 @@ async function handleComputeIndex(request = {}) {
     task_root: taskRoot,
     confirmed,
     roles_confirmed: confirmed,
+    calibration_confirmed: request.calibrationConfirmed === true,
+    calibrationConfirmed: request.calibrationConfirmed === true,
     results_dir: null,
     bands: normalized.bands || null,
     params,
@@ -941,6 +958,12 @@ async function handleComputeIndex(request = {}) {
     for (const [role, item] of Object.entries(normalized.bands)) {
       // 每个角色必须自带 path；这里不再用 sourcePath 补齐缺路径角色。
       bands[role] = { path: item.path, band: item.band };
+      if (item.scale !== undefined) {
+        bands[role].scale = item.scale;
+      }
+      if (item.offset !== undefined) {
+        bands[role].offset = item.offset;
+      }
     }
     const computeResponse = await postJson(
       ready.port,
@@ -1720,6 +1743,13 @@ async function probeStep(step) {
     return {
       snapshot: await js.executeJavaScript(
         `window.rsAgentProbe.setPlanGridConfirm(${JSON.stringify(step.options || step)})`,
+      ),
+    };
+  }
+  if (step.type === 'planCalibrationConfirm') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.setPlanCalibration(${JSON.stringify(step.options || step)})`,
       ),
     };
   }

@@ -216,6 +216,7 @@ test('隐藏窗：方案卡先于 LLM，非指数对话经 mock 真发并按对�
     { type: 'open', path: fixture },
     { type: 'submitComposer', text: '看看植被情况' },
     { type: 'chatInfo' },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirm' },
     { type: 'submitComposer', text: '请说明这个任务适合做什么' },
     { type: 'chatInfo' },
@@ -237,13 +238,13 @@ test('隐藏窗：方案卡先于 LLM，非指数对话经 mock 真发并按对�
   assert.equal(steps[4].chatRequests.length, 0, '方案卡之前不得调用 /agent/chat');
   assert.equal(plan.currentConversationMessages.length, 2, '方案卡与用户输入应写入真历史');
 
-  const result = steps[5].snapshot;
+  const result = steps[6].snapshot;
   assert.equal(result.hasLiveResult, true);
   assert.equal(result.openState, 'opened');
 
-  const chat = steps[6].snapshot;
-  assert.equal(steps[7].chatRequests.length, 1, '非指数输入应经 sidecar 真发');
-  assert.equal(steps[7].chatRequests[0].message, '请说明这个任务适合做什么');
+  const chat = steps[7].snapshot;
+  assert.equal(steps[8].chatRequests.length, 1, '非指数输入应经 sidecar 真发');
+  assert.equal(steps[8].chatRequests[0].message, '请说明这个任务适合做什么');
   assert.equal(mock.requests.length, 1);
   assert.equal(mock.requests[0].payload.model, 'mock-model', '请求体应去掉 openai-chat: 前缀');
   assert.match(chat.liveText, /mock 回复：这里只说明任务用途/);
@@ -254,7 +255,7 @@ test('隐藏窗：方案卡先于 LLM，非指数对话经 mock 真发并按对�
   assert.equal(chatMessages[chatMessages.length - 1].role, 'assistant');
   assert.match(chatMessages[chatMessages.length - 1].content, /mock 回复/);
 
-  const second = steps[8].snapshot;
+  const second = steps[9].snapshot;
   assert.notEqual(second.currentConversationId, firstConversationId);
   assert.equal(second.currentConversationMessages.length, 0);
   assert.equal(second.openState, 'opened', '新对话不得清掉影像');
@@ -262,14 +263,14 @@ test('隐藏窗：方案卡先于 LLM，非指数对话经 mock 真发并按对�
   assert.equal(second.conversationItems.length, 2);
 
   // 回看第一段：消息从 sidecar/磁盘重新加载，并保留影像与结果。
-  const reopened = steps[9];
+  const reopened = steps[10];
   assert.equal(reopened.snapshot.currentConversationId, firstConversationId);
   assert.ok(reopened.snapshot.currentConversationMessages.length >= 4);
   assert.equal(reopened.snapshot.openState, 'opened');
   assert.equal(reopened.snapshot.hasLiveResult, true);
   assert.equal(reopened.snapshot.conversationItems.length, 2);
 
-  assert.equal(steps[10].listing.tasks.length, 1);
+  assert.equal(steps[11].listing.tasks.length, 1);
   // 历史文件在隔离重启后仍能读到，且包含 mock 回复。
   const historyFile = path.join(
     steps[0].response.task.root,
@@ -354,6 +355,7 @@ test('隐藏窗：对话里的「工作中」覆盖准备方案、计算中、�
     { type: 'actionFinish' },
     // 真正点开算按钮，拉长 computeIndex 来观察「工作中 · 计算中」。
     { type: 'setDelay', compute: 250 },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirmStart', options: { settleMs: 80 } },
     { type: 'actionFinish' },
     // 非指数对话：拉长 chat:send 来观察「工作中 · 等待模型」。
@@ -364,7 +366,7 @@ test('隐藏窗：对话里的「工作中」覆盖准备方案、计算中、�
   assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
 
   const steps = run.payload.steps;
-  assert.equal(steps.length, 10);
+  assert.equal(steps.length, 11);
 
   const preparing = steps[2].snapshot;
   assert.equal(preparing.workingVisible, true, '准备方案时对话里应有「工作中」');
@@ -375,26 +377,28 @@ test('隐藏窗：对话里的「工作中」覆盖准备方案、计算中、�
   const planned = steps[3].snapshot;
   assert.equal(planned.planVisible, true);
   assert.equal(planned.planIndex, 'ndvi');
+  assert.equal(planned.planCalibrationNeeded, true, '未缩放浮点要在方案卡上先停问');
+  assert.equal(planned.planConfirmDisabled, true);
   assert.equal(planned.workingCount, 0, '方案卡出现后「工作中」必须被替换');
   assert.doesNotMatch(planned.liveText, /工作中/);
 
-  const computing = steps[5].snapshot;
+  const computing = steps[6].snapshot;
   assert.equal(computing.workingVisible, true, '计算时对话里应有「工作中」');
   assert.equal(computing.workingStage, 'compute');
   assert.match(computing.workingText, /^工作中 · 计算中$/);
 
-  const computed = steps[6].snapshot;
+  const computed = steps[7].snapshot;
   assert.equal(computed.resultVisible, true, '确认后应写出真实结果');
   assert.equal(computed.workingCount, 0, '结果卡出现后「工作中」必须被替换');
   assert.doesNotMatch(computed.liveText, /工作中/);
 
-  const waiting = steps[8].snapshot;
+  const waiting = steps[9].snapshot;
   assert.equal(waiting.workingVisible, true, '等待模型时对话里应有「工作中」');
   assert.equal(waiting.workingStage, 'model');
   assert.match(waiting.workingText, /^工作中 · 等待模型$/);
   assert.equal(waiting.chatSending, true);
 
-  const replied = steps[9].snapshot;
+  const replied = steps[10].snapshot;
   assert.equal(replied.workingCount, 0, '模型回复后「工作中」必须被替换');
   assert.doesNotMatch(replied.liveText, /工作中/);
   assert.match(replied.liveText, /mock 回复：已经按你的方案算完了/);
@@ -423,6 +427,7 @@ test('隐藏窗：@ 候选来自当前任务真实文件，芯片可移除，发
     { type: 'addMention', path: sceneB },
     { type: 'submitComposer', text: '看看植被情况' },
     { type: 'chatInfo' },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirm' },
     { type: 'removeMention', path: sceneB },
     { type: 'addMention', path: sceneA },
@@ -458,11 +463,11 @@ test('隐藏窗：@ 候选来自当前任务真实文件，芯片可移除，发
   assert.equal(computed.bands.red.path, sceneB);
   assert.equal(computed.bands.nir.path, sceneB);
   assert.equal(computed.bands.red.band > 0, true);
-  assert.equal(steps[8].snapshot.hasLiveResult, true);
+  assert.equal(steps[9].snapshot.hasLiveResult, true);
 
-  const chat = steps[11].snapshot;
-  assert.equal(steps[12].chatRequests.length, 1);
-  assert.deepEqual(steps[12].chatRequests[0].selectedPaths, [sceneA]);
+  const chat = steps[12].snapshot;
+  assert.equal(steps[13].chatRequests.length, 1);
+  assert.deepEqual(steps[13].chatRequests[0].selectedPaths, [sceneA]);
   assert.match(chat.liveText, /mock 回复：已收到 @ 引用的文件/);
   assert.equal(chat.openState, 'opened');
   assert.equal(chat.hasLiveResult, true);
@@ -481,6 +486,7 @@ test('隐藏窗：普通对话成功后，方案卡与结果卡仍留在对话�
     { type: 'taskCreate', name: '保卡任务' },
     { type: 'open', path: fixture },
     { type: 'submitComposer', text: '算 NDVI' },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'chatInfo' },
     { type: 'computeInfo' },
     { type: 'submitComposer', text: '请说明这个任务适合做什么' },
@@ -499,13 +505,14 @@ test('隐藏窗：普通对话成功后，方案卡与结果卡仍留在对话�
   const plan = steps[2].snapshot;
   assert.equal(plan.planVisible, true);
   assert.equal(plan.planIndex, 'ndvi');
-  assert.equal(plan.planConfirmDisabled, false, '方案卡角色齐全时应可直接开算');
-  assert.equal(steps[3].chatRequests.length, 0, '指数意图不能先打模型');
-  assert.equal(steps[4].computeRequests.length, 0, '确认前不能计算');
+  assert.equal(plan.planConfirmDisabled, true, '浮点缺 scale/offset 时须先确认');
+  assert.equal(plan.planCalibrationNeeded, true);
+  assert.equal(steps[4].chatRequests.length, 0, '指数意图不能先打模型');
+  assert.equal(steps[5].computeRequests.length, 0, '确认前不能计算');
 
   // 普通聊天成功后：方案卡仍在 DOM、确认仍绑定原 plan，回复可见。
-  const afterChat = steps[5].snapshot;
-  assert.equal(steps[6].chatRequests.length, 1);
+  const afterChat = steps[6].snapshot;
+  assert.equal(steps[7].chatRequests.length, 1);
   assert.equal(afterChat.planVisible, true, '普通对话不能清掉方案卡');
   assert.equal(afterChat.planIndex, 'ndvi');
   assert.equal(afterChat.planConfirmDisabled, false, '确认按钮仍应可用');
@@ -513,26 +520,26 @@ test('隐藏窗：普通对话成功后，方案卡与结果卡仍留在对话�
   assert.equal(afterChat.resultVisible, false);
   assert.equal(afterChat.workingCount, 0, '回复后「工作中」不能残留');
   assert.match(afterChat.liveText, /mock 回复：普通聊天只追加文本/);
-  assert.equal(steps[7].computeRequests.length, 0, '普通聊天不能触发计算');
+  assert.equal(steps[8].computeRequests.length, 0, '普通聊天不能触发计算');
 
   // 仍能点原方案卡确认开算，证明 pendingPlans 没被清掉。
-  const confirmed = steps[8].snapshot;
+  const confirmed = steps[9].snapshot;
   assert.equal(confirmed.resultVisible, true, '普通聊天后确认开算应写出真实结果卡');
   assert.equal(confirmed.hasLiveResult, true);
   assert.equal(confirmed.resultIndex, 'ndvi');
-  assert.equal(steps[9].computeRequests.length, 1);
-  assert.equal(steps[9].computeRequests[0].index, 'ndvi');
+  assert.equal(steps[10].computeRequests.length, 1);
+  assert.equal(steps[10].computeRequests[0].index, 'ndvi');
 
   // 有结果卡后再发普通聊天：结果卡不能只留在 liveResult 对象里。
-  const afterResultChat = steps[10].snapshot;
-  assert.equal(steps[11].chatRequests.length, 2);
+  const afterResultChat = steps[11].snapshot;
+  assert.equal(steps[12].chatRequests.length, 2);
   assert.equal(afterResultChat.resultVisible, true, '普通对话不能清掉结果卡');
   assert.equal(afterResultChat.resultIndex, 'ndvi');
   assert.equal(afterResultChat.hasLiveResult, true);
   assert.equal(afterResultChat.planVisible, true, '方案卡也应继续留在对话流');
   assert.match(afterResultChat.liveText, /mock 回复：普通聊天只追加文本/);
   assert.equal(afterResultChat.workingCount, 0);
-  assert.equal(steps[12].computeRequests.length, 1, '普通聊天不能重复计算');
+  assert.equal(steps[13].computeRequests.length, 1, '普通聊天不能重复计算');
 });
 
 test('隐藏窗：模型请求失败并重载历史时，也不清掉方案卡与待确认方案', {
@@ -548,6 +555,7 @@ test('隐藏窗：模型请求失败并重载历史时，也不清掉方案卡�
     { type: 'taskCreate', name: '失败保卡任务' },
     { type: 'open', path: fixture },
     { type: 'submitComposer', text: '算 NDVI' },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'submitComposer', text: '这次模型会失败' },
     { type: 'chatInfo' },
     { type: 'workspace' },
@@ -559,8 +567,8 @@ test('隐藏窗：模型请求失败并重载历史时，也不清掉方案卡�
 
   const steps = run.payload.steps;
   assert.equal(steps[2].snapshot.planVisible, true);
-  const failed = steps[5].snapshot;
-  assert.equal(steps[4].chatRequests.length, 1, '失败请求也应先真发到模型');
+  const failed = steps[6].snapshot;
+  assert.equal(steps[5].chatRequests.length, 1, '失败请求也应先真发到模型');
   assert.equal(failed.planVisible, true, '失败重载不能清掉方案卡');
   assert.equal(failed.planIndex, 'ndvi');
   assert.equal(failed.planConfirmDisabled, false, '失败后确认按钮仍应可用');
@@ -569,10 +577,10 @@ test('隐藏窗：模型请求失败并重载历史时，也不清掉方案卡�
   assert.match(failed.liveText, /这次模型会失败/, '用户气泡应在失败重载后仍可见');
 
   // 磁盘历史重载没有清 pendingPlans，原方案卡仍能确认开算。
-  const confirmed = steps[6].snapshot;
+  const confirmed = steps[7].snapshot;
   assert.equal(confirmed.resultVisible, true, '失败后仍可用原方案卡开算');
-  assert.equal(steps[7].computeRequests.length, 1);
-  assert.equal(steps[7].computeRequests[0].index, 'ndvi');
+  assert.equal(steps[8].computeRequests.length, 1);
+  assert.equal(steps[8].computeRequests[0].index, 'ndvi');
 });
 
 test('隐藏窗：隔离重启后对话列表与真历史仍在', {

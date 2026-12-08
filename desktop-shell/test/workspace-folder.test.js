@@ -246,6 +246,7 @@ test('同一任务追加第二景不清结果与对话；确认开算后自动�
     { type: 'open', path: firstScene },
     { type: 'intent', text: '看看植被情况' },
     { type: 'rightPane', mode: 'folder' },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirm' },
     { type: 'open', path: secondScene },
   ], { workspaceRoot });
@@ -256,7 +257,7 @@ test('同一任务追加第二景不清结果与对话；确认开算后自动�
   const conversationId = conversation.currentConversationId;
   assert.ok(conversationId, '应已创建一段真实对话');
 
-  const afterResult = steps[5].snapshot;
+  const afterResult = steps[6].snapshot;
   assert.equal(afterResult.hasLiveResult, true);
   assert.equal(afterResult.resultVisible, true);
   assert.equal(afterResult.resultIndex, 'ndvi');
@@ -265,7 +266,7 @@ test('同一任务追加第二景不清结果与对话；确认开算后自动�
   assert.match(afterResult.liveText, /已按确认的方案算完 NDVI/);
   const conversationCount = afterResult.conversationItems.length;
 
-  const afterSecondOpen = steps[6].snapshot;
+  const afterSecondOpen = steps[7].snapshot;
   assert.equal(afterSecondOpen.taskRowCount, 1, '同一任务追加影像不得新建任务');
   assert.equal(afterSecondOpen.currentTaskName, '追加影像任务');
   assert.equal(afterSecondOpen.hasLiveResult, true, '追加第二景不得清掉真结果');

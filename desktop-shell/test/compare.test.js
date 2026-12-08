@@ -78,6 +78,7 @@ test('隐藏窗：分屏与滑动都显示结果/来源快照，滑动夹在 5%�
   const run = await runWorkspace([
     { type: 'open', path: fixtureA },
     { type: 'intent', text: '看看植被情况' },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirm' },
     { type: 'canvasClick', button: 'compareBtn' },
     { type: 'canvasClick', button: 'splitBtn' },
@@ -96,7 +97,7 @@ test('隐藏窗：分屏与滑动都显示结果/来源快照，滑动夹在 5%�
   t.after(() => fs.rmSync(run.work, { recursive: true, force: true }));
   assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
   const steps = run.payload.steps;
-  assert.equal(steps.length, 16);
+  assert.equal(steps.length, 17);
   for (const step of steps) {
     assert.equal(step.error, undefined, `步骤 ${step.step.type} 失败：${step.error}`);
     assert.ok(step.snapshot, `步骤 ${step.step.type} 缺少 snapshot`);
@@ -107,7 +108,7 @@ test('隐藏窗：分屏与滑动都显示结果/来源快照，滑动夹在 5%�
   assert.equal(opened.compareBtnDisabled, true, '刚打开、还没结果时对比入口应禁用');
   assert.equal(opened.splitBtnDisabled, true);
 
-  const computed = steps[2].snapshot;
+  const computed = steps[3].snapshot;
   assert.equal(computed.resultVisible, true);
   assert.equal(computed.compareBtnDisabled, false, '有真实结果后对比入口应启用');
   assert.equal(computed.splitBtnDisabled, false);
@@ -116,7 +117,7 @@ test('隐藏窗：分屏与滑动都显示结果/来源快照，滑动夹在 5%�
   assert.match(computed.sourceSnapshotPath, /reflectance-4band\.tif$/);
   assert.match(computed.sourceSnapshotPreviewPath, /\.png$/);
 
-  const split = steps[3].snapshot;
+  const split = steps[4].snapshot;
   assert.equal(split.compareActive, true);
   assert.equal(split.compareMode, 'split');
   assert.equal(split.split, true, '分屏应对应 is-split');
@@ -132,7 +133,7 @@ test('隐藏窗：分屏与滑动都显示结果/来源快照，滑动夹在 5%�
   assert.equal(split.compareBtnText, '退出对比');
   assert.equal(split.canvas.activeImageCount, 2, '分屏时两张图都参与画布变换');
 
-  const swipe = steps[4].snapshot;
+  const swipe = steps[5].snapshot;
   assert.equal(swipe.compareMode, 'swipe');
   assert.equal(swipe.swipe, true, '切换后应为 is-swipe');
   assert.equal(swipe.split, false);
@@ -143,16 +144,16 @@ test('隐藏窗：分屏与滑动都显示结果/来源快照，滑动夹在 5%�
   assert.equal(swipe.sourcePaneVisible, true);
   assert.equal(swipe.resultPaneVisible, true);
 
-  const maxed = steps[5].snapshot;
+  const maxed = steps[6].snapshot;
   assert.equal(maxed.swipeRatio, 0.95, '滑动比例上限应夹在 95%');
   assert.equal(maxed.swipeDividerNow, '95');
-  const minned = steps[6].snapshot;
+  const minned = steps[7].snapshot;
   assert.equal(minned.swipeRatio, 0.05, '滑动比例下限应夹在 5%');
   assert.equal(minned.swipeDividerNow, '5');
-  const centered = steps[7].snapshot;
+  const centered = steps[8].snapshot;
   near(centered.swipeRatio, 0.5, 0.001, '分割线可拖回中间');
 
-  const zoomed = steps[8].snapshot;
+  const zoomed = steps[9].snapshot;
   assert.ok(zoomed.canvas.zoomPercent > centered.canvas.zoomPercent, '滑动对比下滚轮仍应缩放');
   assert.equal(zoomed.canvas.activeImageCount, 2);
   const zoomTransforms = zoomed.canvas.imageTransforms;
@@ -160,30 +161,30 @@ test('隐藏窗：分屏与滑动都显示结果/来源快照，滑动夹在 5%�
   assert.equal(zoomTransforms[0].transform, zoomTransforms[1].transform,
     '两张图必须共用同一 canvas-view transform');
 
-  const panned = steps[9].snapshot;
+  const panned = steps[10].snapshot;
   near(panned.canvas.panX, zoomed.canvas.panX + 30, 0.5, '滑动对比下按住拖应平移');
   near(panned.canvas.panY, zoomed.canvas.panY + 12, 0.5);
   const panTransforms = panned.canvas.imageTransforms;
   assert.equal(panTransforms[0].transform, panTransforms[1].transform);
 
-  const fitted = steps[10].snapshot;
+  const fitted = steps[11].snapshot;
   assert.equal(fitted.canvas.zoomPercent, 100, '适应应把当前画面重新框回 100%');
   assert.equal(fitted.canvas.panX, 0);
   assert.equal(fitted.canvas.panY, 0);
 
-  const exited = steps[11].snapshot;
+  const exited = steps[12].snapshot;
   assert.equal(exited.compareActive, false, '退出对比后不应继续显示分屏');
   assert.equal(exited.compareBtnText, '对比');
 
   // 开算后再打开另一景：对比来源仍必须是原结果的 sourceLayerId 快照。
-  const other = steps[12];
+  const other = steps[13];
   assert.equal(other.openResult.ok, true);
   assert.equal(other.openResult.fileName, 'other-scene.tif');
   assert.equal(other.snapshot.compareBtnDisabled, false, '同任务保留结果时仍可对比');
   assert.notEqual(other.snapshot.sourceSnapshotPath, fixtureB,
     '来源快照路径不能被后打开的影像改写');
 
-  const snapshotAgain = steps[13].snapshot;
+  const snapshotAgain = steps[14].snapshot;
   assert.equal(snapshotAgain.compareActive, true);
   assert.equal(snapshotAgain.sourcePaneUsesSnapshot, true);
   assert.equal(snapshotAgain.sourcePaneMatchesOpened, false,
@@ -193,10 +194,10 @@ test('隐藏窗：分屏与滑动都显示结果/来源快照，滑动夹在 5%�
   assert.match(snapshotAgain.sourceSnapshotPath, /reflectance-4band\.tif$/);
   assert.equal(snapshotAgain.sceneSrcKind, 'data-url');
 
-  const otherSwipe = steps[14].snapshot;
+  const otherSwipe = steps[15].snapshot;
   assert.equal(otherSwipe.swipe, true);
   assert.equal(otherSwipe.sourcePaneUsesSnapshot, true);
-  const dragged = steps[15].snapshot;
+  const dragged = steps[16].snapshot;
   near(dragged.swipeRatio, 0.8, 0.001, '滑动分割线应跟随拖动位置');
   assert.equal(dragged.canvas.zoomPercent, 100);
 });
@@ -217,6 +218,7 @@ test('隐藏窗：开算主来源是角色选图 B、当前 openedRaster 是 A �
     // 方案卡默认指向 openedRaster（A）；这里把两个角色都改成实际开算的 B。
     { type: 'planRole', options: { role: 'red', path: sourceB, band: 3 } },
     { type: 'planRole', options: { role: 'nir', path: sourceB, band: 4 } },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirmStart' },
     { type: 'actionFinish' },
     { type: 'canvasClick', button: 'compareBtn' },
@@ -228,7 +230,7 @@ test('隐藏窗：开算主来源是角色选图 B、当前 openedRaster 是 A �
     assert.equal(step.error, undefined, `步骤 ${step.step.type} 失败：${step.error}`);
   }
 
-  const computed = steps[6].snapshot;
+  const computed = steps[7].snapshot;
   assert.equal(computed.resultVisible, true);
   assert.equal(computed.sourceSnapshotAvailable, true, '应为实际主来源生成来源快照');
   assert.equal(path.resolve(computed.sourceSnapshotPath), path.resolve(sourceB),
@@ -242,7 +244,7 @@ test('隐藏窗：开算主来源是角色选图 B、当前 openedRaster 是 A �
   assert.equal(run.payload.computeRequests[0].sourcePath, sourceB,
     '开算请求的主来源也应是实际参与计算的 B');
 
-  const compared = steps[7].snapshot;
+  const compared = steps[8].snapshot;
   assert.equal(compared.compareActive, true);
   assert.equal(compared.sourcePaneUsesSnapshot, true, '对比来源侧只读结果写入时冻结的快照');
   assert.equal(compared.sourcePaneMatchesResult, false, '来源侧和结果侧不能是同一张图');
