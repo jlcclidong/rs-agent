@@ -76,10 +76,30 @@ def describe_bands(bands: Sequence[int]) -> str:
     return "-".join(f"B{int(band)}" for band in bands)
 
 
+_NEAR_INFRARED_TOKENS = (
+    "near infrared",
+    "near-infrared",
+    "near_infrared",
+    "nearinfrared",
+    "近红外",
+)
+
+
+def _is_near_infrared(value: str) -> bool:
+    """判断文本是否为近红外/NIR；英文 infrared 本身含 red，不能误判成红光。"""
+    if any(token in value for token in _NEAR_INFRARED_TOKENS):
+        return True
+    # 不用 \bnir\b：B8_NIR 这类标签里下划线是单词字符，边界对不上。
+    return re.search(r"(?<![a-z0-9])nir(?![a-z0-9])", value) is not None
+
+
 def _band_role(text: str) -> str | None:
-    """从波段名/标签里识别蓝绿红；红边不能被当作红光。"""
+    """从波段名/标签里识别蓝绿红；近红外与红边都不能被当作红光。"""
     value = str(text or "").strip().lower()
     if not value:
+        return None
+    # 必须在 red 判定之前排除：'infrared' 含 'red'，中文「近红外」含「红」。
+    if _is_near_infrared(value):
         return None
     if "blue" in value or "蓝" in value:
         return "blue"
@@ -145,17 +165,29 @@ def infer_true_color_bands(
         + [str(item) for item in band_descriptions if item]
     ).lower()
 
-    if re.search(r"sentinel[\s_-]*2|\bsentinel2\b|\bs2[ab]\b|l2a", combined):
+    # 产品前缀里的下划线是单词字符，\b…\b 在 S2B_MSIL1C / LC08_… 上对不上，
+    # 因此这里直接匹配带下划线的子串；绝不能再用裸 l2a 当 Sentinel 证据，
+    # 否则 GF2_PMS_L2A、LT05_L2A 都会被误标成 Sentinel-2。
+    if re.search(
+        r"sentinel[\s_-]*2|sentinel2|msil2a|msil1c|s2[ab]_|\bs2[ab]\b",
+        combined,
+    ):
         if band_count >= 4:
             return (4, 3, 2), "Sentinel-2"
         return None, None
-    if re.search(r"landsat[\s_-]*[89]|\boli\b|\blc0[89]\b|\blo0[89]\b", combined):
+    if re.search(
+        r"landsat[\s_-]*[89]|\boli\b|lc0[89]_|lo0[89]_|\blc0[89]\b|\blo0[89]\b",
+        combined,
+    ):
         if band_count >= 4:
             return (4, 3, 2), "Landsat 8/9 OLI"
         return None, None
-    if re.search(r"landsat[\s_-]*[57]|\btm\b|\betm\+?\b|\blt0[57]\b|\ble07\b", combined):
+    if re.search(
+        r"landsat[\s_-]*[57]|\btm\b|\betm\+?\b|le07_|lt0[45]_|\ble07\b|\blt0[45]\b",
+        combined,
+    ):
         return (3, 2, 1), "Landsat 5/7 TM/ETM+"
-    if re.search(r"gaofen|\bgf[\s_-]?\d|\bpms\b|\bwfv\b", combined):
+    if re.search(r"gaofen|\bgf[\s_-]?\d|pms|wfv", combined):
         return (3, 2, 1), "高分 PMS/WFV"
     return None, None
 

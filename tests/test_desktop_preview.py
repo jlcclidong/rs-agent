@@ -14,6 +14,7 @@ from rs_agent.desktop import (
     PreviewError,
     build_preview,
     composition_options,
+    infer_true_color_bands,
     read_raster_metadata,
     write_preview_geotiff,
 )
@@ -191,7 +192,7 @@ def test_preview_rdylgn_infers_evi_range_and_marks_nodata_gray(tmp_path: Path) -
 
 def test_preview_true_color_uses_sensor_bands_not_always_123(tmp_path: Path) -> None:
     """Sentinel-2 默认应取 B4-B3-B2；识别不到传感器时才明确写 RGB 回退。"""
-    sentinel = tmp_path / "S2L2A_20260918_sentinel.tif"
+    sentinel = tmp_path / "S2A_MSIL2A_20260918_sentinel.tif"
     write_tif(
         sentinel,
         np.arange(4 * 40 * 40, dtype=np.uint16).reshape(4, 40, 40),
@@ -218,7 +219,7 @@ def test_preview_true_color_uses_sensor_bands_not_always_123(tmp_path: Path) -> 
 
 def test_composition_options_dedupe_sentinel_true_color() -> None:
     """Sentinel-2 的真彩 4-3-2 只能出现一次，7-6-5 仍作为假彩色保留。"""
-    options = composition_options(7, file_name="S2L2A_scene.tif")
+    options = composition_options(7, file_name="S2A_MSIL2A_scene.tif")
     band_tuples = [bands for _, bands in options]
 
     assert band_tuples.count((4, 3, 2)) == 1
@@ -229,6 +230,92 @@ def test_composition_options_dedupe_sentinel_true_color() -> None:
     assert band_tuples.count((7, 6, 5)) == 1
     false_label = next(label for label, bands in options if bands == (7, 6, 5))
     assert false_label.startswith("假彩色")
+
+
+@pytest.mark.parametrize(
+    ("file_name", "expected_bands", "expected_sensor"),
+    [
+        (
+            "LC08_L1TP_123032_20260918_20260924_01_T1.tif",
+            (4, 3, 2),
+            "Landsat 8/9 OLI",
+        ),
+        (
+            "LC09_L1TP_123032_20260918_20260924_01_T1.tif",
+            (4, 3, 2),
+            "Landsat 8/9 OLI",
+        ),
+        (
+            "LE07_L1TP_123032_20260918_20260924_01_T1.tif",
+            (3, 2, 1),
+            "Landsat 5/7 TM/ETM+",
+        ),
+        (
+            # L2A 只是处理级别，LT05 不能被误认成 Sentinel-2。
+            "LT05_L2A_123032_20260918_20260924_01_T1.tif",
+            (3, 2, 1),
+            "Landsat 5/7 TM/ETM+",
+        ),
+        (
+            "S2A_MSIL2A_20260918T000000_N0509_R000_T31UDQ_20260918T000000.tif",
+            (4, 3, 2),
+            "Sentinel-2",
+        ),
+        (
+            "S2B_MSIL1C_20260918T000000_N0509_R000_T31UDQ_20260918T000000.tif",
+            (4, 3, 2),
+            "Sentinel-2",
+        ),
+        (
+            "GF2_PMS_L2A_20260918_000000.tif",
+            (3, 2, 1),
+            "高分 PMS/WFV",
+        ),
+    ],
+)
+def test_infer_true_color_from_product_names(
+    file_name: str,
+    expected_bands: tuple[int, ...],
+    expected_sensor: str,
+) -> None:
+    """USGS/Sentinel 产品号带下划线，真彩推断也必须认出来，且裸 L2A 不算 Sentinel。"""
+    bands, sensor = infer_true_color_bands(7, file_name=file_name)
+
+    assert bands == expected_bands
+    assert sensor == expected_sensor
+
+
+def test_infer_true_color_ignores_near_infrared_as_red() -> None:
+    """Near Infrared / NIR / 近红外 含 red/红，但只能当 NIR，不能抢真正的红光。"""
+    bands, sensor = infer_true_color_bands(
+        4,
+        band_descriptions=("Blue", "Green", "Near Infrared", "Red"),
+    )
+    assert (bands, sensor) == ((4, 2, 1), "波段描述")
+
+    bands, sensor = infer_true_color_bands(
+        4,
+        band_descriptions=("Blue", "Green", "B8_NIR", "Red"),
+    )
+    assert (bands, sensor) == ((4, 2, 1), "波段描述")
+
+    bands, sensor = infer_true_color_bands(
+        4,
+        band_descriptions=("蓝", "绿", "近红外", "红"),
+    )
+    assert (bands, sensor) == ((4, 2, 1), "波段描述")
+
+
+def test_band_role_near_infrared_and_red_edge_are_not_red() -> None:
+    """近红外与红边都不能返回 red，真正的 Red 不受影响。"""
+    from rs_agent.desktop.preview import _band_role
+
+    assert _band_role("Near Infrared") is None
+    assert _band_role("near-infrared") is None
+    assert _band_role("B8_NIR") is None
+    assert _band_role("近红外") is None
+    assert _band_role("Red Edge") is None
+    assert _band_role("Red") == "red"
 
 
 def test_composition_options_dedupe_landsat_true_color() -> None:
