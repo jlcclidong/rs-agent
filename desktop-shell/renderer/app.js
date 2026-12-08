@@ -2348,20 +2348,58 @@
   }
 
   function planRolePath(plan, role) {
-    return plan?.bands?.[role]?.path || plan?.sourcePath || '';
+    // 路径只认角色自己的字段；多文件混用时不能再用全局 sourcePath 补齐。
+    return plan?.bands?.[role]?.path || '';
+  }
+
+  function planRoleBand(plan, role) {
+    const band = Number(plan?.bands?.[role]?.band);
+    return Number.isFinite(band) && band >= 1 ? band : 0;
+  }
+
+  function planFormulaText(plan) {
+    if (!plan?.definition) {
+      return '尚未选择指数';
+    }
+    if (plan.index === 'savi') {
+      const soil = Number.isFinite(Number(plan.soilL)) ? Number(plan.soilL) : 0.5;
+      return `SAVI = ((NIR − Red) / (NIR + Red + L)) × (1 + L)，L = ${soil}`;
+    }
+    return plan.definition.formula;
+  }
+
+  /** 角色级派生状态：缺路径、缺波段或机器猜测都算未就绪。 */
+  function updatePlanDerived(plan) {
+    if (!plan?.definition) {
+      return;
+    }
+    const missing = [];
+    for (const role of plan.definition.roles) {
+      const item = plan.bands?.[role];
+      if (!item || !item.path || !planRoleBand(plan, role)) {
+        missing.push(role);
+      }
+    }
+    plan.missing = missing;
+    plan.rolesInferred = plan.definition.roles.some(
+      (role) => plan.bands?.[role]?.inferred === true,
+    );
   }
 
   /**
-   * 每个角色都必须有文件和从 1 算起的波段号，方案卡才允许开算。
-   * 角色未选全时按钮保持 disabled，而不是等点击后再停问。
+   * 每个角色都必须有影像路径、从 1 算起的波段号，且没有「待确认」的猜测。
+   * 歧义意图还没有选定指数时也不能开算；不再要求全局 plan.sourcePath。
    */
   function planIsReady(plan) {
-    if (!plan?.sourcePath) {
+    if (!plan?.definition) {
+      return false;
+    }
+    if (plan.ambiguous?.length && !plan.indexChosen) {
       return false;
     }
     return plan.definition.roles.every((role) => {
       const item = plan.bands?.[role];
-      return Boolean(item) && Number(item.band) > 0 && Boolean(planRolePath(plan, role));
+      return Boolean(item?.path) && planRoleBand(plan, role) > 0 && item.inferred !== true;
     });
   }
 
@@ -2371,8 +2409,32 @@
   }
 
   function planRoleBandLabel(plan, role) {
-    const band = Number(plan?.bands?.[role]?.band);
+    const band = planRoleBand(plan, role);
     return band > 0 ? `第 ${band} 波段（B${band}）` : '波段待定';
+  }
+
+  function planSceneFor(plan, filePath) {
+    if (!plan || !filePath) {
+      return null;
+    }
+    if ((plan.sourcePath && filePath === plan.sourcePath) && plan.scene) {
+      return plan.scene;
+    }
+    return plan.sceneByPath?.[filePath] || null;
+  }
+
+  function planRoleStatusText(plan, role) {
+    const item = plan.bands?.[role];
+    if (!item?.path) {
+      return '未选择影像';
+    }
+    if (item.inferred === true) {
+      return '待确认';
+    }
+    if (!planRoleBand(plan, role)) {
+      return '未选择波段';
+    }
+    return '';
   }
 
   function syncPlanConfirm(plan) {
@@ -2383,63 +2445,389 @@
     const ready = planIsReady(plan);
     button.disabled = !ready;
     button.setAttribute('aria-disabled', ready ? 'false' : 'true');
-    button.title = ready ? '' : '每个角色都要有文件和波段后才能开算';
+    const name = plan?.definition?.name || '指数';
+    if (plan?.ambiguous?.length && !plan.indexChosen) {
+      button.textContent = '请先选择指数';
+      button.title = '这句话同时像植被和水体；先在卡上选定 NDVI 或 NDWI';
+    } else {
+      button.textContent = `按 ${name} 开算`;
+      button.title = ready ? '' : '每个角色都要选择影像和波段，并确认机器猜测的波段后才能开算';
+    }
     plan.confirmButton = button;
   }
 
+  function syncPlanAsk(plan) {
+    const ask = plan?.card?.querySelector('[data-live-ask]');
+    if (!ask) {
+      return;
+    }
+    const name = plan?.definition?.name || '指数';
+    if (plan?.ambiguous?.length && !plan.indexChosen) {
+      ask.textContent = '先选择指数（NDVI 或 NDWI），再为每个角色指定影像和波段。';
+    } else if (planIsReady(plan)) {
+      ask.textContent = `可以先按 ${name} 开始吗？`;
+    } else {
+      ask.textContent = `补齐每个角色的影像和波段后，即可按 ${name} 开算。`;
+    }
+  }
+
   /**
-   * 角色行：一行一个角色，显示文件 + 从 1 起的波段。空卡时行仍在，
-   * 只把文件与波段留空，不拿「还没有打开真实影像」顶替方案卡。
+   * 为每个角色重建「影像」+「波段」两个选择器。
+   *
+   * 影像候选在 plan.imageCandidates 里（已打开影像、任务已登记图层、本轮 @ 与
+   * 任务内 tif 的去重合并）；波段随所选影像的 scene.bands 重建。旧波段号越界
+   * 时回到待选，机器猜出的波段保留 inferred 并标「待确认」。
    */
   function renderPlanRoles(plan, holder) {
     if (!holder) {
       return;
     }
     holder.textContent = '';
+    plan.bands = plan.bands || {};
+    plan.missing = [];
     for (const role of plan.definition.roles) {
       const info = intentApi.ROLE_INFO[role] || { label: role };
-      const item = plan.bands?.[role];
-      const dt = makeNode('dt', '', info.label);
-      const dd = makeNode(
-        'dd',
-        'plan-role-value',
-        `${planRoleFileLabel(plan, role)} · ${planRoleBandLabel(plan, role)}`,
-      );
-      dd.dataset.liveRole = role;
-      dd.dataset.role = role;
-      dd.dataset.path = planRolePath(plan, role);
-      dd.dataset.band = Number(item?.band) > 0 ? String(item.band) : '';
-      holder.append(dt, dd);
+      if (!plan.bands[role]) {
+        plan.bands[role] = { path: '', band: '', inferred: false };
+      }
+      const item = plan.bands[role];
+      const scene = planSceneFor(plan, item.path);
+      const sceneBands = Array.isArray(scene?.bands) ? scene.bands : [];
+      if (item.band && sceneBands.length && Number(item.band) > sceneBands.length) {
+        item.band = '';
+        item.inferred = false;
+      }
+
+      const row = makeNode('div', 'plan-role');
+      row.dataset.liveRole = '';
+      row.dataset.role = role;
+      row.dataset.path = item.path || '';
+      row.dataset.band = planRoleBand(plan, role) ? String(item.band) : '';
+      row.dataset.inferred = item.inferred === true ? 'true' : 'false';
+
+      row.appendChild(makeNode('span', 'plan-role-label', info.label || role));
+
+      const imageField = makeNode('label', 'plan-role-field');
+      imageField.appendChild(makeNode('span', '', '影像'));
+      const imageSelect = document.createElement('select');
+      imageSelect.dataset.planRoleImage = role;
+      imageSelect.setAttribute('aria-label', `${info.label || role}影像`);
+      const emptyImage = document.createElement('option');
+      emptyImage.value = '';
+      emptyImage.textContent = '选择影像';
+      imageSelect.appendChild(emptyImage);
+      const candidates = Array.isArray(plan.imageCandidates) ? plan.imageCandidates.slice() : [];
+      if (item.path && !candidates.some((file) => file.path === item.path)) {
+        candidates.push({ path: item.path, name: baseName(item.path) });
+      }
+      for (const file of candidates) {
+        const option = document.createElement('option');
+        option.value = file.path;
+        option.textContent = file.name || baseName(file.path);
+        imageSelect.appendChild(option);
+      }
+      imageSelect.value = item.path || '';
+      imageSelect.addEventListener('change', () => {
+        const nextPath = imageSelect.value;
+        item.path = nextPath;
+        // 用户亲手换影像，角色不再算机器猜测。
+        item.inferred = false;
+        if (!nextPath) {
+          item.band = '';
+        } else {
+          if (!plan.sourcePath) {
+            plan.sourcePath = nextPath;
+            plan.sourceName = baseName(nextPath);
+          }
+          const known = planSceneFor(plan, nextPath);
+          const bands = Array.isArray(known?.bands) ? known.bands : [];
+          if (item.band && bands.length && Number(item.band) > bands.length) {
+            item.band = '';
+          }
+        }
+        updatePlanDerived(plan);
+        renderPlanRoles(plan, holder);
+        syncPlanAsk(plan);
+        if (nextPath) {
+          ensurePlanScene(plan, nextPath);
+        }
+      });
+      imageField.appendChild(imageSelect);
+      row.appendChild(imageField);
+
+      const bandField = makeNode('label', 'plan-role-field');
+      bandField.appendChild(makeNode('span', '', '波段'));
+      const bandSelect = document.createElement('select');
+      bandSelect.dataset.planRoleBand = role;
+      bandSelect.setAttribute('aria-label', `${info.label || role}波段`);
+      bandSelect.disabled = !item.path;
+      const emptyBand = document.createElement('option');
+      emptyBand.value = '';
+      emptyBand.textContent = !item.path
+        ? '先选择影像'
+        : (sceneBands.length ? '选择波段' : '读取波段中…');
+      bandSelect.appendChild(emptyBand);
+      for (const entry of sceneBands) {
+        const option = document.createElement('option');
+        option.value = String(entry.band);
+        option.textContent = `B${entry.band}（第 ${entry.band} 波段）`;
+        bandSelect.appendChild(option);
+      }
+      bandSelect.value = planRoleBand(plan, role) ? String(item.band) : '';
+      bandSelect.addEventListener('change', () => {
+        const nextBand = Number(bandSelect.value);
+        item.band = Number.isFinite(nextBand) && nextBand >= 1 ? nextBand : '';
+        // 人亲手选波段后，该角色不再标「待确认」。
+        item.inferred = false;
+        updatePlanDerived(plan);
+        renderPlanRoles(plan, holder);
+        syncPlanAsk(plan);
+        showToast(`${info.label || role}：${item.band ? `已选第 ${item.band} 波段` : '波段已清空'}`);
+      });
+      bandField.appendChild(bandSelect);
+      row.appendChild(bandField);
+
+      const statusText = planRoleStatusText(plan, role);
+      row.appendChild(makeNode(
+        'span',
+        `plan-role-status${item.inferred === true ? ' is-pending' : ''}`,
+        statusText,
+      ));
+      holder.appendChild(row);
+
+      if (item.path && !scene) {
+        // 缺元数据时懒加载；inspect 返回后如果已切任务，ensurePlanScene 不会写回。
+        Promise.resolve().then(() => ensurePlanScene(plan, item.path));
+      }
+      if (!item.path || !planRoleBand(plan, role)) {
+        plan.missing.push(role);
+      }
     }
-    if (plan.missing?.length) {
+    if (plan.missing.length) {
       const roleText = plan.missing
         .map((role) => intentApi.ROLE_INFO[role]?.label || role)
         .join('、');
-      holder.append(
-        makeNode('dt', '', '缺少'),
-        makeNode('dd', 'plan-missing', `缺少角色：${roleText}`),
-      );
+      holder.appendChild(makeNode('p', 'plan-missing', `缺少角色：${roleText}`));
     }
     syncPlanConfirm(plan);
+    syncPlanAsk(plan);
+  }
+
+  function planLeadText(plan) {
+    const name = plan.definition.name;
+    const sourceName = plan.sourceName || openedRaster?.fileName || baseName(plan.sourcePath);
+    const hasSource = Boolean(plan.sourcePath);
+    if (plan.ambiguous?.length && !plan.indexChosen) {
+      return '这句话同时像植被（NDVI）和水体（NDWI）。先在卡上选一种指数，再为每个角色指定影像和波段，确认后再在本地开算。';
+    }
+    if (hasSource) {
+      return `将按当前对话里指定的 ${sourceName} 处理。${plan.definition.summary} 先按 ${name} 给出方案，确认后再在本地开算。`;
+    }
+    return `已识别 ${name} 意图。${plan.definition.summary} 现在按 ${name} 给出方案；选好来源与波段后再在本地开算。`;
+  }
+
+  function addPlanImageCandidate(plan, filePath, name) {
+    const key = mentionPathKey(filePath);
+    if (!key) {
+      return;
+    }
+    plan.imageCandidates = Array.isArray(plan.imageCandidates) ? plan.imageCandidates : [];
+    if (plan.imageCandidates.some((file) => mentionPathKey(file.path) === key)) {
+      return;
+    }
+    plan.imageCandidates.push({ path: filePath, name: name || baseName(filePath) });
+  }
+
+  async function loadPlanImageCandidates(plan) {
+    const scope = taskScope();
+    const map = new Map();
+    const add = (filePath, name) => {
+      const key = mentionPathKey(filePath);
+      if (!key || !/\.tiff?$/i.test(String(filePath || ''))) {
+        return;
+      }
+      if (!map.has(key)) {
+        map.set(key, { path: filePath, name: name || baseName(filePath) });
+      }
+    };
+    add(openedRaster?.sourcePath, openedRaster?.fileName);
+    add(plan?.sourcePath, plan?.sourceName);
+    for (const filePath of mentionPaths) {
+      add(filePath);
+    }
+    for (const role of plan?.definition?.roles || []) {
+      add(plan?.bands?.[role]?.path);
+    }
+    if (bridge && currentTask?.root) {
+      const candidates = await loadMentionCandidates();
+      if (scopeIsStale(scope)) {
+        return plan?.imageCandidates || [];
+      }
+      for (const file of candidates) {
+        if (file.isRaster || /\.tiff?$/i.test(String(file.path || ''))) {
+          add(file.path, file.name);
+        }
+      }
+    }
+    if (scopeIsStale(scope)) {
+      return plan?.imageCandidates || [];
+    }
+    plan.imageCandidates = [...map.values()];
+    return plan.imageCandidates;
+  }
+
+  /**
+   * 懒读取所选影像的 scene.bands 并写进本方案卡缓存。
+   *
+   * P0-4：inspect 返回时若已切任务或这张卡已不在原任务，只能丢弃结果，
+   * 不能把波段元数据写到新任务卡上。
+   */
+  async function ensurePlanScene(plan, filePath) {
+    if (!plan || !filePath) {
+      return null;
+    }
+    const known = planSceneFor(plan, filePath);
+    if (known) {
+      return known;
+    }
+    if (!bridge) {
+      return null;
+    }
+    plan.sceneByPath = plan.sceneByPath || {};
+    plan.sceneLoading = plan.sceneLoading || {};
+    if (plan.sceneLoading[filePath]) {
+      return plan.sceneLoading[filePath];
+    }
+    const scope = taskScope();
+    const promise = (async () => {
+      const inspected = await bridge.inspectRaster(filePath);
+      if (scopeIsStale(scope) || pendingPlans.get(plan.id) !== plan) {
+        return null;
+      }
+      if (!inspected?.ok) {
+        showToast(inspected?.message || `读取影像元数据失败：${baseName(filePath)}`);
+        return null;
+      }
+      plan.sceneByPath[filePath] = inspected.scene;
+      plan.sceneNames = plan.sceneNames || {};
+      plan.sceneNames[filePath] = inspected.fileName || baseName(filePath);
+      const bandCount = Array.isArray(inspected.scene?.bands) ? inspected.scene.bands.length : 0;
+      for (const role of plan.definition.roles) {
+        const item = plan.bands?.[role];
+        if (item?.path === filePath && item.band && bandCount && Number(item.band) > bandCount) {
+          item.band = '';
+          item.inferred = false;
+        }
+      }
+      updatePlanDerived(plan);
+      if (plan.card?.isConnected) {
+        renderPlanRoles(plan, plan.bandsHolder);
+      }
+      return inspected.scene;
+    })();
+    plan.sceneLoading[filePath] = promise;
+    try {
+      return await promise;
+    } finally {
+      delete plan.sceneLoading[filePath];
+    }
+  }
+
+  function planSourcePaths(plan) {
+    const paths = [];
+    const add = (filePath) => {
+      const key = mentionPathKey(filePath);
+      if (key && !paths.some((item) => mentionPathKey(item) === key)) {
+        paths.push(filePath);
+      }
+    };
+    add(plan.sourcePath);
+    for (const file of plan.imageCandidates || []) {
+      add(file.path);
+    }
+    for (const role of plan.definition.roles) {
+      add(plan.bands?.[role]?.path);
+    }
+    return paths;
+  }
+
+  /** 换指数：保留同角色已有选择，新角色从已缓存 scene 重新推导。 */
+  function switchPlanIndex(plan, indexKey) {
+    const definition = intentApi.INDEXES[indexKey];
+    if (!plan || !definition) {
+      return;
+    }
+    const previous = plan.bands || {};
+    const bands = {};
+    for (const role of definition.roles) {
+      let item = previous[role] ? { ...previous[role] } : null;
+      if (!item || !item.path || !(Number(item.band) >= 1)) {
+        let derivedItem = null;
+        for (const filePath of planSourcePaths(plan)) {
+          const scene = planSceneFor(plan, filePath);
+          if (!scene) {
+            continue;
+          }
+          const derived = intentApi.deriveBandRoles(scene)[role];
+          if (derived) {
+            derivedItem = {
+              path: filePath,
+              band: derived.band,
+              inferred: Boolean(derived.inferred),
+            };
+            break;
+          }
+        }
+        item = derivedItem || item || { path: '', band: '', inferred: false };
+      }
+      bands[role] = item;
+    }
+    plan.index = indexKey;
+    plan.definition = definition;
+    plan.bands = bands;
+    plan.indexChosen = true;
+    plan.ambiguous = [];
+    updatePlanDerived(plan);
+    if (!plan.sourcePath) {
+      const first = definition.roles.map((role) => plan.bands[role]?.path).find(Boolean);
+      if (first) {
+        plan.sourcePath = first;
+        plan.sourceName = baseName(first);
+      }
+    }
+    if (plan.turn) {
+      renderPlanCardInto(plan, plan.turn);
+    }
   }
 
   function appendPlanCard(plan) {
-    const name = plan.definition.name;
-    const hasSource = Boolean(plan.sourcePath);
-    const sourceName = plan.sourceName || openedRaster?.fileName || baseName(plan.sourcePath);
     const turn = appendLiveTurn('turn live-turn');
     turn.dataset.livePlan = '';
-    turn.dataset.index = plan.index;
+    turn.dataset.index = plan.indexChosen === false ? '' : (plan.index || '');
     turn.dataset.sourcePath = plan.sourcePath || '';
     plan.id = `live-plan-${++planCounter}`;
     turn.dataset.planId = plan.id;
+    plan.turn = turn;
     pendingPlans.set(plan.id, plan);
+    renderPlanCardInto(plan, turn);
+    turn.scrollIntoView?.({ block: 'nearest' });
+    return plan;
+  }
+
+  /**
+   * 把方案卡画进 turn。换指数 / 歧义选定后也走这里整卡重绘，
+   * 使公式、角色行、按钮文案和 SAVI 的 L 同步更新。
+   */
+  function renderPlanCardInto(plan, turn) {
+    const name = plan.definition?.name || '指数';
+    const hasSource = Boolean(plan.sourcePath);
+    const sourceName = plan.sourceName || openedRaster?.fileName || baseName(plan.sourcePath);
+    turn.textContent = '';
+    turn.dataset.index = plan.indexChosen === false ? '' : (plan.index || '');
+    turn.dataset.sourcePath = plan.sourcePath || '';
 
     turn.appendChild(makeNode('p', 'who', '助手'));
-    const leadText = hasSource
-      ? `将按当前对话里指定的 ${sourceName} 处理。${plan.definition.summary} 先按 ${name} 给出方案，确认后再在本地开算。`
-      : `已识别 ${name} 意图。${plan.definition.summary} 先按 ${name} 给出方案；选好来源与波段后再在本地开算。`;
-    turn.appendChild(makeNode('p', 'prose', leadText));
+    turn.appendChild(makeNode('p', 'prose', planLeadText(plan)));
 
     const card = makeNode('div', 'plan');
     const list = makeNode('dl', 'plan-lead');
@@ -2450,66 +2838,112 @@
         dd.dataset[dataName] = '';
       }
       list.append(dt, dd);
+      return dd;
     };
     addRow(
       '数据',
       hasSource ? `${sourceName}，当前对话指定的来源` : '尚未选择影像；下面每个角色先留空。',
       'liveData',
     );
-    addRow('指数', `${name}，${plan.definition.short}`);
-    addRow('公式', plan.definition.formula);
+
+    const indexDd = makeNode('dd', 'plan-index-field');
+    const indexSelect = document.createElement('select');
+    indexSelect.dataset.liveIndex = '';
+    indexSelect.setAttribute('aria-label', '选择指数');
+    if (plan.ambiguous?.length && !plan.indexChosen) {
+      const prompt = document.createElement('option');
+      prompt.value = '';
+      prompt.textContent = '请选择指数（NDVI 或 NDWI）';
+      indexSelect.appendChild(prompt);
+    }
+    for (const key of intentApi.INDEX_ORDER || ['ndvi', 'ndwi', 'evi', 'savi']) {
+      const definition = intentApi.INDEXES[key];
+      const option = document.createElement('option');
+      option.value = key;
+      option.textContent = definition.name;
+      indexSelect.appendChild(option);
+    }
+    indexSelect.value = plan.indexChosen === false ? '' : (plan.index || 'ndvi');
+    indexSelect.addEventListener('change', () => {
+      if (indexSelect.value) {
+        switchPlanIndex(plan, indexSelect.value);
+      }
+    });
+    indexDd.appendChild(indexSelect);
+    if (plan.ambiguous?.length && !plan.indexChosen) {
+      indexDd.appendChild(makeNode('span', 'plan-index-hint', '这句话同时像植被和水体'));
+    }
+    list.append(makeNode('dt', '', '指数'), indexDd);
+
+    const formulaDd = addRow('公式', planFormulaText(plan), 'liveFormula');
     addRow('云掩膜', '本次不做云掩膜');
+    if (plan.index === 'savi') {
+      const soilDd = makeNode('dd', 'plan-soil-field');
+      const soilInput = document.createElement('input');
+      soilInput.type = 'number';
+      soilInput.min = '0';
+      soilInput.step = '0.05';
+      soilInput.value = String(Number.isFinite(Number(plan.soilL)) ? Number(plan.soilL) : 0.5);
+      soilInput.dataset.liveSoilL = '';
+      soilInput.setAttribute('aria-label', 'SAVI 土壤调节系数 L');
+      const applySoil = () => {
+        const value = Number(soilInput.value);
+        if (Number.isFinite(value) && value >= 0) {
+          plan.soilL = value;
+          formulaDd.textContent = planFormulaText(plan);
+        }
+      };
+      soilInput.addEventListener('input', applySoil);
+      soilInput.addEventListener('change', applySoil);
+      soilDd.appendChild(soilInput);
+      soilDd.appendChild(makeNode('span', 'plan-index-hint', '默认 0.5，可按影像调整'));
+      list.append(makeNode('dt', '', '土壤调节 L'), soilDd);
+    }
     card.appendChild(list);
 
-    // 每个角色一行：文件 + 波段。data-live-bands 仍保留给既有探针读取汇总文案。
+    // 每个角色自带「影像 + 波段」选择器；data-live-bands 保留给既有探针。
     const roles = makeNode('dl', 'plan-lead plan-roles');
     roles.dataset.liveBands = '';
     plan.card = card;
     plan.bandsHolder = roles;
+    plan.formulaDd = formulaDd;
     renderPlanRoles(plan, roles);
     card.appendChild(roles);
 
     const details = makeNode('details', 'folds');
     details.appendChild(makeNode('summary', '', '计算细节'));
     const table = makeNode('table', 'detail-table');
+    const inferredText = plan.rolesInferred
+      ? '机器按波段顺序猜出的角色仍标「待确认」，需要人工改选后才能开算。'
+      : '每个角色都按你选择的影像和波段计算。';
     appendDetailRows(table, [
-      ['公式', plan.definition.formula],
+      ['公式', planFormulaText(plan)],
       ['反射率', '使用文件中的浮点反射率；整数 DN 缺少已确认系数时会停问，不自行定标。'],
-      ['波段来源', !hasSource
+      ['波段来源', !hasSource && !plan.rolesInferred
         ? '尚未选择影像；角色行先留空，补齐文件和波段后才可开算。'
-        : (plan.rolesInferred
-          ? '按波段顺序给出待确认的角色；可在「调整波段」中修改。'
-          : '来自这次打开影像的波段描述或波段标签。')],
+        : inferredText],
       ['NoData', 'Float32 GeoTIFF，NoData = −9999'],
       ['输出', '写入本次会话的新 results_dir，不覆盖源影像。'],
     ]);
     details.appendChild(table);
     card.appendChild(details);
 
-    const ask = makeNode(
-      'p',
-      'plan-ask',
-      planIsReady(plan)
-        ? `可以先按 ${name} 开始吗？`
-        : `补齐每个角色的文件和波段后，即可按 ${name} 开算。`,
-    );
+    const ask = makeNode('p', 'plan-ask', '');
+    ask.dataset.liveAsk = '';
+    plan.ask = ask;
     card.appendChild(ask);
 
     const actions = makeNode('div', 'actions');
-    const confirm = makeNode('button', 'btn-primary', `按 ${name} 开算`);
+    const confirm = makeNode('button', 'btn-primary', '');
     confirm.type = 'button';
     confirm.dataset.liveConfirm = '';
-    const adjust = makeNode('button', 'btn-quiet', '调整波段');
-    adjust.type = 'button';
-    adjust.dataset.liveAdjust = '';
-    actions.append(confirm, adjust);
+    actions.append(confirm);
     card.appendChild(actions);
     card.appendChild(makeNode('p', 'hint', '若要换一种算法，直接在下面说即可。'));
     turn.appendChild(card);
 
-    // 记录引用，便于调整波段后更新这一张卡。
     syncPlanConfirm(plan);
-    turn.scrollIntoView?.({ block: 'nearest' });
+    syncPlanAsk(plan);
     return plan;
   }
 
@@ -2633,7 +3067,10 @@
 
   function sourceSnapshotAtResult(plan) {
     // 在结果写入的这一刻冻结来源身份与快视图，后续切换图层不能改写这次对比的来源。
-    const sourcePath = plan?.sourcePath || openedRaster?.sourcePath || '';
+    const firstRolePath = plan?.definition?.roles
+      ?.map((role) => planRolePath(plan, role))
+      .find(Boolean) || '';
+    const sourcePath = plan?.sourcePath || firstRolePath || openedRaster?.sourcePath || '';
     const candidates = [openedRaster, viewingRaster, plan].filter(Boolean);
     const matched = candidates.find((item) => {
       const itemPath = item.sourcePath || '';
@@ -2725,54 +3162,19 @@
     setRightPaneMode('canvas', { refresh: false });
   }
 
+  /**
+   * 兼容旧的「调整波段」入口：现在角色行本身就是影像 + 波段双选择器，
+   * 不再另开只改单图波段的面板。若还有旧按钮触发，只把焦点带回角色行。
+   */
   function appendBandPanel(plan) {
-    if (!plan.card) {
+    if (!plan?.card) {
       return;
     }
-    const existing = plan.card.querySelector('[data-live-band-panel]');
-    if (existing) {
-      existing.hidden = !existing.hidden;
-      return;
+    const select = plan.card.querySelector('[data-live-role] [data-plan-role-image]');
+    if (select) {
+      select.focus();
     }
-    const sceneBands = Array.isArray(plan.scene?.bands) ? plan.scene.bands : [];
-    if (!sceneBands.length) {
-      showToast('这次打开的影像没有可调整的波段元数据');
-      return;
-    }
-    const panel = makeNode('div', 'band-panel');
-    panel.dataset.liveBandPanel = '';
-    panel.appendChild(makeNode('h3', '', '调整波段'));
-    const grid = makeNode('div', 'band-grid');
-    for (const role of plan.definition.roles) {
-      const info = intentApi.ROLE_INFO[role];
-      const label = makeNode('label', '', info?.label || role);
-      const select = document.createElement('select');
-      select.dataset.role = role;
-      for (const entry of sceneBands) {
-        const option = document.createElement('option');
-        option.value = String(entry.band);
-        option.textContent = `B${entry.band}（第 ${entry.band} 波段）`;
-        select.appendChild(option);
-      }
-      const current = plan.bands[role]?.band;
-      if (current) {
-        select.value = String(current);
-      }
-      select.addEventListener('change', () => {
-        plan.bands[role] = {
-          band: Number(select.value),
-          inferred: false,
-          ...(plan.sourcePath ? { path: plan.sourcePath } : {}),
-        };
-        plan.missing = plan.missing.filter((item) => item !== role);
-        plan.rolesInferred = Object.values(plan.bands).some((item) => item.inferred);
-        renderPlanRoles(plan, plan.card.querySelector('[data-live-bands]'));
-        showToast(`已记录${info?.label || role}为第 ${select.value} 波段`);
-      });
-      grid.append(label, select);
-    }
-    panel.appendChild(grid);
-    plan.card.appendChild(panel);
+    showToast('每个角色的影像与波段选择器已在方案卡上');
   }
 
   function selectedRasterPath(selectedPaths) {
@@ -2838,11 +3240,19 @@
       );
       return null;
     }
+    plan.sceneByPath = {};
+    plan.imageCandidates = [];
+    plan.sceneNames = {};
+    plan.soilL = Number.isFinite(Number(plan.soilL)) ? Number(plan.soilL) : 0.5;
     if (target) {
       plan.sourcePath = target.sourcePath;
       plan.sourceName = target.sourceName;
       plan.scene = target.scene;
-      // 方案卡里的每个角色都同时带路径和波段；确认时原样交给 sidecar。
+      if (target.scene) {
+        plan.sceneByPath[target.sourcePath] = target.scene;
+      }
+      // 方案卡里的每个角色都先指向主来源；用户可再逐角色换影像/波段。
+      // 确认时按角色自己的 path 交给 sidecar，不再用全局 sourcePath 补齐。
       for (const role of Object.keys(plan.bands)) {
         plan.bands[role].path = target.sourcePath;
       }
@@ -2850,6 +3260,13 @@
       plan.sourcePath = '';
       plan.sourceName = '';
       plan.scene = null;
+    }
+    updatePlanDerived(plan);
+    await loadPlanImageCandidates(plan);
+    if (scopeIsStale(scope)) {
+      removeNode(working);
+      notifyScopeStale('方案结果', scope);
+      return null;
     }
     // 准备阶段结束：占位的「工作中 · 准备方案」被用户气泡和方案卡替换。
     removeNode(working);
@@ -2886,7 +3303,9 @@
       syncPlanConfirm(plan);
       appendNeedsCard({
         reason: 'plan_incomplete',
-        message: '角色还没有选全：每个角色都要有文件和从 1 起的波段，补齐后才能开算。',
+        message: plan.ambiguous?.length && !plan.indexChosen
+          ? '这句话同时像植被和水体；请先在方案卡上选定 NDVI 或 NDWI，再补齐每个角色的影像和波段。'
+          : '角色还没有选全：每个角色都要选择影像和波段，机器猜测的波段也要人工确认后才能开算。',
       }, plan);
       return probeSnapshot();
     }
@@ -2904,10 +3323,16 @@
       button.textContent = `正在计算 ${name}…`;
     }
     try {
+      const rolePaths = plan.definition.roles.map((role) => planRolePath(plan, role)).filter(Boolean);
+      const params = plan.index === 'savi'
+        ? { soil_l: Number.isFinite(Number(plan.soilL)) ? Number(plan.soilL) : 0.5 }
+        : undefined;
       const response = await bridge.computeIndex({
         index: plan.index,
-        sourcePath: plan.sourcePath,
+        // sourcePath 只是主来源（预览/记录）；计算以每角色 bands[role].path 为准。
+        sourcePath: plan.sourcePath || rolePaths[0] || '',
         bands: plan.bands,
+        params,
         confirmed: true,
         // 主进程必须按发起任务落盘，不能在延迟期间改用 currentTask。
         taskRoot: scope.taskRoot,
@@ -2980,13 +3405,15 @@
     }
     if (parsed && currentState !== 'empty') {
       // 评审示意态继续保留静态方案卡，不误切产品空态。
-      if (parsed.index === 'ndwi') {
+      const fallbackIndex = parsed.index || parsed.ambiguous?.[0] || 'ndvi';
+      if (fallbackIndex === 'ndwi') {
         setIndexMode('ndwi');
       } else {
-        setIndexMode(parsed.index);
+        setIndexMode(fallbackIndex);
       }
       setState('plan', { announce: false });
-      showToast(`已切换到 ${parsed.definition.name} 评审方案`);
+      const fallbackName = parsed.definition?.name || intentApi.INDEXES[fallbackIndex]?.name || '指数';
+      showToast(`已切换到 ${fallbackName} 评审方案`);
       return true;
     }
     return false;
@@ -3001,6 +3428,7 @@
     const needs = [...document.querySelectorAll('[data-live-needs]')].filter(visible);
     const workings = [...document.querySelectorAll('[data-live-working]')].filter(visible);
     const plan = plans[plans.length - 1] || null;
+    const planModel = plan ? pendingPlans.get(plan.dataset.planId) : null;
     const result = results[results.length - 1] || null;
     const need = needs[needs.length - 1] || null;
     const working = workings[workings.length - 1] || null;
@@ -3023,14 +3451,21 @@
       hasLiveResult: body.classList.contains('has-live-result'),
       planVisible: Boolean(plan),
       planIndex: plan?.dataset.index || '',
+      planIndexChosen: planModel ? planModel.indexChosen !== false : false,
+      planAmbiguous: planModel?.ambiguous ? planModel.ambiguous.slice() : [],
+      planIndexOptions: Object.keys(intentApi.INDEXES),
+      planSoilL: planModel?.soilL ?? null,
+      planImageCandidates: (planModel?.imageCandidates || []).map((file) => file.path),
       planButton: plan?.querySelector('[data-live-confirm]')?.textContent || '',
       planConfirmDisabled: Boolean(plan?.querySelector('[data-live-confirm]')?.disabled),
       planText: plan?.textContent || '',
       planBands: plan?.querySelector('[data-live-bands]')?.textContent || '',
+      planFormula: plan?.querySelector('[data-live-formula]')?.textContent || '',
       planRoles: [...(plan?.querySelectorAll('[data-live-role]') || [])].map((node) => ({
         role: node.dataset.role || '',
         path: node.dataset.path || '',
         band: node.dataset.band || '',
+        inferred: node.dataset.inferred === 'true',
         text: node.textContent || '',
       })),
       resultVisible: Boolean(result),
@@ -3995,6 +4430,82 @@
     },
     confirmPlan(planId) {
       return confirmPlan(planId);
+    },
+    async setPlanRole(options = {}) {
+      const plan = options.planId
+        ? pendingPlans.get(options.planId)
+        : [...pendingPlans.values()].pop();
+      const role = options.role;
+      if (!plan || !intentApi.ROLE_INFO[role]) {
+        return probeSnapshot();
+      }
+      if (!plan.bands[role]) {
+        plan.bands[role] = { path: '', band: '', inferred: false };
+      }
+      const item = plan.bands[role];
+      if (Object.prototype.hasOwnProperty.call(options, 'path')) {
+        const nextPath = String(options.path || '');
+        item.path = nextPath;
+        // 用户亲手选了影像，就不再是机器猜测；旧波段等 scene 回来再校验范围。
+        item.inferred = false;
+        if (!nextPath) {
+          item.band = '';
+        } else {
+          addPlanImageCandidate(plan, nextPath);
+          if (!plan.sourcePath) {
+            plan.sourcePath = nextPath;
+            plan.sourceName = baseName(nextPath);
+          }
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(options, 'band')) {
+        const nextBand = Number(options.band);
+        item.band = Number.isFinite(nextBand) && nextBand >= 1 ? nextBand : '';
+        item.inferred = false;
+      }
+      updatePlanDerived(plan);
+      if (item.path && !planSceneFor(plan, item.path)) {
+        await ensurePlanScene(plan, item.path);
+      }
+      const scene = planSceneFor(plan, item.path);
+      const bandCount = Array.isArray(scene?.bands) ? scene.bands.length : 0;
+      if (item.band && bandCount && Number(item.band) > bandCount) {
+        item.band = '';
+      }
+      updatePlanDerived(plan);
+      if (plan.card?.isConnected) {
+        renderPlanRoles(plan, plan.bandsHolder);
+      }
+      return probeSnapshot();
+    },
+    setPlanIndex(options = {}) {
+      const plan = options.planId
+        ? pendingPlans.get(options.planId)
+        : [...pendingPlans.values()].pop();
+      const indexKey = String(options.index || '').toLowerCase();
+      if (!plan || !intentApi.INDEXES[indexKey]) {
+        return probeSnapshot();
+      }
+      switchPlanIndex(plan, indexKey);
+      return probeSnapshot();
+    },
+    setPlanSoilL(options = {}) {
+      const plan = options.planId
+        ? pendingPlans.get(options.planId)
+        : [...pendingPlans.values()].pop();
+      const value = Number(options.value ?? options.soilL);
+      if (!plan || !Number.isFinite(value) || value < 0) {
+        return probeSnapshot();
+      }
+      plan.soilL = value;
+      if (plan.formulaDd) {
+        plan.formulaDd.textContent = planFormulaText(plan);
+      }
+      const input = plan.card?.querySelector('[data-live-soil-l]');
+      if (input) {
+        input.value = String(value);
+      }
+      return probeSnapshot();
     },
     async computeDirect(request) {
       if (!bridge) {

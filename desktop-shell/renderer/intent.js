@@ -66,12 +66,30 @@
     if (!raw) {
       return null;
     }
-    for (const rule of KEYWORDS) {
-      if (rule.pattern.test(raw)) {
-        return { index: rule.index, definition: INDEXES[rule.index], text: raw };
-      }
+    const matched = KEYWORDS.filter((rule) => rule.pattern.test(raw));
+    if (!matched.length) {
+      return null;
     }
-    return null;
+    // 一句话同时像植被又像水体时不要按关键词顺序偷偷定一种：把 NDVI/NDWI
+    // 一起交给方案卡，由用户先选指数。显式写了 EVI/SAVI 时仍以显式指数为准。
+    const explicit = matched.find((rule) => rule.index === 'evi' || rule.index === 'savi');
+    const vegetation = matched.find((rule) => rule.index === 'ndvi');
+    const water = matched.find((rule) => rule.index === 'ndwi');
+    if (!explicit && vegetation && water) {
+      return {
+        index: null,
+        definition: null,
+        text: raw,
+        ambiguous: ['ndvi', 'ndwi'],
+      };
+    }
+    const rule = matched[0];
+    return {
+      index: rule.index,
+      definition: INDEXES[rule.index],
+      text: raw,
+      ambiguous: [],
+    };
   }
 
   function roleFromText(value) {
@@ -133,7 +151,27 @@
     if (!intent) {
       return null;
     }
-    const definition = INDEXES[intent.index];
+    const primary = intent.index || intent.ambiguous[0];
+    const plan = buildPlan(primary, scene);
+    if (intent.ambiguous?.length) {
+      plan.ambiguous = intent.ambiguous.slice();
+      plan.ambiguousChoices = intent.ambiguous.slice();
+      plan.indexChosen = false;
+    }
+    return plan;
+  }
+
+  /**
+   * 按显式指数构造方案草案。
+   *
+   * 有 scene 时可以预填 band 与 inferred；path 由渲染进程在选定影像后写入，
+   * 因此这里不绑定任何文件路径。
+   */
+  function buildPlan(indexKey, scene) {
+    const definition = INDEXES[indexKey];
+    if (!definition) {
+      return null;
+    }
     const roles = deriveBandRoles(scene);
     const bands = {};
     const missing = [];
@@ -146,11 +184,14 @@
       }
     }
     return {
-      index: intent.index,
+      index: indexKey,
       definition,
       bands,
       missing,
       rolesInferred: Object.values(bands).some((item) => item.inferred),
+      ambiguous: [],
+      indexChosen: true,
+      soilL: 0.5,
     };
   }
 
@@ -175,9 +216,11 @@
 
   const api = {
     INDEXES,
+    INDEX_ORDER: ['ndvi', 'ndwi', 'evi', 'savi'],
     ROLE_INFO,
     parseIntent,
     deriveBandRoles,
+    buildPlan,
     planForIndex,
     describeBand,
     describeBands,

@@ -662,6 +662,74 @@ body.window-maximized .window {
   margin-top: 8px;
   padding-top: 8px;
   border-top: 1px solid var(--color-line);
+  display: grid;
+  gap: 8px;
+}
+
+.plan-role {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr) minmax(0, 0.7fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+
+.plan-role-label {
+  font-size: 13px;
+  color: var(--color-ink-faint);
+}
+
+.plan-role-field {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+  font-size: 12.5px;
+  color: var(--color-ink-soft);
+}
+
+.plan-role-field select,
+.plan-index-field select,
+.plan-soil-field input {
+  width: 100%;
+  min-height: 2rem;
+  padding: 0 8px;
+  border: 1px solid var(--color-ghost-line);
+  border-radius: var(--radius-s);
+  background: var(--color-paper-bright);
+  font-size: 13px;
+  color: var(--color-ink);
+}
+
+.plan-role-status {
+  font-size: 12px;
+  color: var(--color-ink-faint);
+  white-space: nowrap;
+}
+
+.plan-role-status.is-pending {
+  color: var(--color-warn, #b26a00);
+  font-weight: 600;
+}
+
+.plan-index-field,
+.plan-soil-field {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.plan-index-field select {
+  max-width: 16rem;
+}
+
+.plan-soil-field input {
+  width: 6rem;
+}
+
+.plan-index-hint {
+  font-size: 12px;
+  color: var(--color-ink-faint);
 }
 
 .plan-role-value,

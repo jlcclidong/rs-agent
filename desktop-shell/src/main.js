@@ -829,6 +829,9 @@ async function handleComputeIndex(request = {}) {
   const sourcePath = typeof request.sourcePath === 'string' ? path.resolve(request.sourcePath) : '';
   const confirmed = request.confirmed === true;
   const normalized = normalizeBands(request.bands);
+  const params = request.params && typeof request.params === 'object' && !Array.isArray(request.params)
+    ? { ...request.params }
+    : null;
   // 渲染进程在 confirmPlan 发起时带上的任务才是本次计算的任务。IPC 可能被
   // 测试延迟到用户切到别的任务之后，绝不能再读事后的 currentTask。
   const requestedTaskRoot = typeof request.taskRoot === 'string' && request.taskRoot.trim()
@@ -846,6 +849,7 @@ async function handleComputeIndex(request = {}) {
     roles_confirmed: confirmed,
     results_dir: null,
     bands: normalized.bands || null,
+    params,
   };
   computeRequests.push(requestRecord);
 
@@ -876,9 +880,12 @@ async function handleComputeIndex(request = {}) {
     && Object.values(normalized.bands).every((item) => Boolean(item.path));
   const sourceIsRegistered = Boolean(sourcePath)
     && isRegisteredTaskLayer(taskRoot, sourcePath);
-  const matchesTaskFile = bandsCarryPaths
-    && (readableTaskFile(taskRoot, sourcePath) || sourceIsRegistered);
-  if (!sourcePath || (!matchesOpened && !matchesTaskFile)) {
+  const sourceInTask = Boolean(sourcePath) && readableTaskFile(taskRoot, sourcePath);
+  // sourcePath 只是主来源；多文件混用时真正要校验的是每个角色自己的 path。
+  // 没有全局 sourcePath 时，只要每个角色都带 path，仍可按角色计算。
+  const sourceUsable = Boolean(sourcePath)
+    && (matchesOpened || (bandsCarryPaths && (sourceIsRegistered || sourceInTask)));
+  if (sourcePath ? !sourceUsable : !bandsCarryPaths) {
     return needsInput(
       'raster_not_opened',
       '还没有打开这景真实影像；请先打开 GeoTIFF，确认方案后再开算。',
@@ -894,6 +901,13 @@ async function handleComputeIndex(request = {}) {
   if (normalized.error) {
     return needsInput('invalid_bands', normalized.error);
   }
+  // 每个角色必须自带影像路径；缺路径时停问，禁止用全局 sourcePath 静默补齐。
+  if (!bandsCarryPaths) {
+    return needsInput(
+      'invalid_bands',
+      '每个波段角色都必须自带影像路径；请先在方案卡上为每个角色选择影像。',
+    );
+  }
   // 真算结果只能落进发起任务的 results/；没有任务时明确停问，不偷偷写 userData 或 cwd。
   if (!taskRoot) {
     return needsInput(
@@ -905,9 +919,6 @@ async function handleComputeIndex(request = {}) {
   // 发起任务 layers.json 的外部绝对路径。已打开影像沿用既有行为，允许它
   // 登记在任务外。
   for (const [role, item] of Object.entries(normalized.bands)) {
-    if (!item.path) {
-      continue;
-    }
     if (matchesOpened && item.path === sourcePath) {
       continue;
     }
@@ -928,8 +939,8 @@ async function handleComputeIndex(request = {}) {
     const ready = await waitForSidecarReady();
     const bands = {};
     for (const [role, item] of Object.entries(normalized.bands)) {
-      // 角色可带独立 path；没有时沿用本次方案卡说明的 sourcePath。
-      bands[role] = { path: item.path || sourcePath, band: item.band };
+      // 每个角色必须自带 path；这里不再用 sourcePath 补齐缺路径角色。
+      bands[role] = { path: item.path, band: item.band };
     }
     const computeResponse = await postJson(
       ready.port,
@@ -937,6 +948,7 @@ async function handleComputeIndex(request = {}) {
       {
         index: indexKey,
         bands,
+        params: params || undefined,
         roles_confirmed: true,
         calibration_confirmed: request.calibrationConfirmed === true,
         results_dir: resultsDir,
@@ -1681,6 +1693,27 @@ async function probeStep(step) {
   if (step.type === 'confirm') {
     return {
       snapshot: await js.executeJavaScript('window.rsAgentProbe.confirmPlan()'),
+    };
+  }
+  if (step.type === 'planRole') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.setPlanRole(${JSON.stringify(step.options || step)})`,
+      ),
+    };
+  }
+  if (step.type === 'planIndex') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.setPlanIndex(${JSON.stringify(step.options || step)})`,
+      ),
+    };
+  }
+  if (step.type === 'planSoilL') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.setPlanSoilL(${JSON.stringify(step.options || step)})`,
+      ),
     };
   }
   if (step.type === 'computeDirect') {
