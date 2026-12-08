@@ -2486,7 +2486,19 @@
       ? options.cards
       : collectConversationCards();
     try {
-      const response = await bridge.setConversationCards(scope.taskRoot, conversationId, cards);
+      // 把本次写盘代数一并交给 preload / 主进程 / sidecar：渲染侧代数只能挡
+      // UI 摘要，磁盘必须以 sidecar 进程内的最大序号为准，防止旧 IPC 晚到后
+      // 用不带来源快照的 cards 盖掉已经落盘的新结果卡。
+      const response = await bridge.setConversationCards(
+        scope.taskRoot,
+        conversationId,
+        cards,
+        writeGeneration,
+      );
+      // sidecar 已按落盘代数拒绝这次旧写（不改盘）：按过期处理，不弹错。
+      if (response?.stale) {
+        return null;
+      }
       // 在途写盘结果已过期：期间有更新的直接落盘，旧响应静默作废。
       if (!shouldApplyPersistWrite(writeGeneration)) {
         return null;
@@ -2520,8 +2532,9 @@
   // 对话打开令牌：开始切换就前进，让更早发出的 hydrate 在每次 await 后作废。
   const conversationSwitchGuard = persistCardsApi?.createConversationSwitchGuard?.()
     || { current: () => 0, beginSwitch: () => 0, isCurrent: () => true };
-  // 正在 hydrate 的对话 id；stash 时据此丢弃半截 DOM，绝不写入活卡缓存。
-  let hydrateInFlightConversationId = '';
+  // 正在 hydrate 的对话与进入时的打开令牌；stash 时据此丢弃半截 DOM，
+  // finally 只有「id + 令牌」都匹配才清空，避免旧 hydrate 误清新一轮在途标志。
+  let hydrateInFlight = null;
 
   function shouldApplyPersistWrite(writeGeneration) {
     return persistCardsApi?.shouldApplyPersistWrite
@@ -2533,6 +2546,26 @@
   function conversationStillCurrent(conversationId) {
     return Boolean(conversationId)
       && persistCardsApi.conversationStillCurrent(conversationId, currentConversation);
+  }
+
+  /**
+   * hydrate 内层每次 await 后的统一校验。
+   *
+   * 只看对话 id 不够：切走后很快切回同一 id 时，旧 hydrate 的 id 会重新命中，
+   * 必须同时核对进入时的打开令牌。openToken 缺省（null/undefined/''）时只校验
+   * id，兼容旧的内部调用；真正从 hydrateConversationCards 进入时总会带令牌。
+   */
+  function hydrateStillCurrent(conversationId, openToken) {
+    if (!conversationId) {
+      return true;
+    }
+    if (!conversationStillCurrent(conversationId)) {
+      return false;
+    }
+    if (openToken === null || openToken === undefined || openToken === '') {
+      return true;
+    }
+    return conversationSwitchGuard.isCurrent(openToken);
   }
 
   function schedulePersistConversationCards() {
@@ -2598,7 +2631,7 @@
     return plan;
   }
 
-  async function hydratePlanCard(card, targetConversationId = '') {
+  async function hydratePlanCard(card, targetConversationId = '', openToken = null) {
     const plan = planFromCard(card);
     appendPlanCard(plan);
     // 角色行会在 metadata 缺失时懒加载；这里主动等齐，恢复后按钮状态立即正确。
@@ -2612,13 +2645,13 @@
     for (const filePath of paths) {
       if (!planSceneFor(plan, filePath)) {
         await ensurePlanScene(plan, filePath);
-        // 异步读文件头期间已切走对话：不得再改确认状态或重画角色行。
-        if (targetConversationId && !conversationStillCurrent(targetConversationId)) {
+        // 异步读文件头期间已切走对话（或切回同一 id 但令牌已旧）：不得再改确认状态或重画角色行。
+        if (!hydrateStillCurrent(targetConversationId, openToken)) {
           return null;
         }
       }
     }
-    if (targetConversationId && !conversationStillCurrent(targetConversationId)) {
+    if (!hydrateStillCurrent(targetConversationId, openToken)) {
       return null;
     }
     // 签名在首次渲染时已按角色路径/波段固定，此时恢复确认不会又被清空。
@@ -2662,10 +2695,15 @@
    * 来源快照优先读 sourcePreviewPath；读不到才退回按 sourceLayerId 重新预览，
    * 绝不会拿结果图冒充来源侧。
    */
-  async function restoreLiveResultFromCard(card, plan, targetConversationId = '') {
-    // 每次异步等待后都确认目标对话仍是当前对话；切走后不得写全局结果或 DOM。
-    const stale = () => Boolean(targetConversationId)
-      && !conversationStillCurrent(targetConversationId);
+  async function restoreLiveResultFromCard(
+    card,
+    plan,
+    targetConversationId = '',
+    openToken = null,
+  ) {
+    // 每次异步等待后都确认目标对话与打开令牌都仍有效；切走再切回同一 id
+    // 也不能让旧 hydrate 继续写全局 liveResult 或画布。
+    const stale = () => !hydrateStillCurrent(targetConversationId, openToken);
     let resultDataUrl = await loadPreviewDataUrl(card?.previewPngPath);
     if (stale()) {
       return;
@@ -2781,12 +2819,12 @@
     }
     // 进入时记下打开令牌：即使切回同一 id，更早发出的 hydrate 也必须作废。
     const openToken = conversationSwitchGuard.current();
-    const stillCurrent = () => conversationStillCurrent(targetConversationId)
-      && conversationSwitchGuard.isCurrent(openToken);
+    const stillCurrent = () => hydrateStillCurrent(targetConversationId, openToken);
     const scope = taskScope();
     let lastResultCard = null;
     // 标记该对话 hydrate 未完成：若此刻被 stash，半截 DOM 不能进活卡缓存。
-    hydrateInFlightConversationId = targetConversationId;
+    // 同时记下打开令牌，finally 只有配对成功才清空。
+    hydrateInFlight = { conversationId: targetConversationId, openToken };
     try {
       for (const card of cards) {
         if (!card || typeof card !== 'object' || scopeIsStale(scope)) {
@@ -2796,8 +2834,8 @@
           return false;
         }
         if (card.type === 'plan') {
-          const plan = await hydratePlanCard(card, targetConversationId);
-          // hydratePlanCard 返回 null 表示等元数据期间已经切走。
+          const plan = await hydratePlanCard(card, targetConversationId, openToken);
+          // hydratePlanCard 返回 null 表示等元数据期间已经切走或令牌已旧。
           if (!plan || !stillCurrent()) {
             return false;
           }
@@ -2809,17 +2847,31 @@
       }
       if (lastResultCard && stillCurrent()) {
         const plan = pendingPlans.get(lastResultCard.planId) || null;
-        await restoreLiveResultFromCard(lastResultCard, plan, targetConversationId);
+        await restoreLiveResultFromCard(
+          lastResultCard,
+          plan,
+          targetConversationId,
+          openToken,
+        );
         if (!stillCurrent()) {
           return false;
         }
       }
       return true;
     } finally {
-      // 只有仍是自己的 id 才清除，避免误清后来对话的 hydrate 标记。
-      if (hydrateInFlightConversationId === targetConversationId) {
-        hydrateInFlightConversationId = '';
-      }
+      // 只有「同一对话 + 同一打开令牌」才清除；同一 id 重入时旧 finally
+      // 不得把新一轮 hydrate 的在途标志误清掉。
+      hydrateInFlight = persistCardsApi?.clearHydrateInFlight
+        ? persistCardsApi.clearHydrateInFlight(
+          hydrateInFlight,
+          targetConversationId,
+          openToken,
+        )
+        : (hydrateInFlight
+          && hydrateInFlight.conversationId === targetConversationId
+          && hydrateInFlight.openToken === openToken
+          ? null
+          : hydrateInFlight);
     }
   }
 
@@ -2854,11 +2906,10 @@
     // 若把它写进 conversationLiveCache，切回时 restore 会假成功并跳过磁盘
     // 完整 hydrate；这里直接丢弃半截 DOM，让 restore 返回 false。
     const discardIncomplete = persistCardsApi?.shouldDiscardIncompleteStash
-      ? persistCardsApi.shouldDiscardIncompleteStash(
-        conversationId,
-        hydrateInFlightConversationId,
-      )
-      : Boolean(conversationId) && conversationId === hydrateInFlightConversationId;
+      ? persistCardsApi.shouldDiscardIncompleteStash(conversationId, hydrateInFlight)
+      : Boolean(conversationId)
+        && Boolean(hydrateInFlight)
+        && conversationId === hydrateInFlight.conversationId;
     if (conversationId && liveTranscript && hasContent) {
       const fragment = document.createDocumentFragment();
       while (liveTranscript.firstChild) {

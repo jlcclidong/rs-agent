@@ -431,13 +431,26 @@ async function appendConversationMessageOnDisk(taskRoot, conversationId, role, c
  * 只传路径与统计摘要，不把 dataURL 写进 conversations/*.json；
  * 纯文本消息仍由 /conversation/append 维护。
  */
-async function setConversationCardsOnDisk(taskRoot, conversationId, cards) {
-  const response = await postSidecar('/conversation/cards', {
+async function setConversationCardsOnDisk(taskRoot, conversationId, cards, writeGeneration) {
+  const payload = {
     task_root: taskRoot,
     conversation_id: conversationId,
     cards: Array.isArray(cards) ? cards : [],
-  });
+  };
+  // 旧调用不带代数时保持原请求形状；带整数时交给 sidecar 做进程内硬门禁。
+  if (Number.isInteger(writeGeneration)) {
+    payload.write_generation = writeGeneration;
+  }
+  const response = await postSidecar('/conversation/cards', payload);
   if (!response.body?.ok) {
+    if (response.body?.stale === true) {
+      // 旧 IPC 晚到：把 stale 原样带回渲染进程，不能伪装成普通失败弹错。
+      return {
+        ok: false,
+        stale: true,
+        message: response.body?.message || '卡片写盘已过期（有更新的写）',
+      };
+    }
     return responseFailure(response, '写入对话卡片失败');
   }
   return response.body;
@@ -1462,6 +1475,7 @@ function registerIpc() {
         taskRoot,
         conversationId,
         request.cards,
+        request.writeGeneration,
       );
     } catch (error) {
       return { ok: false, message: describeFailure(error) };

@@ -96,11 +96,39 @@
   /**
    * 被 stash 的对话若仍在 hydrate（DOM 只挂了一半），不得写入活卡缓存。
    * 半截缓存会让切回时 restore 假成功，跳过磁盘上的完整 hydrate。
+   *
+   * ``inFlight`` 首选 { conversationId, openToken } 对象，也兼容旧调用直接传
+   * 对话 id 字符串。stash 只看 id 是否仍在途；打开令牌用于 finally 配对清除。
    */
-  function shouldDiscardIncompleteStash(conversationId, hydrateInFlightConversationId) {
-    return Boolean(conversationId)
-      && Boolean(hydrateInFlightConversationId)
-      && conversationId === hydrateInFlightConversationId;
+  function shouldDiscardIncompleteStash(conversationId, inFlight) {
+    if (!conversationId) {
+      return false;
+    }
+    const inFlightId = typeof inFlight === 'string'
+      ? inFlight
+      : (inFlight && typeof inFlight === 'object' ? inFlight.conversationId : '');
+    return Boolean(inFlightId) && conversationId === inFlightId;
+  }
+
+  /**
+   * finally 收尾时按「对话 id + 打开令牌」成对清除在途标志。
+   *
+   * 同一对话可能在旧 hydrate 未结束时被重新打开；旧 finally 若只按 id 清除，
+   * 会把新一轮 hydrate 的在途标志误清掉，导致 stash 误把半截 DOM 当完整缓存。
+   * 令牌不匹配时返回原标志，只有 id 与令牌都匹配才归空。
+   * 不传令牌时仍按 id 清除，兼容旧的内部调用。
+   */
+  function clearHydrateInFlight(inFlight, conversationId, openToken) {
+    if (!inFlight || !conversationId) {
+      return inFlight || null;
+    }
+    if (inFlight.conversationId !== conversationId) {
+      return inFlight;
+    }
+    if (openToken !== undefined && inFlight.openToken !== openToken) {
+      return inFlight;
+    }
+    return null;
   }
 
   /**
@@ -142,6 +170,7 @@
     shouldApplyPersistWrite,
     createConversationSwitchGuard,
     shouldDiscardIncompleteStash,
+    clearHydrateInFlight,
     snapshotLiveResult,
     reattachLiveResult,
   };

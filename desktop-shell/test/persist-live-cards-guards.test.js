@@ -17,6 +17,7 @@ const {
   shouldApplyPersistWrite,
   createConversationSwitchGuard,
   shouldDiscardIncompleteStash,
+  clearHydrateInFlight,
   snapshotLiveResult,
   reattachLiveResult,
 } = require('../renderer/persist-cards-generation');
@@ -88,11 +89,11 @@ test('在途写盘 await 期间又有直接落盘：旧响应不得应用', () =
 test('hydrate 进行中切换对话：旧身份立即失效且半截 DOM 不得进活卡缓存', () => {
   const guard = createConversationSwitchGuard();
   let currentConversation = { conversation_id: 'conversation-a' };
-  const hydrateInFlightConversationId = 'conversation-a';
   const cache = new Map();
 
   // hydrate 进入时记下打开令牌。
   const hydrateToken = guard.current();
+  const inFlight = { conversationId: 'conversation-a', openToken: hydrateToken };
   assert.equal(guard.isCurrent(hydrateToken), true);
   assert.equal(conversationStillCurrent('conversation-a', currentConversation), true);
 
@@ -111,7 +112,7 @@ test('hydrate 进行中切换对话：旧身份立即失效且半截 DOM 不得�
   // 切走时该对话的 hydrate 还没完成：stash 不得留下可 restore 成功的缓存。
   const conversationId = 'conversation-a';
   const hasContent = true;
-  const discard = shouldDiscardIncompleteStash(conversationId, hydrateInFlightConversationId);
+  const discard = shouldDiscardIncompleteStash(conversationId, inFlight);
   assert.equal(discard, true, 'hydrate 在途的对话必须丢弃半截 DOM');
   if (hasContent && !discard) {
     cache.set(conversationId, { fragment: {} });
@@ -123,8 +124,60 @@ test('hydrate 进行中切换对话：旧身份立即失效且半截 DOM 不得�
   );
 
   // 正常完成的 hydrate 不在飞行中时，stash 仍可缓存完整 DOM。
-  assert.equal(shouldDiscardIncompleteStash('conversation-b', ''), false);
-  assert.equal(shouldDiscardIncompleteStash('', 'conversation-a'), false);
+  assert.equal(shouldDiscardIncompleteStash('conversation-b', null), false);
+  assert.equal(shouldDiscardIncompleteStash('', inFlight), false);
+  // 旧的字符串签名仍兼容，避免漏改调用方时静默失效。
+  assert.equal(shouldDiscardIncompleteStash('conversation-a', 'conversation-a'), true);
+});
+
+test('切走再切回同一 id：旧 hydrate 的打开令牌失效，不得写 liveResult', () => {
+  const guard = createConversationSwitchGuard();
+  let currentConversation = { conversation_id: 'conversation-a' };
+
+  // 打开 A 时先推进令牌，hydrate 停在某个 await（如 loadPreviewDataUrl）。
+  const oldOpenToken = guard.beginSwitch();
+  const oldStillCurrent = () => conversationStillCurrent('conversation-a', currentConversation)
+    && guard.isCurrent(oldOpenToken);
+  assert.equal(oldStillCurrent(), true);
+
+  // 期间切到 B：身份清空，旧令牌过期。
+  guard.beginSwitch();
+  currentConversation = null;
+  assert.equal(oldStillCurrent(), false);
+
+  // 很快切回同一 id A：conversationStillCurrent 会重新为真，
+  // 但旧 hydrate 的打开令牌必须仍然过期，不能恢复写全局结果。
+  guard.beginSwitch();
+  currentConversation = { conversation_id: 'conversation-a' };
+  assert.equal(conversationStillCurrent('conversation-a', currentConversation), true);
+  assert.equal(guard.isCurrent(oldOpenToken), false);
+  assert.equal(oldStillCurrent(), false, '切回同一 id 也不能让旧 hydrate 继续写 liveResult');
+
+  // 最新一次打开自己的令牌才允许继续。
+  const newOpenToken = guard.beginSwitch();
+  const newStillCurrent = () => conversationStillCurrent('conversation-a', currentConversation)
+    && guard.isCurrent(newOpenToken);
+  assert.equal(newStillCurrent(), true);
+});
+
+test('同一对话重入 hydrate：旧 finally 不得清掉新一轮在途标志', () => {
+  const oldInFlight = { conversationId: 'conversation-a', openToken: 1 };
+  const newInFlight = { conversationId: 'conversation-a', openToken: 3 };
+
+  // 旧 hydrate 收尾：id 相同但令牌不同，必须保留新一轮在途标志。
+  assert.deepEqual(
+    clearHydrateInFlight(newInFlight, 'conversation-a', 1),
+    newInFlight,
+  );
+  // 旧标志与自己的令牌配对时才清空。
+  assert.equal(clearHydrateInFlight(oldInFlight, 'conversation-a', 1), null);
+  // 新一轮自己的 finally 正常清空。
+  assert.equal(clearHydrateInFlight(newInFlight, 'conversation-a', 3), null);
+  // 别的对话的 finally 更不能误清。
+  assert.deepEqual(
+    clearHydrateInFlight(newInFlight, 'conversation-b', 3),
+    newInFlight,
+  );
 });
 
 test('hydrate 只认当前对话 id，切走后立即失效', () => {

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -21,6 +22,19 @@ from rs_agent.desktop.tasks import Task
 CONVERSATIONS_DIRECTORY = "conversations"
 CONVERSATION_INDEX_FILE = "index.json"
 CONVERSATION_ROLES = frozenset({"user", "assistant"})
+
+
+class StaleCardWriteError(ValueError):
+    """卡片写盘代数已过期：调用方应丢弃这次旧写，不改盘。"""
+
+
+# 同一进程内按会话文件记住已接受的最大写序号。
+#
+# 渲染进程自己的代数只能挡住 UI 摘要更新；磁盘上的 cards 必须以这里的序号为准。
+# 否则旧 IPC（例如不带 sourcePreviewPath 的 cards）晚一点拿到 sidecar 写锁时，
+# 仍可能把刚落盘的新结果卡盖掉。整窗重启后 sidecar 进程也重启，序号可以从头再来。
+_ACCEPTED_CARD_GENERATIONS: dict[str, int] = {}
+_CARD_WRITE_LOCK = threading.Lock()
 
 
 def _now_iso() -> str:
@@ -325,19 +339,41 @@ def set_conversation_cards(
     task: Task,
     conversation_id: str,
     cards: list[dict[str, Any]],
+    write_generation: int | None = None,
 ) -> Conversation:
     """整体替换会话里的卡片快照，不改写纯文本消息。
 
     渲染进程在出方案卡 / 开算出结果卡后调用；只保存预览 PNG、结果 GeoTIFF
     等路径，巨大 dataURL 不应进入会话 JSON。
+
+    ``write_generation`` 是并发写的硬门禁：传入整数时，小于或等于本进程已接受的
+    最大序号会被拒绝（``StaleCardWriteError``），且不写盘；更大的序号（或首次）
+    才接受并登记。``None`` 保持旧行为——总是写入且不更新序号，兼容尚未升级的
+    调用方。序号只在进程内按会话文件记住，整窗重启后可以重新从 0 起。
     """
     if not isinstance(cards, list):
         raise ValueError("cards 必须是列表")
-    conversation = load_conversation(task, conversation_id)
-    conversation.cards = _normalize_cards(cards)
-    conversation.updated_at = _now_iso()
-    _write_json(conversation_path(task, conversation_id), conversation.to_dict())
-    _update_conversation_summary(task, conversation)
+    if write_generation is not None and (
+        not isinstance(write_generation, int) or isinstance(write_generation, bool)
+    ):
+        raise ValueError("write_generation 必须是整数")
+
+    path = conversation_path(task, conversation_id)
+    generation = write_generation
+    with _CARD_WRITE_LOCK:
+        conversation = load_conversation(task, conversation_id)
+        if generation is not None:
+            key = str(path)
+            accepted = _ACCEPTED_CARD_GENERATIONS.get(key)
+            if accepted is not None and generation <= accepted:
+                # 旧 IPC 晚到：直接拒绝，绝不回读/改写磁盘上的新卡。
+                raise StaleCardWriteError("卡片写盘代数过期")
+            # 先登记再写盘；同进程两路在途时，较大序号后到也不会被较小旧写覆盖。
+            _ACCEPTED_CARD_GENERATIONS[key] = generation
+        conversation.cards = _normalize_cards(cards)
+        conversation.updated_at = _now_iso()
+        _write_json(conversation_path(task, conversation_id), conversation.to_dict())
+        _update_conversation_summary(task, conversation)
     return conversation
 
 

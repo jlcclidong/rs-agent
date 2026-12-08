@@ -142,6 +142,7 @@ def _task_modules() -> dict[str, Any]:
                 "load_conversation": conversations_module.load_conversation,
                 "append_message": conversations_module.append_message,
                 "set_conversation_cards": conversations_module.set_conversation_cards,
+                "StaleCardWriteError": conversations_module.StaleCardWriteError,
                 "conversations_dir": conversations_module.conversations_dir,
             }
         )
@@ -317,6 +318,10 @@ def _run_task_operation(operation: Any) -> dict[str, Any]:
     except FileExistsError as exc:
         raise RequestError(str(exc), code="already_exists", status=409) from exc
     except (ValueError, OSError) as exc:
+        stale_error = _TASK_MODULES.get("StaleCardWriteError")
+        if stale_error is not None and isinstance(exc, stale_error):
+            # 代数过期是并发写的正常结果，交给 /conversation/cards 返回 stale DTO。
+            raise
         raise RequestError(str(exc), code="task_error") from exc
 
 
@@ -607,7 +612,12 @@ def _append_conversation_message(payload: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _set_conversation_cards(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """整体替换方案卡 / 结果卡快照，不改写纯文本消息。"""
+    """整体替换方案卡 / 结果卡快照，不改写纯文本消息。
+
+    ``write_generation`` 由渲染进程随每次直接落盘单调递增。这里把序号交给
+    ``conversations.set_conversation_cards`` 做进程内硬门禁：旧 IPC 即使更晚
+    拿到写锁，只要代数不大于已接受的最大值，就返回 stale 且不改盘。
+    """
     modules = _task_modules()
     workspace_root = _workspace_root(payload)
     task_root = _writable_task_root(_task_root(payload), workspace_root)
@@ -619,13 +629,31 @@ def _set_conversation_cards(payload: Mapping[str, Any]) -> dict[str, Any]:
         cards = []
     if not isinstance(cards, list):
         raise RequestError("cards 必须是列表")
+    write_generation = payload.get("write_generation")
+    if write_generation is not None and (
+        not isinstance(write_generation, int) or isinstance(write_generation, bool)
+    ):
+        raise RequestError("write_generation 必须是整数")
 
     def replace() -> tuple[Any, Any]:
         task = modules["open_task"](task_root)
-        return task, modules["set_conversation_cards"](task, conversation_id, cards)
+        return task, modules["set_conversation_cards"](
+            task,
+            conversation_id,
+            cards,
+            write_generation=write_generation,
+        )
 
-    with _TASK_LOCK:
-        task, conversation = _run_task_operation(replace)
+    try:
+        with _TASK_LOCK:
+            task, conversation = _run_task_operation(replace)
+    except modules["StaleCardWriteError"]:
+        # 旧写不盖新：返回可识别的 stale，渲染侧静默作废即可。
+        return {
+            "ok": False,
+            "stale": True,
+            "message": "卡片写盘已过期（有更新的写）",
+        }
     return {
         "ok": True,
         "task": _task_summary(task),

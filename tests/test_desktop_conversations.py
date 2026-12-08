@@ -19,7 +19,7 @@ from rs_agent.desktop import (
     register_layer,
     set_conversation_cards,
 )
-from rs_agent.desktop.conversations import conversation_path
+from rs_agent.desktop.conversations import StaleCardWriteError, conversation_path
 from rs_agent.desktop.conversation_context import build_agent_context, capability_text
 from tests.raster_factory import write_tif
 
@@ -195,6 +195,73 @@ def test_conversation_cards_round_trip_without_data_urls(tmp_path: Path) -> None
     # 卡片不属于文本消息，索引里的 message_count 不能被它们改写。
     summaries = list_conversations(task)
     assert summaries[0].message_count == 0
+
+
+def test_stale_card_write_generation_does_not_overwrite_newer_cards(
+    tmp_path: Path,
+) -> None:
+    """两路在途写盘：更晚拿到锁的旧 IPC 不得盖掉已落盘的新卡。"""
+    task = create_task(tmp_path, "卡片代数", task_id="cards-generation")
+    conversation = create_conversation(task, title="代数")
+    conversation_id = conversation.conversation_id
+
+    new_cards = [
+        {
+            "type": "result",
+            "planId": "live-plan-1",
+            "outputPath": "/data/results/new.tif",
+            "sourceLayerId": "/data/scene.tif",
+            "sourceName": "scene.tif",
+            "sourcePreviewPath": "/data/results/new-source.png",
+        },
+    ]
+    # 模拟旧 IPC：没有 sourcePreviewPath，若晚到会破坏来源对比。
+    old_cards = [
+        {
+            "type": "result",
+            "planId": "live-plan-1",
+            "outputPath": "/data/results/new.tif",
+            "sourceLayerId": "",
+            "sourceName": "",
+            "sourcePreviewPath": "",
+        },
+    ]
+
+    # 新卡先以更大的写代数落盘。
+    set_conversation_cards(task, conversation_id, new_cards, write_generation=2)
+
+    # 旧 IPC 更晚拿到锁：代数更小，必须拒绝且不改盘。
+    with pytest.raises(StaleCardWriteError):
+        set_conversation_cards(task, conversation_id, old_cards, write_generation=1)
+    # 同代数的重复写也不能盖掉已接受的卡。
+    with pytest.raises(StaleCardWriteError):
+        set_conversation_cards(task, conversation_id, old_cards, write_generation=2)
+
+    reloaded = load_conversation(task, conversation_id)
+    assert reloaded.cards == new_cards
+    assert reloaded.cards[0]["sourcePreviewPath"] == "/data/results/new-source.png"
+
+    # 更大的代数仍可正常覆盖；之后带回旧代数的写继续被拒绝。
+    newest_cards = [
+        {
+            **new_cards[0],
+            "outputPath": "/data/results/newest.tif",
+            "sourcePreviewPath": "/data/results/newest-source.png",
+        },
+    ]
+    set_conversation_cards(task, conversation_id, newest_cards, write_generation=3)
+    assert load_conversation(task, conversation_id).cards == newest_cards
+    with pytest.raises(StaleCardWriteError):
+        set_conversation_cards(task, conversation_id, new_cards, write_generation=2)
+    assert load_conversation(task, conversation_id).cards == newest_cards
+
+    # 不传代数保持旧行为：总是写入，也不更新进程内最大序号。
+    legacy_cards = [{"type": "plan", "id": "legacy"}]
+    set_conversation_cards(task, conversation_id, legacy_cards)
+    assert load_conversation(task, conversation_id).cards == legacy_cards
+    with pytest.raises(StaleCardWriteError):
+        set_conversation_cards(task, conversation_id, old_cards, write_generation=3)
+    assert load_conversation(task, conversation_id).cards == legacy_cards
 
 
 def test_corrupt_card_entries_are_skipped(tmp_path: Path) -> None:
