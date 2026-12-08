@@ -4,8 +4,10 @@
 包进本模块。直接调用普通工具函数、单元测试和脚本不受影响，仍然可以把输出
 写到调用方给出的任意临时路径。
 
-对话里允许写出的栅格必须落到当前任务的 ``results/`` 目录，且不能与任一输入
-文件相同。校验发生在真正的 ``write_raster`` / 写盘之前，用
+沙箱覆盖的不只是走 ``write_raster`` 的栅格工具：分类训练写出的签名 JSON、
+SVM 模型和标准化 JSON 也属于写盘操作，同样受这里约束。对话里允许写出的文件
+必须落到当前任务的 ``results/`` 目录，且不能与任一输入文件相同。校验发生在
+真正的 ``write_raster`` / ``dump_json`` / 模型保存之前，用
 ``Path.expanduser().resolve()`` 比较绝对路径，并额外检查硬链接等同一 inode 的写法。
 """
 
@@ -25,7 +27,7 @@ from rs_agent.agent import WRAPPED_TOOLS
 from rs_agent.desktop.tasks import Task
 
 # 对话白名单里会把文件写出的工具：工具名 -> 输入路径参数名。
-# 输出参数统一叫 ``output_path``；输入既可以是一个路径，也可以是路径列表。
+# 输入既可以是一个路径，也可以是路径列表。
 WRITE_TOOL_INPUTS: dict[str, tuple[str, ...]] = {
     "band_math": ("image_path",),
     "radiometric_calibration": ("input_path",),
@@ -34,12 +36,26 @@ WRITE_TOOL_INPUTS: dict[str, tuple[str, ...]] = {
     "mosaic_rasters": ("input_paths",),
     "feather_rasters": ("base_path", "incoming_path"),
     "color_stretch": ("image_path",),
+    "mlc_train": ("samples_path",),
+    "mlc_train_from_labels": ("image_path", "label_path"),
     "mlc_predict": ("image_path", "signatures_path"),
     "kmeans_classify": ("image_path",),
     "isodata_classify": ("image_path",),
     "majority_filter": ("input_path",),
     "remove_small_patches": ("input_path",),
+    "svm_standardize": ("samples_path",),
+    "svm_train": ("samples_path",),
     "svm_predict_raster": ("image_path", "model_path", "standardization_path"),
+}
+
+# 每个写工具会落盘的输出参数名。没有列出的工具默认只有 ``output_path``。
+# 分类训练写的是 JSON / 模型文件，参数名并不统一，必须显式声明。
+WRITE_TOOL_OUTPUTS: dict[str, tuple[str, ...]] = {
+    "mlc_train": ("signatures_path",),
+    "mlc_train_from_labels": ("signatures_path",),
+    "svm_standardize": ("output_path",),
+    # 模型总会写出；标准化参数仅在非空时写出，空字符串在包装里跳过。
+    "svm_train": ("model_path", "standardization_path"),
 }
 
 CHAT_INDEX_PLAN_CARD_REPLY = (
@@ -166,12 +182,13 @@ def guard_chat_write_tool(tool: Callable[..., Any], task: Task) -> Callable[...,
 
     包装保留原函数名、文档字符串和签名，因此智能体仍按原来的工具名注册。
     校验失败时抛 :class:`pydantic_ai.ToolFailed`，模型会看到中文失败原因，
-    但底层 ``write_raster`` 不会被调用。
+    但底层 ``write_raster``、``dump_json`` 或模型保存不会被调用。
     """
     name = getattr(tool, "__name__", "")
     input_names = WRITE_TOOL_INPUTS.get(name)
     if input_names is None:
         raise ValueError(f"不是受沙箱管理的对话写工具：{name}")
+    output_names = WRITE_TOOL_OUTPUTS.get(name, ("output_path",))
     signature = inspect.signature(tool)
 
     @functools.wraps(tool)
@@ -181,12 +198,15 @@ def guard_chat_write_tool(tool: Callable[..., Any], task: Task) -> Callable[...,
             bound = signature.bind_partial(*args, **kwargs)
         except TypeError as exc:
             raise ToolFailed(f"无法校验写工具参数：{exc}") from exc
+        input_paths = _input_paths_from_bound(bound, input_names)
         try:
-            validate_chat_write_path(
-                task,
-                bound.arguments.get("output_path", ""),
-                _input_paths_from_bound(bound, input_names),
-            )
+            # 每个会写盘的输出参数都要单独校验；空输出（如未做标准化的
+            # standardization_path）跳过，交给工具自身处理。
+            for output_name in output_names:
+                output_value = bound.arguments.get(output_name)
+                if output_value is None or str(output_value).strip() == "":
+                    continue
+                validate_chat_write_path(task, output_value, input_paths)
         except ChatWriteRejected as exc:
             raise ToolFailed(str(exc)) from exc
         return tool(*args, **kwargs)
@@ -203,6 +223,7 @@ def sandbox_chat_tools(
 
     只包装 :data:`WRITE_TOOL_INPUTS` 中列出的写文件工具；只读工具原样返回。
     不传 ``tools`` 时使用全部已包装工具，但桌面对话应传入自己的白名单子集。
+    输出参数名取自 :data:`WRITE_TOOL_OUTPUTS`，缺省为 ``output_path``。
     """
     source_tools = tuple(WRAPPED_TOOLS if tools is None else tools)
     return tuple(
@@ -217,6 +238,7 @@ __all__ = [
     "CHAT_INDEX_PLAN_CARD_REPLY",
     "ChatWriteRejected",
     "WRITE_TOOL_INPUTS",
+    "WRITE_TOOL_OUTPUTS",
     "guard_chat_write_tool",
     "is_index_compute_request",
     "sandbox_chat_tools",

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import inspect
+import json
 import os
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from rs_agent.desktop.chat_service import CHAT_TOOL_NAMES, create_chat_agent, ru
 from rs_agent.desktop.chat_write_guard import (
     CHAT_INDEX_PLAN_CARD_REPLY,
     WRITE_TOOL_INPUTS,
+    WRITE_TOOL_OUTPUTS,
     ChatWriteRejected,
     is_index_compute_request,
     sandbox_chat_tools,
@@ -50,6 +52,30 @@ def _make_source(path: Path) -> Path:
 
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _output_names(tool_name: str) -> tuple[str, ...]:
+    """按沙箱映射取某个写工具的输出参数名，缺省与包装逻辑保持一致。"""
+    return WRITE_TOOL_OUTPUTS.get(tool_name, ("output_path",))
+
+
+def _write_json(path: Path, payload) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
+def _write_mlc_samples(path: Path) -> Path:
+    """两个类别、每类两个样本的轻量 MLC 训练样本。"""
+    return _write_json(
+        path,
+        [
+            {"class_id": 1, "features": [1.0, 1.0]},
+            {"class_id": 1, "features": [1.2, 1.1]},
+            {"class_id": 2, "features": [5.0, 5.0]},
+            {"class_id": 2, "features": [5.2, 4.9]},
+        ],
+    )
 
 
 def _function_model(tool_name: str, arguments: dict, seen: list) -> FunctionModel:
@@ -87,14 +113,17 @@ def _run_with_model(
 
 
 def test_write_tool_mapping_matches_real_signatures() -> None:
-    """所有被沙箱管理的工具都有真实 output_path 和声明的输入参数。"""
+    """所有被沙箱管理的工具都有真实的输入参数和声明的输出参数。"""
     for name, input_names in WRITE_TOOL_INPUTS.items():
         assert name in CHAT_TOOL_NAMES
         tool = _WRAPPED_BY_NAME[name]
         parameters = inspect.signature(tool).parameters
-        assert "output_path" in parameters
         for input_name in input_names:
             assert input_name in parameters
+        for output_name in _output_names(name):
+            assert output_name in parameters
+    # 只声明输出、没有声明输入的工具不应该出现。
+    assert set(WRITE_TOOL_OUTPUTS) <= set(WRITE_TOOL_INPUTS)
 
 
 def test_validate_rejects_input_and_outside_paths(tmp_path: Path) -> None:
@@ -259,15 +288,136 @@ def test_create_chat_agent_with_task_keeps_whitelist_names(tmp_path: Path) -> No
 
 
 def test_sandbox_wraps_every_write_tool(tmp_path: Path) -> None:
-    """白名单里的每个栅格写工具都会经过沙箱，只读工具保持原样。"""
+    """白名单里的每个写工具、每个输出参数都会经过沙箱，只读工具保持原样。"""
     task = create_task(tmp_path / "workspace", "包装任务", task_id="guard-wrap")
     source = _make_source(task.input_dir / "scene.tif")
     sandboxed = {tool.__name__: tool for tool in sandbox_chat_tools(task)}
 
     for name in WRITE_TOOL_INPUTS:
         tool = sandboxed[name]
-        with pytest.raises(ToolFailed, match="禁止覆盖输入"):
-            tool(**{"output_path": str(source), **{arg: str(source) for arg in WRITE_TOOL_INPUTS[name]}})
+        # 按各工具真实的输出参数名逐个构造“把输出写回输入”的调用，
+        # 不能假设所有写工具都叫 output_path。
+        for output_name in _output_names(name):
+            kwargs = {arg: str(source) for arg in WRITE_TOOL_INPUTS[name]}
+            kwargs[output_name] = str(source)
+            with pytest.raises(ToolFailed, match="禁止覆盖输入"):
+                tool(**kwargs)
 
     assert sandboxed["raster_stats"].__name__ == "raster_stats"
     assert sandboxed["raster_stats"] is _WRAPPED_BY_NAME["raster_stats"]
+
+
+def test_sandbox_mlc_train_guards_json_output(tmp_path: Path) -> None:
+    """mlc_train 写签名 JSON 时同样受沙箱约束，合法 results/ 输出仍可用。"""
+    task = create_task(tmp_path / "workspace", "MLC 训练任务", task_id="guard-mlc")
+    samples = _write_mlc_samples(task.input_dir / "samples.json")
+    samples_hash = _sha256(samples)
+    sandboxed = {tool.__name__: tool for tool in sandbox_chat_tools(task)}
+    tool = sandboxed["mlc_train"]
+
+    # 写回样本文件本身：拒绝，且样本内容不变。
+    with pytest.raises(ToolFailed, match="禁止覆盖输入"):
+        tool(samples_path=str(samples), signatures_path=str(samples))
+    assert _sha256(samples) == samples_hash
+
+    # 写到任务外：拒绝，目标不产生。
+    outside = tmp_path / "outside" / "signatures.json"
+    with pytest.raises(ToolFailed, match="results"):
+        tool(samples_path=str(samples), signatures_path=str(outside))
+    assert not outside.exists()
+
+    # 写到当前任务 input/：拒绝，不产生新文件。
+    in_input = task.input_dir / "signatures.json"
+    with pytest.raises(ToolFailed, match="input"):
+        tool(samples_path=str(samples), signatures_path=str(in_input))
+    assert not in_input.exists()
+
+    # 写到当前任务 results/：允许，签名 JSON 正常生成。
+    destination = task.results_dir / "signatures.json"
+    result = tool(samples_path=str(samples), signatures_path=str(destination))
+    assert Path(result) == destination
+    payload = json.loads(destination.read_text(encoding="utf-8"))
+    assert {item["class_id"] for item in payload} == {1, 2}
+    assert _sha256(samples) == samples_hash
+
+
+def test_sandbox_svm_standardize_guards_output(tmp_path: Path) -> None:
+    """svm_standardize 的输出既拒绝写回输入，也允许写到 results/。"""
+    task = create_task(tmp_path / "workspace", "标准化任务", task_id="guard-std")
+    samples = _write_json(task.input_dir / "samples.json", {"rows": [[1.0, 2.0], [3.0, 4.0]]})
+    samples_hash = _sha256(samples)
+    sandboxed = {tool.__name__: tool for tool in sandbox_chat_tools(task)}
+    tool = sandboxed["svm_standardize"]
+
+    with pytest.raises(ToolFailed, match="禁止覆盖输入"):
+        tool(samples_path=str(samples), output_path=str(samples))
+    outside = tmp_path / "outside" / "scaler.json"
+    with pytest.raises(ToolFailed, match="results"):
+        tool(samples_path=str(samples), output_path=str(outside))
+    assert not outside.exists()
+
+    destination = task.results_dir / "scaler.json"
+    result = tool(samples_path=str(samples), output_path=str(destination))
+    assert Path(result) == destination
+    payload = json.loads(destination.read_text(encoding="utf-8"))
+    assert payload["mean"] == [2.0, 3.0]
+    assert _sha256(samples) == samples_hash
+
+
+def test_sandbox_svm_train_guards_model_and_standardization(tmp_path: Path) -> None:
+    """svm_train 的 model_path 和 standardization_path 都会被校验。"""
+    task = create_task(tmp_path / "workspace", "SVM 训练任务", task_id="guard-svm")
+    samples = _write_json(
+        task.input_dir / "samples.json",
+        {"rows": [[1.0, 1.0], [2.0, 2.0], [1.0, 2.0], [2.0, 1.0]], "labels": [1, 2, 1, 2]},
+    )
+    samples_hash = _sha256(samples)
+    sandboxed = {tool.__name__: tool for tool in sandbox_chat_tools(task)}
+    tool = sandboxed["svm_train"]
+
+    outside_model = tmp_path / "outside" / "model.xml"
+    with pytest.raises(ToolFailed, match="results"):
+        tool(samples_path=str(samples), model_path=str(outside_model), standardize=False)
+    assert not outside_model.exists()
+
+    with pytest.raises(ToolFailed, match="禁止覆盖输入"):
+        tool(samples_path=str(samples), model_path=str(samples), standardize=False)
+    assert _sha256(samples) == samples_hash
+
+    # model_path 合法但 standardization_path 指向任务外时，仍在训练前拒绝。
+    model_in_results = task.results_dir / "model.xml"
+    outside_std = tmp_path / "outside" / "standardization.json"
+    with pytest.raises(ToolFailed, match="results"):
+        tool(
+            samples_path=str(samples),
+            model_path=str(model_in_results),
+            standardization_path=str(outside_std),
+        )
+    assert not model_in_results.exists()
+    assert not outside_std.exists()
+
+
+def test_chat_svm_standardize_rejects_output_outside_task(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """模型经 run_chat_turn 要求把标准化 JSON 写到任务外时必须被拒绝。"""
+    task = create_task(tmp_path / "workspace", "任务外标准化", task_id="guard-chat-std")
+    samples = _write_json(task.input_dir / "samples.json", {"rows": [[1.0, 2.0], [3.0, 4.0]]})
+    outside = _write_json(tmp_path / "outside" / "scaler.json", {"mean": [0.0], "stdev": [1.0]})
+    outside_hash = _sha256(outside)
+
+    seen: list = []
+    model = _function_model(
+        "svm_standardize",
+        {
+            "samples_path": str(samples),
+            "output_path": str(outside),
+        },
+        seen,
+    )
+    result = _run_with_model(monkeypatch, task, "计算样本的标准化参数", model)
+
+    assert result["reply"] == "已处理"
+    assert seen and "results" in str(seen[-1])
+    assert _sha256(outside) == outside_hash
+    assert not list(task.results_dir.iterdir())
