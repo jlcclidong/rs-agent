@@ -317,8 +317,8 @@ test('主界面按第二版结构组织，菜单为文件、视图、设置、�
     '核对画布',
     '拖曳边缘可调宽',
     '快视图 <span id="zoomLabel">100</span>% · 10 m',
-    '拉伸 · 线性 2-98%',
-    '真彩 · B4/B3/B2',
+    '拉伸 · 线性 2-98%（非数据改写）',
+    '真彩 · (R,G,B)=B4/B3/B2',
     '伪彩色 · NDVI',
     'NDVI · 结果图层',
     '真彩 · 源影像',
@@ -395,8 +395,8 @@ test('画布顶栏是单行紧凑芯片，缩放百分比只在画井里', () =>
   assert.ok(toolbar.includes('id="zoomOut"'));
   assert.ok(toolbar.includes('id="zoomIn"'));
   assert.ok(toolbar.includes('id="fitBtn"'));
-  assert.ok(toolbar.includes('拉伸 · 线性 2-98%'));
-  assert.ok(toolbar.includes('真彩 · B4/B3/B2'));
+  assert.ok(toolbar.includes('拉伸 · 线性 2-98%（非数据改写）'));
+  assert.ok(toolbar.includes('真彩 · (R,G,B)=B4/B3/B2'));
   assert.ok(toolbar.includes('伪彩色 · NDVI'));
   assert.ok(toolbar.includes('id="compareBtn"'));
   assert.ok(toolbar.includes('id="splitBtn"'));

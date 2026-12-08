@@ -30,6 +30,38 @@ def stretch_range(samples, nodata: float = -9999.0, mode: str = "minmax") -> tup
     return low, high
 
 
+# RdYlGn 的停靠点来自 ColorBrewer：物理值 → 颜色。对外仍用 position∈[0,1]，
+# 因此先把物理值按 [RDYLGN_VMIN, RDYLGN_VMAX] 归一到相对位置。
+RDYLGN_VMIN = -0.2
+RDYLGN_VMAX = 0.8
+RDYLGN_STOPS = (
+    (-0.2, (165, 0, 38)),      # #a50026
+    (0.0, (244, 109, 67)),     # #f46d43
+    (0.2, (254, 224, 139)),    # #fee08b
+    (0.4, (166, 217, 106)),    # #a6d96a
+    (0.6, (26, 152, 80)),      # #1a9850
+    (0.8, (0, 104, 55)),       # #006837
+)
+
+
+def _rdylgn_color(position: float) -> tuple[int, int, int]:
+    """在 RdYlGn 停靠点上做分段线性插值。"""
+    span = RDYLGN_VMAX - RDYLGN_VMIN
+    value = RDYLGN_VMIN + min(1.0, max(0.0, position)) * span
+    for (low_value, low_color), (high_value, high_color) in zip(
+        RDYLGN_STOPS, RDYLGN_STOPS[1:]
+    ):
+        if value <= high_value:
+            ratio = 0.0 if high_value <= low_value else (value - low_value) / (
+                high_value - low_value
+            )
+            return tuple(
+                int(low + (high - low) * ratio)
+                for low, high in zip(low_color, high_color)
+            )
+    return RDYLGN_STOPS[-1][1]
+
+
 def ramp_color(ramp: str, position: float) -> tuple[int, int, int]:
     position = min(1.0, max(0.0, position))
     if ramp == "grayscale":
@@ -49,7 +81,21 @@ def ramp_color(ramp: str, position: float) -> tuple[int, int, int]:
         )
     if ramp == "heat":
         return (int(255 * position), 0, int(255 + (0 - 255) * position))
-    raise ValueError("ramp must be grayscale, vegetation, water, or heat")
+    if ramp == "rdylgn":
+        return _rdylgn_color(position)
+    raise ValueError("ramp must be grayscale, vegetation, water, heat, or rdylgn")
+
+
+def ramp_value_color(
+    ramp: str,
+    value: float,
+    vmin: float = RDYLGN_VMIN,
+    vmax: float = RDYLGN_VMAX,
+) -> tuple[int, int, int]:
+    """按物理值查色；默认值域就是 RdYlGn 的 [-0.2, 0.8]。"""
+    if not vmax > vmin:
+        raise ValueError("vmax must be greater than vmin")
+    return ramp_color(ramp, (float(value) - vmin) / (vmax - vmin))
 
 
 def stretch_rgb(samples, nodata: float = -9999.0, mode: str = "minmax", ramp: str = "grayscale",

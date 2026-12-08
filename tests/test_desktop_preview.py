@@ -146,6 +146,70 @@ def test_preview_single_band_ramp_colors_pixels(tmp_path: Path) -> None:
     assert int(high[2]) < int(low[2])
 
 
+def test_preview_rdylgn_uses_fixed_physical_range(tmp_path: Path) -> None:
+    """RdYlGn 结果预览按固定物理值域映射，不把每景 2–98% 拉满。"""
+    from rs_algorithms.display import ramp_color
+
+    path = tmp_path / "ndvi-fixed.tif"
+    data = np.full((1, 20, 20), -0.2, dtype=np.float32)
+    data[:, :, 10:] = 0.8
+    write_tif(path, data)
+
+    preview = build_preview(path, max_size=20, bands=(1,), ramp="rdylgn")
+
+    assert preview.mode == "pseudocolor"
+    assert preview.ramp == "rdylgn"
+    assert preview.fixed_range is True
+    assert (preview.vmin, preview.vmax) == (-0.2, 0.8)
+    assert preview.stretch_limits == ((-0.2, 0.8),)
+    assert tuple(preview.array[0, 0]) == ramp_color("rdylgn", 0.0)
+    assert tuple(preview.array[0, -1]) == ramp_color("rdylgn", 1.0)
+
+
+def test_preview_rdylgn_infers_evi_range_and_marks_nodata_gray(tmp_path: Path) -> None:
+    """EVI 默认 [-0.2, 0.9]；NoData 用深灰而不是纯黑冒充有效值。"""
+    path = tmp_path / "evi.tif"
+    data = np.linspace(-0.2, 0.9, 20 * 20, dtype=np.float32).reshape(1, 20, 20)
+    data[:, :4, :] = -9999
+    write_tif(path, data, nodata=-9999)
+
+    preview = build_preview(
+        path, max_size=20, bands=(1,), ramp="rdylgn", index_key="evi"
+    )
+
+    assert (preview.vmin, preview.vmax) == (-0.2, 0.9)
+    assert preview.fixed_range is True
+    assert tuple(preview.array[0, 0]) == (40, 40, 40)
+    assert tuple(preview.array[0, 0]) != (0, 0, 0)
+
+
+def test_preview_true_color_uses_sensor_bands_not_always_123(tmp_path: Path) -> None:
+    """Sentinel-2 默认应取 B4-B3-B2；识别不到传感器时才明确写 RGB 回退。"""
+    sentinel = tmp_path / "S2L2A_20260918_sentinel.tif"
+    write_tif(
+        sentinel,
+        np.arange(4 * 40 * 40, dtype=np.uint16).reshape(4, 40, 40),
+    )
+
+    preview = build_preview(sentinel, max_size=40)
+
+    assert preview.bands == (4, 3, 2), "Sentinel-2 真彩不能默认用 B1-B2-B3"
+    assert preview.composition.startswith("真彩色")
+    assert "B4-B3-B2" in preview.composition
+    assert preview.sensor == "Sentinel-2"
+
+    unknown = tmp_path / "four-band-unknown.tif"
+    write_tif(
+        unknown,
+        np.arange(4 * 40 * 40, dtype=np.uint16).reshape(4, 40, 40),
+    )
+    fallback = build_preview(unknown, max_size=40)
+
+    assert fallback.bands == (1, 2, 3)
+    assert fallback.composition.startswith("多波段 RGB 回退")
+    assert fallback.sensor is None
+
+
 def test_preview_ramp_default_and_grayscale_keep_gray(tmp_path: Path) -> None:
     """缺省 ramp 与显式 grayscale 都必须保持原来的二维灰度数组。"""
     path = tmp_path / "single-gray.tif"

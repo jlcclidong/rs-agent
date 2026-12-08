@@ -11,7 +11,34 @@
     vegetation: '植被',
     water: '水体',
     heat: '热力',
+    rdylgn: 'RdYlGn',
   };
+
+  function formatRangeValue(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) {
+      return '';
+    }
+    return Number.isInteger(number) ? String(number) : String(Number(number.toFixed(3)));
+  }
+
+  function resultRampChipText(name, ramp, vmin, vmax) {
+    const label = RAMP_LABELS[ramp] || ramp || '';
+    const low = formatRangeValue(vmin);
+    const high = formatRangeValue(vmax);
+    const range = low && high ? ` · [${low},${high}]` : '';
+    return `伪彩色 · ${name}${label ? ` · ${label}` : ''}${range}`;
+  }
+
+  function rampTickValues(stats, vmin, vmax) {
+    const hasFixed = Number.isFinite(Number(vmin)) && Number.isFinite(Number(vmax));
+    const low = hasFixed ? Number(vmin) : Number(stats?.min);
+    const high = hasFixed ? Number(vmax) : Number(stats?.max);
+    if (!Number.isFinite(low) || !Number.isFinite(high)) {
+      return [];
+    }
+    return [low, low + (high - low) / 3, low + ((high - low) * 2) / 3, high];
+  }
 
   const body = document.body;
   const inspect = document.getElementById('inspect');
@@ -1301,7 +1328,12 @@
     }
     if (liveDisplayChip) {
       liveDisplayChip.hidden = false;
-      liveDisplayChip.textContent = `伪彩色 · ${name}`;
+      liveDisplayChip.textContent = resultRampChipText(
+        name,
+        liveResult.previewRamp,
+        liveResult.previewVmin,
+        liveResult.previewVmax,
+      );
     }
     if (liveResultPaneName) {
       liveResultPaneName.hidden = !liveCompare;
@@ -3087,7 +3119,7 @@
     }
     const chip = document.getElementById('displayChip');
     if (chip) {
-      chip.textContent = '真彩 · B4/B3/B2';
+      chip.textContent = '真彩 · (R,G,B)=B4/B3/B2';
     }
     const crs = document.getElementById('statusCrs');
     if (crs) {
@@ -3123,19 +3155,25 @@
     const isPseudocolor = bands.length === 1
       && Boolean(ramp)
       && (preview.mode === 'pseudocolor' || preview.mode === 'rgb');
+    const bandList = bands.map((band) => `B${band}`).join('/');
+    // 只有 sidecar 明确识别到传感器时才写「真彩」；否则如实写「多波段 RGB 回退」。
+    const composition = typeof preview.composition === 'string' && preview.composition
+      ? preview.composition
+      : (bands.length === 3 ? `多波段 RGB 回退 · ${bandList}` : '');
     const bandText = isPseudocolor
-      ? `伪彩色 · ${RAMP_LABELS[ramp] || ramp}`
+      ? resultRampChipText('结果', ramp, preview.vmin, preview.vmax)
       : bands.length === 3
-        ? `真彩 · ${bands.map((band) => `B${band}`).join('/')}`
+        ? `${composition.replace(' · ', ' · (R,G,B)=')}`
         : bands.length === 1
           ? `灰度 · B${bands[0]}`
           : '快视图';
+    const stretchNote = bands.length === 3 ? '，显示拉伸 2–98%，非数据改写' : '';
     return {
       crsText,
       resolution,
       sizeText,
       bandText,
-      layerDesc: `${bandText.replace(' · ', '，')}快视图，${sizeText}`,
+      layerDesc: `${bandText.replace(' · ', '，')}快视图，${sizeText}${stretchNote}`,
     };
   }
 
@@ -3499,6 +3537,8 @@
       previewPngPath: card?.previewPngPath || '',
       previewMode: card?.previewMode || '',
       previewRamp: card?.previewRamp || '',
+      previewVmin: card?.previewVmin ?? null,
+      previewVmax: card?.previewVmax ?? null,
       previewDataUrl: resultDataUrl,
       sourceLayerId: card?.sourceLayerId || '',
       sourceName: card?.sourceName || '',
@@ -3543,12 +3583,10 @@
       liveResultDesc.textContent = `${indexName}，Float32，NoData = −9999`;
     }
     const stats = card?.statistics || {};
-    if (liveRampTicks && Number.isFinite(Number(stats.min)) && Number.isFinite(Number(stats.max))) {
-      const min = Number(stats.min);
-      const max = Number(stats.max);
-      const values = [min, min + (max - min) / 3, min + ((max - min) * 2) / 3, max];
+    const tickValues = rampTickValues(stats, card?.previewVmin, card?.previewVmax);
+    if (liveRampTicks && tickValues.length) {
       liveRampTicks.textContent = '';
-      for (const value of values) {
+      for (const value of tickValues) {
         liveRampTicks.appendChild(makeNode('span', '', formatNumber(value, 2)));
       }
     }
@@ -5250,6 +5288,8 @@
       previewPngPath: response.preview?.previewPngPath || '',
       previewMode: response.preview?.mode || '',
       previewRamp: response.preview?.ramp || '',
+      previewVmin: response.preview?.vmin ?? null,
+      previewVmax: response.preview?.vmax ?? null,
       statistics: response.statistics || null,
       completedAt: response.completedAt || '',
       reflectanceText,
@@ -5415,6 +5455,8 @@
       previewPngPath: response.preview?.previewPngPath || '',
       previewMode: response.preview?.mode || '',
       previewRamp: response.preview?.ramp || '',
+      previewVmin: response.preview?.vmin ?? null,
+      previewVmax: response.preview?.vmax ?? null,
       previewDataUrl: response.previewDataUrl || '',
       // A+B 快照：对比来源只读这一份，不读当前 openedRaster / viewingRaster。
       sourceLayerId: sourceSnapshot.sourceLayerId,
@@ -5465,12 +5507,10 @@
       liveResultDesc.textContent = `${name}，Float32，NoData = −9999`;
     }
     const stats = response.statistics || {};
-    if (liveRampTicks && Number.isFinite(Number(stats.min)) && Number.isFinite(Number(stats.max))) {
-      const min = Number(stats.min);
-      const max = Number(stats.max);
-      const values = [min, min + (max - min) / 3, min + ((max - min) * 2) / 3, max];
+    const tickValues = rampTickValues(stats, response.preview?.vmin, response.preview?.vmax);
+    if (liveRampTicks && tickValues.length) {
       liveRampTicks.textContent = '';
-      for (const value of values) {
+      for (const value of tickValues) {
         liveRampTicks.appendChild(makeNode('span', '', formatNumber(value, 2)));
       }
     }
@@ -5925,6 +5965,8 @@
       resultPreviewPngPath: liveResult?.previewPngPath || '',
       resultPreviewMode: liveResult?.previewMode || '',
       resultPreviewRamp: liveResult?.previewRamp || '',
+      resultPreviewVmin: liveResult?.previewVmin ?? null,
+      resultPreviewVmax: liveResult?.previewVmax ?? null,
       liveDisplayChip: liveDisplayChip?.textContent || '',
       needsVisible: Boolean(need),
       needsReason: need?.dataset.reason || '',

@@ -157,7 +157,7 @@ def test_band_composition_controls_use_real_bands(tmp_path: Path, qapp: object) 
     try:
         window.open_raster(source)
         texts = [window.bands_combo.itemText(index) for index in range(window.bands_combo.count())]
-        assert "真彩色 · B1-B2-B3" in texts
+        assert "多波段 RGB 回退 · B1-B2-B3" in texts
         assert "假彩色 · B4-B3-B2" in texts
         assert "B5" not in " ".join(texts)
         index = window._find_bands_index((4, 3, 2))

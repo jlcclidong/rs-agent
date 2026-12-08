@@ -162,8 +162,12 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
     'pseudocolor',
     'NDVI 结果快视图必须是伪彩色像素，不是灰度图',
   );
-  assert.equal(ndviResult.resultPreviewRamp, 'vegetation', 'NDVI 应使用植被色带');
+  assert.equal(ndviResult.resultPreviewRamp, 'rdylgn', 'NDVI 应使用 RdYlGn 色带');
+  assert.equal(ndviResult.resultPreviewVmin, -0.2, 'NDVI 固定值域下限');
+  assert.equal(ndviResult.resultPreviewVmax, 0.8, 'NDVI 固定值域上限');
   assert.match(ndviResult.liveDisplayChip, /伪彩色 · NDVI/);
+  assert.match(ndviResult.liveDisplayChip, /RdYlGn/);
+  assert.match(ndviResult.liveDisplayChip, /\[-0\.2,0\.8\]/);
   assert.doesNotMatch(ndviResult.liveDisplayChip, /灰度/, '芯片文案不能与真实伪彩模式矛盾');
   assert.equal(ndviResult.rightPaneMode, 'canvas', '真实结果写出后右栏应自动切到核对画布');
   assert.equal(ndviResult.workingCount, 0, '计算结束后「工作中」必须被结果卡替换');
@@ -364,14 +368,19 @@ test('隐藏窗：没打开影像也说算 NDVI 时出角色全空的活卡，�
   assert.equal(compareDemo.resultPaneVisible, true);
 });
 
-test('指数结果快视图 ramp 映射：植被类用 vegetation，NDWI 用水体，未知默认 heat', () => {
-  const { resultPreviewRamp } = require('../src/result-preview-ramp');
-  assert.equal(resultPreviewRamp('ndvi'), 'vegetation');
-  assert.equal(resultPreviewRamp('EVI'), 'vegetation');
-  assert.equal(resultPreviewRamp('savi'), 'vegetation');
+test('指数结果快视图 ramp 映射：植被类用 RdYlGn 固定值域，NDWI 用水体，未知默认 heat', () => {
+  const { resultPreviewRamp, resultPreviewRampRange } = require('../src/result-preview-ramp');
+  assert.equal(resultPreviewRamp('ndvi'), 'rdylgn');
+  assert.equal(resultPreviewRamp('EVI'), 'rdylgn');
+  assert.equal(resultPreviewRamp('savi'), 'rdylgn');
   assert.equal(resultPreviewRamp('ndwi'), 'water');
+  assert.deepEqual(resultPreviewRampRange('ndvi'), { vmin: -0.2, vmax: 0.8 });
+  assert.deepEqual(resultPreviewRampRange('SAVI'), { vmin: -0.2, vmax: 0.8 });
+  assert.deepEqual(resultPreviewRampRange('evi'), { vmin: -0.2, vmax: 0.9 });
+  assert.equal(resultPreviewRampRange('ndwi'), null);
   assert.equal(resultPreviewRamp('custom-index'), 'heat', '未知指数不能悄悄退回灰度或伪装成植被');
   assert.equal(resultPreviewRamp(''), 'heat');
+  assert.equal(resultPreviewRampRange(''), null);
 });
 
 test('意图规则覆盖植被、水体、EVI 与 SAVI；没有影像也返回角色全空草案', () => {

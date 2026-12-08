@@ -1477,6 +1477,20 @@ def _preview(payload: Mapping[str, Any]) -> dict[str, Any]:
         raise RequestError("ramp 必须是字符串")
     if isinstance(ramp, str):
         ramp = ramp.strip().lower() or None
+    vmin = payload.get("vmin")
+    vmax = payload.get("vmax")
+    if (vmin is None) != (vmax is None):
+        raise RequestError("vmin 与 vmax 必须同时提供")
+    if vmin is not None:
+        vmin = _float_value(vmin, field="vmin")
+        vmax = _float_value(vmax, field="vmax")
+        if vmax <= vmin:
+            raise RequestError("vmax 必须大于 vmin")
+    index_key = payload.get("index_key")
+    if index_key is not None and not isinstance(index_key, str):
+        raise RequestError("index_key 必须是字符串")
+    if isinstance(index_key, str):
+        index_key = index_key.strip().lower() or None
 
     output_path = _optional_path(payload.get("output_path"), field="output_path")
     results_dir = _optional_path(payload.get("results_dir"), field="results_dir")
@@ -1497,6 +1511,9 @@ def _preview(payload: Mapping[str, Any]) -> dict[str, Any]:
             bands=bands,
             percentiles=percentiles,
             ramp=ramp,
+            vmin=vmin,
+            vmax=vmax,
+            index_key=index_key,
         )
         written = modules["write_preview_geotiff"](preview, output_path)
     except modules["PreviewError"] as exc:
@@ -1513,6 +1530,11 @@ def _preview(payload: Mapping[str, Any]) -> dict[str, Any]:
         "bands": list(preview.bands),
         "mode": preview.mode,
         "ramp": preview.ramp,
+        "composition": getattr(preview, "composition", ""),
+        "sensor": getattr(preview, "sensor", None),
+        "vmin": getattr(preview, "vmin", None),
+        "vmax": getattr(preview, "vmax", None),
+        "fixed_range": bool(getattr(preview, "fixed_range", False)),
         "percentiles": list(preview.percentiles),
         "stretch_limits": [list(item) for item in preview.stretch_limits],
         "overview_level": preview.overview_level,

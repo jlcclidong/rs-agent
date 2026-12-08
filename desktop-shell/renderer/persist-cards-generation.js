@@ -22,6 +22,8 @@
     'previewPngPath',
     'previewMode',
     'previewRamp',
+    'previewVmin',
+    'previewVmax',
     'previewDataUrl',
     'statistics',
     'indexName',

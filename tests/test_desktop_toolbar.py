@@ -254,10 +254,10 @@ def test_bands_combo_lists_real_compositions_without_label(
             for index in range(window.bands_combo.count())
         ]
         assert "灰度 · B1" in texts
-        assert "真彩色 · B1-B2-B3" in texts
+        assert "多波段 RGB 回退 · B1-B2-B3" in texts
         assert "假彩色 · B4-B3-B2" in texts
         assert "B5" not in " ".join(texts)
-        assert window.bands_combo.currentText() == "真彩色 · B1-B2-B3"
+        assert window.bands_combo.currentText() == "多波段 RGB 回退 · B1-B2-B3"
 
         index = window._find_bands_index((4, 3, 2))
         assert index >= 0

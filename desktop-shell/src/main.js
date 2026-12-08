@@ -16,7 +16,7 @@ const {
   safeConfigErrorMessage,
 } = require('./model-config');
 const { STATES, DEFAULT_STATE } = require('../renderer/states');
-const { resultPreviewRamp } = require('./result-preview-ramp');
+const { resultPreviewRamp, resultPreviewRampRange } = require('./result-preview-ramp');
 
 const INDEX_HTML = path.join(__dirname, '..', 'renderer', 'index.html');
 const PRELOAD_JS = path.join(__dirname, 'preload.js');
@@ -700,6 +700,11 @@ async function buildRasterPreview(absolute) {
       bands: preview.bands,
       mode: preview.mode,
       ramp: preview.ramp ?? null,
+      composition: preview.composition ?? '',
+      sensor: preview.sensor ?? null,
+      vmin: preview.vmin ?? null,
+      vmax: preview.vmax ?? null,
+      fixedRange: preview.fixed_range === true,
       percentiles: preview.percentiles,
       stretchLimits: preview.stretch_limits,
     },
@@ -1088,6 +1093,8 @@ async function handleComputeIndex(request = {}) {
 
     // 结果快视图只进预览缓存，不把 preview 的 .tif/.png 写进任务 results/。
     previewDir = createPreviewCacheDir();
+    const previewRamp = resultPreviewRamp(indexKey);
+    const previewRange = resultPreviewRampRange(indexKey);
     // 仅测试钩子：稳定复现「结果已写出、快视图失败」，正式路径不受影响。
     const forcePreviewFail = process.env.RS_AGENT_FORCE_PREVIEW_FAIL === '1';
     const previewResponse = forcePreviewFail
@@ -1100,8 +1107,10 @@ async function handleComputeIndex(request = {}) {
           results_dir: previewDir,
           max_size: PREVIEW_MAX_SIZE,
           png: true,
-          // 结果快视图按指数上伪彩：NDVI/EVI/SAVI 用植被色带，NDWI 用水体色带。
-          ramp: resultPreviewRamp(indexKey),
+          // 结果快视图按指数上伪彩：NDVI/EVI/SAVI 用固定值域 RdYlGn，NDWI 用水体色带。
+          ramp: previewRamp,
+          index_key: indexKey,
+          ...(previewRange || {}),
         },
         { timeout: PREVIEW_TIMEOUT_MS },
       );
@@ -1160,6 +1169,11 @@ async function handleComputeIndex(request = {}) {
         bands: preview.bands,
         mode: preview.mode,
         ramp: preview.ramp ?? null,
+        composition: preview.composition ?? '',
+        sensor: preview.sensor ?? null,
+        vmin: preview.vmin ?? null,
+        vmax: preview.vmax ?? null,
+        fixedRange: preview.fixed_range === true,
         percentiles: preview.percentiles,
         stretchLimits: preview.stretch_limits,
       },

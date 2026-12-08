@@ -82,8 +82,9 @@ from rs_agent.desktop.preview import (
     Preview,
     PreviewError,
     build_preview,
+    composition_label,
     composition_options,
-    describe_bands,
+    infer_true_color_bands,
     write_preview_geotiff,
 )
 from rs_agent.desktop.raster_metadata import RasterMetadata, read_raster_metadata
@@ -119,25 +120,38 @@ STRETCH_OPTIONS: list[tuple[str, tuple[float, float]]] = [
 ]
 
 
-def _default_bands(band_count: int) -> tuple[int, ...]:
-    """没有用户选择时的保守合成：单波段灰度或前三波段真彩色。"""
+def _true_color_for(metadata: RasterMetadata | None) -> tuple[tuple[int, ...] | None, str | None]:
+    """按元数据推断红绿蓝波段；识别不到时返回 (None, None)。"""
+    if metadata is None:
+        return None, None
+    return infer_true_color_bands(
+        metadata.band_count,
+        band_descriptions=metadata.band_descriptions,
+        band_tags=metadata.band_tags,
+        tags=dict(metadata.tags),
+        file_name=Path(metadata.path).name,
+    )
+
+
+def _default_bands(
+    band_count: int, metadata: RasterMetadata | None = None
+) -> tuple[int, ...]:
+    """没有用户选择时的保守合成：单波段灰度或按传感器推断的红绿蓝。"""
     if band_count >= 3:
+        true_bands, _ = _true_color_for(metadata)
+        if true_bands is not None:
+            return true_bands
         return (1, 2, 3)
     return (1,)
 
 
-def _composition_name(bands: tuple[int, ...]) -> str:
-    """按波段组合给出合成方式名称。"""
-    if len(bands) == 1:
-        return "灰度"
-    if bands == (1, 2, 3):
-        return "真彩色"
-    return "假彩色"
-
-
-def _composition_label(bands: tuple[int, ...]) -> str:
-    """界面上的合成字幕，例如「假彩色 · B4-B3-B2」。"""
-    return f"{_composition_name(bands)} · {describe_bands(bands)}"
+def _composition_label(
+    bands: tuple[int, ...], metadata: RasterMetadata | None = None
+) -> str:
+    """界面上的合成字幕，例如「真彩色 · B4-B3-B2」。"""
+    true_bands, _ = _true_color_for(metadata)
+    inferred = len(bands) == 3 and true_bands is not None and tuple(bands) == tuple(true_bands)
+    return composition_label(bands, inferred_color=inferred)
 
 
 @dataclass
@@ -155,9 +169,11 @@ class LayerEntry:
     def composition(self) -> str:
         """当前合成方式字幕。"""
         if self.bands:
-            return _composition_label(self.bands)
+            return _composition_label(self.bands, self.metadata)
         if self.metadata is not None:
-            return _composition_label(_default_bands(self.metadata.band_count))
+            return _composition_label(
+                _default_bands(self.metadata.band_count, self.metadata), self.metadata
+            )
         return "仅登记 · 点击读取"
 
 
@@ -973,7 +989,7 @@ class MainWindow(QMainWindow):
             entry.load_error = str(exc)
             return entry
         entry.metadata = metadata
-        entry.bands = _default_bands(metadata.band_count)
+        entry.bands = _default_bands(metadata.band_count, metadata)
         return entry
 
     def _make_result_entry(self, layer: Layer, preview: Preview) -> LayerEntry:
@@ -1436,7 +1452,7 @@ class MainWindow(QMainWindow):
         if not source.is_file():
             raise PreviewError(f"影像文件不存在：{source}")
         metadata = read_raster_metadata(source)
-        selected = bands or _default_bands(metadata.band_count)
+        selected = bands or _default_bands(metadata.band_count, metadata)
         preview = build_preview(
             source,
             max_size=DEFAULT_MAX_SIZE,
@@ -1483,7 +1499,7 @@ class MainWindow(QMainWindow):
         if entry.metadata is None:
             try:
                 entry.metadata = read_raster_metadata(entry.layer.path)
-                entry.bands = _default_bands(entry.metadata.band_count)
+                entry.bands = _default_bands(entry.metadata.band_count, entry.metadata)
                 entry.load_error = ""
             except ValueError as exc:
                 entry.load_error = str(exc)
@@ -1752,8 +1768,15 @@ class MainWindow(QMainWindow):
         count = entry.metadata.band_count
         self.bands_combo.blockSignals(True)
         self.bands_combo.clear()
-        for text, bands in composition_options(count):
-            label = _composition_label(bands)
+        options = composition_options(
+            count,
+            band_descriptions=entry.metadata.band_descriptions,
+            band_tags=entry.metadata.band_tags,
+            tags=dict(entry.metadata.tags),
+            file_name=Path(entry.metadata.path).name,
+        )
+        for _text, bands in options:
+            label = _composition_label(bands, entry.metadata)
             self.bands_combo.addItem(label, bands)
         self.bands_combo.addItem("自定义波段", None)
         custom = False
@@ -1929,7 +1952,7 @@ class MainWindow(QMainWindow):
         try:
             if entry.metadata is None:
                 entry.metadata = read_raster_metadata(entry.layer.path)
-            bands = entry.bands or _default_bands(entry.metadata.band_count)
+            bands = entry.bands or _default_bands(entry.metadata.band_count, entry.metadata)
             entry.preview = build_preview(
                 entry.layer.path,
                 max_size=DEFAULT_MAX_SIZE,

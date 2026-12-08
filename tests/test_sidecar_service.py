@@ -620,6 +620,54 @@ def test_preview_single_band_ramp_returns_pseudocolor_pixels(
     assert gray["ramp"] is None
 
 
+def test_preview_rdylgn_uses_fixed_index_range_not_percentiles(
+    sidecar: dict[str, Any], tmp_path: Path
+) -> None:
+    """结果快视图传 rdylgn + index_key 时应固定 [-0.2, 0.8] 或 EVI [-0.2, 0.9]。"""
+    source = tmp_path / "index-rdylgn.tif"
+    gradient = np.linspace(-0.3, 0.9, 120 * 160, dtype=np.float32).reshape(1, 120, 160)
+    write_tif(source, gradient)
+
+    status, payload = _request(
+        sidecar["port"],
+        "POST",
+        "/preview",
+        {
+            "source_path": str(source),
+            "max_size": 80,
+            "bands": [1],
+            "ramp": "rdylgn",
+            "index_key": "ndvi",
+            "results_dir": str(tmp_path / "rdylgn-previews"),
+            "png": True,
+        },
+    )
+    assert status == 200, payload
+    assert payload["ok"] is True
+    assert payload["mode"] == "pseudocolor"
+    assert payload["ramp"] == "rdylgn"
+    assert payload["fixed_range"] is True
+    assert payload["vmin"] == -0.2
+    assert payload["vmax"] == 0.8
+    assert payload["stretch_limits"] == [[-0.2, 0.8]]
+
+    evi_status, evi = _request(
+        sidecar["port"],
+        "POST",
+        "/preview",
+        {
+            "source_path": str(source),
+            "max_size": 80,
+            "bands": [1],
+            "ramp": "rdylgn",
+            "index_key": "evi",
+            "results_dir": str(tmp_path / "evi-previews"),
+        },
+    )
+    assert evi_status == 200, evi
+    assert (evi["vmin"], evi["vmax"]) == (-0.2, 0.9)
+
+
 def test_layer_list_reads_task_dirs_and_register_appends_without_copying(
     sidecar: dict[str, Any], tmp_path: Path
 ) -> None:

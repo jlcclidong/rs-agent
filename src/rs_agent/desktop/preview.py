@@ -6,6 +6,8 @@
 * 绝不把整幅影像读进内存；
 * 按所选波段做灰度或 RGB 合成，默认使用线性 2–98% 分位拉伸；
 * 单波段传入 ramp 时按色带查表上色，直接产出伪彩色 RGB 像素；
+* 结果指数的 rdylgn 使用固定物理值域（NDVI/SAVI [-0.2, 0.8]、EVI [-0.2, 0.9]），
+  不按每景分位拉满；伪彩 NoData 涂深灰而不是纯黑；
 * 统计时排除 NoData 和 NaN，避免异常值把画面拉黑。
 
 读取失败统一抛出 ``PreviewError``（``ValueError`` 的子类），供窗口层捕获。
@@ -14,9 +16,10 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
 import rasterio
@@ -28,7 +31,16 @@ from rasterio.transform import Affine
 DEFAULT_MAX_SIZE = 2048
 DEFAULT_PERCENTILES = (2.0, 98.0)
 # 与 rs_algorithms.display.ramp_color 支持的伪彩 ramp 保持一致。
-_PSEUDOCOLOR_RAMPS = ("vegetation", "water", "heat")
+_PSEUDOCOLOR_RAMPS = ("vegetation", "water", "heat", "rdylgn")
+# 结果预览不使用每景分位拉伸，而用固定物理值域；默认与 RdYlGn 的 [-0.2, 0.8] 对齐。
+RDYLGN_DEFAULT_RANGE = (-0.2, 0.8)
+INDEX_FIXED_RANGES = {
+    "ndvi": (-0.2, 0.8),
+    "savi": (-0.2, 0.8),
+    "evi": (-0.2, 0.9),
+}
+# 伪彩 NoData 用深灰，避免纯黑被误读成有效低值。
+PSEUDOCOLOR_NODATA = (40, 40, 40)
 
 
 class PreviewError(ValueError):
@@ -64,23 +76,145 @@ def describe_bands(bands: Sequence[int]) -> str:
     return "-".join(f"B{int(band)}" for band in bands)
 
 
-def composition_options(band_count: int) -> list[tuple[str, tuple[int, ...]]]:
-    """根据真实波段数返回可用的合成方式。
+def _band_role(text: str) -> str | None:
+    """从波段名/标签里识别蓝绿红；红边不能被当作红光。"""
+    value = str(text or "").strip().lower()
+    if not value:
+        return None
+    if "blue" in value or "蓝" in value:
+        return "blue"
+    if "green" in value or "绿" in value:
+        return "green"
+    if "red" in value or "红" in value:
+        if any(token in value for token in ("red edge", "rededge", "红边", "re1", "re2", "re3")):
+            return None
+        return "red"
+    return None
 
-    不虚构文件里不存在的波段：单波段文件只能灰度显示，只有三个以上
-    波段时才提供真彩色，四个以上时才提供 ``B4-B3-B2`` 假彩色。
+
+def _roles_from_bands(
+    band_descriptions: Sequence[str | None],
+    band_tags: Sequence[Mapping[str, object]] = (),
+) -> dict[str, int]:
+    """按波段描述与逐波段标签收集蓝绿红实际波段号。"""
+    roles: dict[str, int] = {}
+    for index, description in enumerate(band_descriptions, start=1):
+        role = _band_role(description or "")
+        if role and role not in roles:
+            roles[role] = index
+    for index, tags in enumerate(band_tags, start=1):
+        # RasterMetadata 把逐波段标签存成 (key, value) 元组序列；rasterio 直接给 dict。
+        values = tags if hasattr(tags, "get") else dict(tags)
+        candidates = [
+            values.get("ROLE"),
+            values.get("role"),
+            values.get("BAND_ROLE"),
+        ]
+        for candidate in candidates:
+            role = _band_role(candidate or "")
+            if role and role not in roles:
+                roles[role] = index
+    return roles
+
+
+def infer_true_color_bands(
+    band_count: int,
+    *,
+    band_descriptions: Sequence[str | None] = (),
+    band_tags: Sequence[Mapping[str, object]] = (),
+    tags: Mapping[str, object] | None = None,
+    file_name: str = "",
+    sensor: str | None = None,
+) -> tuple[tuple[int, ...] | None, str | None]:
+    """推断传感器红绿蓝波段，返回 ``((R, G, B), 传感器名)``。
+
+    优先使用逐波段描述/ROLE 标签；识别不到时再按传感器或文件名启发式。
+    仍然识别不到就返回 ``(None, None)``，由调用方明确标注「多波段 RGB 回退」，
+    而不是把任意前三波段静默叫作真彩色。
     """
+    if band_count < 3:
+        return None, None
+
+    roles = _roles_from_bands(band_descriptions, band_tags)
+    if all(role in roles for role in ("red", "green", "blue")):
+        return (roles["red"], roles["green"], roles["blue"]), "波段描述"
+
+    tag_text = " ".join(str(value) for value in (tags or {}).values())
+    combined = " ".join(
+        [sensor or "", file_name, tag_text]
+        + [str(item) for item in band_descriptions if item]
+    ).lower()
+
+    if re.search(r"sentinel[\s_-]*2|\bsentinel2\b|\bs2[ab]\b|l2a", combined):
+        if band_count >= 4:
+            return (4, 3, 2), "Sentinel-2"
+        return None, None
+    if re.search(r"landsat[\s_-]*[89]|\boli\b|\blc0[89]\b|\blo0[89]\b", combined):
+        if band_count >= 4:
+            return (4, 3, 2), "Landsat 8/9 OLI"
+        return None, None
+    if re.search(r"landsat[\s_-]*[57]|\btm\b|\betm\+?\b|\blt0[57]\b|\ble07\b", combined):
+        return (3, 2, 1), "Landsat 5/7 TM/ETM+"
+    if re.search(r"gaofen|\bgf[\s_-]?\d|\bpms\b|\bwfv\b", combined):
+        return (3, 2, 1), "高分 PMS/WFV"
+    return None, None
+
+
+def composition_name(bands: Sequence[int], *, inferred_color: bool = False) -> str:
+    """按波段组合给出合成方式名称。"""
+    if len(bands) == 1:
+        return "灰度"
+    if len(bands) == 3:
+        if inferred_color:
+            return "真彩色"
+        if tuple(int(band) for band in bands) in ((4, 3, 2), (7, 6, 5)):
+            return "假彩色"
+        return "多波段 RGB 回退"
+    return "假彩色"
+
+
+def composition_label(bands: Sequence[int], *, inferred_color: bool = False) -> str:
+    """界面上的合成字幕，例如「真彩色 · B4-B3-B2」。"""
+    return f"{composition_name(bands, inferred_color=inferred_color)} · {describe_bands(bands)}"
+
+
+def composition_options(
+    band_count: int,
+    *,
+    band_descriptions: Sequence[str | None] = (),
+    band_tags: Sequence[Mapping[str, object]] = (),
+    tags: Mapping[str, object] | None = None,
+    file_name: str = "",
+    sensor: str | None = None,
+) -> list[tuple[str, tuple[int, ...]]]:
+    """根据真实波段数与元数据返回可用的合成方式。
+
+    不虚构文件里不存在的波段：单波段文件只能灰度显示。识别到传感器时使用
+    对应的红绿蓝波段；识别不到时明确写「多波段 RGB 回退」，不冒充真彩色。
+    """
+    true_bands, _ = infer_true_color_bands(
+        band_count,
+        band_descriptions=band_descriptions,
+        band_tags=band_tags,
+        tags=tags,
+        file_name=file_name,
+        sensor=sensor,
+    )
     options: list[tuple[str, tuple[int, ...]]] = []
     if band_count >= 1:
         options.append(("灰度 B1", (1,)))
     if band_count >= 2:
         options.append(("灰度 B2", (2,)))
     if band_count >= 3:
-        options.append(("真彩色 B1-B2-B3", (1, 2, 3)))
+        if true_bands is not None:
+            label = composition_label(true_bands, inferred_color=True)
+            options.append((label, true_bands))
+        else:
+            options.append((composition_label((1, 2, 3)), (1, 2, 3)))
     if band_count >= 4:
-        options.append(("假彩色 B4-B3-B2", (4, 3, 2)))
+        options.append((composition_label((4, 3, 2)), (4, 3, 2)))
     if band_count >= 7:
-        options.append(("假彩色 B7-B6-B5", (7, 6, 5)))
+        options.append((composition_label((7, 6, 5)), (7, 6, 5)))
     return options
 
 
@@ -138,6 +272,11 @@ class Preview:
     nodata: float | None
     overview_level: int
     ramp: str | None = None
+    composition: str = ""
+    sensor: str | None = None
+    vmin: float | None = None
+    vmax: float | None = None
+    fixed_range: bool = False
 
     @property
     def scale(self) -> float:
@@ -171,6 +310,26 @@ class Preview:
         return f"{value:.4g}"
 
 
+def _resolve_fixed_range(
+    ramp: str | None,
+    vmin: float | None,
+    vmax: float | None,
+    index_key: str | None,
+) -> tuple[float, float] | None:
+    """为 RdYlGn 指定固定物理值域；其他 ramp 继续按分位拉伸。"""
+    if ramp != "rdylgn":
+        return None
+    if vmin is not None or vmax is not None:
+        if vmin is None or vmax is None:
+            raise PreviewError("vmin 与 vmax 必须同时提供")
+        low, high = float(vmin), float(vmax)
+        if not math.isfinite(low) or not math.isfinite(high) or high <= low:
+            raise PreviewError("vmin/vmax 必须是有限数，且 vmax 大于 vmin")
+        return low, high
+    key = str(index_key or "").strip().lower()
+    return INDEX_FIXED_RANGES.get(key, RDYLGN_DEFAULT_RANGE)
+
+
 def _choose_overview_level(
     overview_factors: Sequence[int], downsample_ratio: float
 ) -> int:
@@ -189,17 +348,23 @@ def build_preview(
     bands: Sequence[int] | None = None,
     percentiles: tuple[float, float] = DEFAULT_PERCENTILES,
     ramp: str | None = None,
+    vmin: float | None = None,
+    vmax: float | None = None,
+    index_key: str | None = None,
 ) -> Preview:
     """从 GeoTIFF 生成指定尺寸的快视图。
 
     Args:
         path: 输入栅格路径。
         max_size: 快视图最长边的目标像素数。
-        bands: 1 个或 3 个从 1 开始的波段号；省略时单波段取 B1，
-            多波段优先取 B1-B2-B3。
+        bands: 1 个或 3 个从 1 开始的波段号；省略时按传感器/波段描述
+            推断红绿蓝，识别不到才退回 B1-B2-B3 并标注「多波段 RGB 回退」。
         percentiles: 线性拉伸使用的低、高分位数。
-        ramp: 单波段伪彩色名称（vegetation/water/heat）；省略或
+        ramp: 单波段伪彩色名称（vegetation/water/heat/rdylgn）；省略或
             ``grayscale`` 时保持原来的灰度行为。三波段合成时忽略。
+        vmin/vmax: RdYlGn 固定物理值域；省略时按 ``index_key`` 或默认
+            [-0.2, 0.8] 推断。EVI 默认 [-0.2, 0.9]。
+        index_key: ndvi/evi/savi 等指数名，用于推断 RdYlGn 固定值域。
 
     Raises:
         PreviewError: 文件无法打开、波段号非法、ramp 未知或读取失败。
@@ -207,6 +372,7 @@ def build_preview(
     if max_size < 16:
         raise ValueError("快视图目标尺寸不能小于 16 像素")
     active_ramp = _normalize_ramp(ramp)
+    fixed_range = _resolve_fixed_range(active_ramp, vmin, vmax, index_key)
     ramp_lut = _ramp_lut(active_ramp) if active_ramp else None
     source = Path(path).expanduser()
     try:
@@ -216,7 +382,21 @@ def build_preview(
             if source_width <= 0 or source_height <= 0:
                 raise PreviewError(f"栅格尺寸无效：{source}")
             count = int(dataset.count)
-            selected = _resolve_bands(bands, count)
+            descriptions = tuple(dataset.descriptions)
+            band_tags = tuple(dataset.tags(index) for index in range(1, count + 1))
+            true_bands, sensor_name = infer_true_color_bands(
+                count,
+                band_descriptions=descriptions,
+                band_tags=band_tags,
+                tags=dataset.tags(),
+                file_name=source.name,
+            )
+            selected = _resolve_bands(bands, count, true_color_bands=true_bands)
+            inferred_color = (
+                len(selected) == 3
+                and true_bands is not None
+                and tuple(selected) == tuple(true_bands)
+            )
             ratio = min(1.0, max_size / float(max(source_width, source_height)))
             target_width = max(1, int(round(source_width * ratio)))
             target_height = max(1, int(round(source_height * ratio)))
@@ -241,6 +421,16 @@ def build_preview(
                     ink &= plane != float(band_nodata)
                 valid &= ink
 
+            # 整数 DN 若带 scale/offset，先还原成物理量再做显示拉伸；
+            # 已经是 0–1 反射率的数据保持原样。这里只影响显示，不改源文件。
+            scales = tuple(float(item) for item in dataset.scales)
+            offsets = tuple(float(item) for item in dataset.offsets)
+            for offset, band_number in enumerate(selected):
+                scale = scales[band_number - 1] if band_number - 1 < len(scales) else 1.0
+                bias = offsets[band_number - 1] if band_number - 1 < len(offsets) else 0.0
+                if not math.isclose(scale, 1.0) or not math.isclose(bias, 0.0):
+                    data[offset] = data[offset] * scale + bias
+
             planes: list[np.ndarray] = []
             limits: list[tuple[float, float]] = []
             for offset in range(data.shape[0]):
@@ -250,9 +440,19 @@ def build_preview(
 
             if len(planes) == 1:
                 if ramp_lut is not None:
-                    # 对拉伸后的灰度平面查表上色；NoData 保持黑色，避免伪装成低值。
-                    array = ramp_lut[planes[0]]
-                    array[~valid] = 0
+                    if fixed_range is not None:
+                        # 结果指数使用固定物理值域，而不是把每景 2–98% 拉满。
+                        low, high = fixed_range
+                        scaled = (data[0] - low) / (high - low)
+                        scaled = np.clip(scaled, 0.0, 1.0) * 255.0
+                        # NaN/NoData 会在后面统一涂深灰；先避免把 NaN 转成非法索引。
+                        indexes = np.rint(np.where(valid, scaled, 0.0)).astype(np.intp)
+                        array = ramp_lut[indexes]
+                        limits = [fixed_range]
+                    else:
+                        # 对拉伸后的灰度平面查表上色。
+                        array = ramp_lut[planes[0]]
+                    array[~valid] = PSEUDOCOLOR_NODATA
                     mode = "pseudocolor"
                     applied_ramp = active_ramp
                 else:
@@ -266,6 +466,19 @@ def build_preview(
                 applied_ramp = None
             else:  # pragma: no cover - _resolve_bands 已限制为 1 或 3
                 raise PreviewError("快视图只支持单波段或三波段合成")
+
+            if mode == "pseudocolor":
+                applied_composition = f"伪彩色 · {active_ramp}"
+                if fixed_range is not None:
+                    applied_composition += (
+                        f" · [{fixed_range[0]:g},{fixed_range[1]:g}]"
+                    )
+            elif len(selected) == 3:
+                applied_composition = composition_label(
+                    selected, inferred_color=inferred_color
+                )
+            else:  # pragma: no cover
+                applied_composition = composition_label(selected)
 
             downsample_ratio = max(
                 source_width / float(target_width),
@@ -297,6 +510,11 @@ def build_preview(
                 nodata=None if dataset.nodata is None else float(dataset.nodata),
                 overview_level=overview_level,
                 ramp=applied_ramp,
+                composition=applied_composition,
+                sensor=sensor_name,
+                vmin=None if fixed_range is None else fixed_range[0],
+                vmax=None if fixed_range is None else fixed_range[1],
+                fixed_range=fixed_range is not None,
             )
     except PreviewError:
         raise
@@ -304,12 +522,24 @@ def build_preview(
         raise PreviewError(f"无法生成快视图：{source}（{exc}）") from exc
 
 
-def _resolve_bands(bands: Sequence[int] | None, band_count: int) -> tuple[int, ...]:
+def _resolve_bands(
+    bands: Sequence[int] | None,
+    band_count: int,
+    *,
+    true_color_bands: tuple[int, ...] | None = None,
+) -> tuple[int, ...]:
     """校验并确定实际要读取的波段号。"""
     if band_count <= 0:
         raise PreviewError("栅格没有可用波段")
     if bands is None:
-        chosen = (1,) if band_count < 3 else (1, 2, 3)
+        if band_count < 3:
+            chosen = (1,)
+        elif true_color_bands is not None and all(
+            1 <= band <= band_count for band in true_color_bands
+        ):
+            chosen = tuple(true_color_bands)
+        else:
+            chosen = (1, 2, 3)
     else:
         chosen = tuple(int(item) for item in bands)
     if len(chosen) not in (1, 3):
