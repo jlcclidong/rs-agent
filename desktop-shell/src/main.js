@@ -554,6 +554,9 @@ function createPreviewCacheDir() {
 /**
  * 指定任务的真实结果目录，与 tasks.Task.results_dir 一致（<task_root>/results）。
  * 主进程只选择落盘位置并登记路径，不复制、移动或覆盖原始影像。
+ *
+ * 外部任务必须先经 sidecar 打开/导入成工作区镜像；打开响应里的 task.root
+ * 已经是镜像根，所以这里不会再拿到工作区外的源目录去 mkdir。
  */
 function taskResultsDirFor(taskRoot) {
   if (typeof taskRoot !== 'string' || !taskRoot) {

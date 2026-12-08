@@ -613,7 +613,7 @@ def test_layer_list_reads_task_dirs_and_register_appends_without_copying(
         sidecar["port"],
         "POST",
         "/layer/register",
-        {"task_root": str(task_root), "path": str(external), "display_name": "外部影像"},
+        {"workspace_root": str(workspace), "task_root": str(task_root), "path": str(external), "display_name": "外部影像"},
     )
     assert status == 200, registered
     assert registered["ok"] is True
@@ -629,7 +629,7 @@ def test_layer_list_reads_task_dirs_and_register_appends_without_copying(
         sidecar["port"],
         "POST",
         "/layer/register",
-        {"task_root": str(task_root), "path": str(external)},
+        {"workspace_root": str(workspace), "task_root": str(task_root), "path": str(external)},
     )
     assert status == 200, again
     assert again["created"] is False
@@ -640,31 +640,51 @@ def test_layer_list_reads_task_dirs_and_register_appends_without_copying(
         sidecar["port"],
         "POST",
         "/layer/register",
-        {"task_root": str(task_root), "path": str(tmp_path / "不存在.tif")},
+        {"workspace_root": str(workspace), "task_root": str(task_root), "path": str(tmp_path / "不存在.tif")},
     )
     assert status == 400
     assert missing["ok"] is False
     assert missing["error"] == "task_error"
 
 
-def test_external_task_open_and_layer_list_never_write_source(
-    sidecar: dict[str, Any], tmp_path: Path
-) -> None:
-    """工作区外任务打开/列举时只读，不补子目录也不新建 layers.json。"""
-    workspace = tmp_path / "external-workspace"
-    external = tmp_path / "外部任务"
-    external.mkdir()
+def _seed_external_task(task_root: Path, *, task_id: str, name: str) -> dict[str, Any]:
+    """生成工作区外最小 task.json，返回原始元数据。"""
+    task_root.mkdir(parents=True, exist_ok=True)
     metadata = {
-        "task_id": "external-task",
-        "name": "外部任务",
-        "root": str(external),
+        "task_id": task_id,
+        "name": name,
+        "root": str(task_root),
         "created_at": "2026-01-01T00:00:00+00:00",
     }
-    (external / "task.json").write_text(
+    (task_root / "task.json").write_text(
         json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-    before = sorted(str(path.relative_to(external)) for path in external.rglob("*"))
+    return metadata
+
+
+def _snapshot_tree(root: Path) -> list[tuple[str, str | None]]:
+    """记录源目录完整树与文件哈希，用来断言没有被写入。"""
+    import hashlib
+
+    entries: list[tuple[str, str | None]] = []
+    for path in sorted(root.rglob("*")):
+        relative = str(path.relative_to(root))
+        if path.is_dir():
+            entries.append((relative, None))
+        elif path.is_file():
+            entries.append((relative, hashlib.sha256(path.read_bytes()).hexdigest()))
+    return entries
+
+
+def test_external_task_open_and_layer_list_never_write_source(
+    sidecar: dict[str, Any], tmp_path: Path
+) -> None:
+    """外部任务打开后返回工作区镜像；源目录只读，同一源复用同一镜像。"""
+    workspace = tmp_path / "external-workspace"
+    external = tmp_path / "外部任务"
+    _seed_external_task(external, task_id="external-task", name="外部任务")
+    before = _snapshot_tree(external)
 
     status, opened = _request(
         sidecar["port"],
@@ -679,6 +699,32 @@ def test_external_task_open_and_layer_list_never_write_source(
     assert opened["layers"] == []
     assert opened["files_by_kind"] == {"input": [], "results": [], "reports": []}
 
+    mirror_root = Path(opened["task"]["root"]).resolve()
+    mirror_id = opened["task"]["task_id"]
+    assert mirror_root != external.resolve()
+    assert workspace.resolve() in mirror_root.parents, "返回的 task.root 必须在工作区内"
+    assert mirror_id != "external-task", "镜像应使用新的工作区 task_id"
+    assert opened["external_source_root"] == str(external.resolve())
+    # 镜像 metadata 记录源绝对路径；源上的 task.json 保持不变。
+    mirror_metadata = json.loads((mirror_root / "task.json").read_text(encoding="utf-8"))
+    assert mirror_metadata["external_source_root"] == str(external.resolve())
+    assert mirror_metadata["root"] == str(mirror_root)
+    assert json.loads((external / "task.json").read_text(encoding="utf-8"))["task_id"] == "external-task"
+    assert Path(opened["task"]["results_dir"]).resolve().parent == mirror_root
+    assert workspace.resolve() in Path(opened["task"]["results_dir"]).resolve().parents
+
+    # 再次打开同一源路径必须复用同一个镜像，不再新建。
+    status, reopened = _request(
+        sidecar["port"],
+        "POST",
+        "/workspace/open",
+        {"workspace_root": str(workspace), "task_dir": str(external)},
+    )
+    assert status == 200, reopened
+    assert reopened["task"]["task_id"] == mirror_id
+    assert Path(reopened["task"]["root"]).resolve() == mirror_root
+
+    # 对源根做只读列举也不得写源；镜像任务已经能看到。
     status, listed = _request(
         sidecar["port"],
         "POST",
@@ -688,8 +734,121 @@ def test_external_task_open_and_layer_list_never_write_source(
     assert status == 200, listed
     assert listed["layers"] == []
 
-    after = sorted(str(path.relative_to(external)) for path in external.rglob("*"))
-    assert after == before, "打开/列举外部任务不得在源目录补建任何文件或子目录"
+    assert _snapshot_tree(external) == before, "打开/列举外部任务不得在源目录补建任何文件或子目录"
     for directory in ("input", "results", "reports", "conversations"):
         assert not (external / directory).exists()
     assert not (external / "layers.json").exists()
+
+
+def test_external_task_with_layers_copies_into_mirror_and_keeps_source(
+    sidecar: dict[str, Any], tmp_path: Path
+) -> None:
+    """源上已有 layers.json 时复制进镜像作为起点，之后只改镜像。"""
+    workspace = tmp_path / "external-workspace-layers"
+    external = tmp_path / "外部图层任务"
+    _seed_external_task(external, task_id="external-layers", name="外部图层任务")
+    external_scene = tmp_path / "源图层.tif"
+    write_tif(external_scene, np.array([[1, 2], [3, 4]], dtype=np.uint16))
+    source_layer = {
+        "layer_id": "source-layer",
+        "path": str(external_scene.resolve()),
+        "display_name": "源图层.tif",
+        "role": "input",
+        "added_at": "2026-01-01T00:00:00+00:00",
+    }
+    (external / "layers.json").write_text(
+        json.dumps({"layers": [source_layer]}, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    before = _snapshot_tree(external)
+    source_layers_before = (external / "layers.json").read_bytes()
+
+    status, opened = _request(
+        sidecar["port"],
+        "POST",
+        "/workspace/open",
+        {"workspace_root": str(workspace), "task_dir": str(external)},
+    )
+    assert status == 200, opened
+    mirror_root = Path(opened["task"]["root"]).resolve()
+    mirror_layers = json.loads((mirror_root / "layers.json").read_text(encoding="utf-8"))
+    assert mirror_layers["layers"] == [source_layer], "源 layers.json 应原样复制到镜像"
+    assert (external / "layers.json").read_bytes() == source_layers_before
+
+    # 在镜像里登记新图层只改镜像；源 layers.json 与整棵源树都不变。
+    new_scene = tmp_path / "新登记.tif"
+    write_tif(new_scene, np.array([[5, 6], [7, 8]], dtype=np.uint16))
+    status, registered = _request(
+        sidecar["port"],
+        "POST",
+        "/layer/register",
+        {"workspace_root": str(workspace), "task_root": str(mirror_root), "path": str(new_scene)},
+    )
+    assert status == 200, registered
+    mirror_names = [layer["display_name"] for layer in registered["layers"]]
+    assert "新登记.tif" in mirror_names
+    assert (external / "layers.json").read_bytes() == source_layers_before
+    assert _snapshot_tree(external) == before
+
+    # 复用镜像时不能再用源 layers 覆盖镜像里新增的内容。
+    status, reopened = _request(
+        sidecar["port"],
+        "POST",
+        "/workspace/open",
+        {"workspace_root": str(workspace), "task_dir": str(external)},
+    )
+    assert status == 200, reopened
+    assert Path(reopened["task"]["root"]).resolve() == mirror_root
+    reopened_names = [layer["display_name"] for layer in reopened["layers"]]
+    assert "新登记.tif" in reopened_names
+
+
+def test_external_task_register_and_conversation_write_only_to_mirror(
+    sidecar: dict[str, Any], tmp_path: Path
+) -> None:
+    """即使误把源根传给写接口，也只落到镜像；源目录保持只读。"""
+    workspace = tmp_path / "external-write-workspace"
+    external = tmp_path / "外部只读任务"
+    _seed_external_task(external, task_id="external-readonly", name="外部只读任务")
+    before = _snapshot_tree(external)
+    scene = tmp_path / "外部影像.tif"
+    write_tif(scene, np.array([[9, 8], [7, 6]], dtype=np.uint16))
+    scene_before = scene.read_bytes()
+
+    status, opened = _request(
+        sidecar["port"],
+        "POST",
+        "/workspace/open",
+        {"workspace_root": str(workspace), "task_dir": str(external)},
+    )
+    assert status == 200, opened
+    mirror_root = Path(opened["task"]["root"]).resolve()
+
+    # 故意传源根：写闸应自动改走已有镜像。
+    status, registered = _request(
+        sidecar["port"],
+        "POST",
+        "/layer/register",
+        {"workspace_root": str(workspace), "task_root": str(external), "path": str(scene)},
+    )
+    assert status == 200, registered
+    assert Path(registered["task"]["root"]).resolve() == mirror_root
+    mirror_layers = json.loads((mirror_root / "layers.json").read_text(encoding="utf-8"))
+    assert [layer["path"] for layer in mirror_layers["layers"]] == [str(scene.resolve())]
+    assert not (external / "layers.json").exists()
+
+    status, conversation = _request(
+        sidecar["port"],
+        "POST",
+        "/conversation/create",
+        {"workspace_root": str(workspace), "task_root": str(external), "title": "镜像对话"},
+    )
+    assert status == 200, conversation
+    assert Path(conversation["task"]["root"]).resolve() == mirror_root
+    conversation_id = conversation["conversation"]["conversation_id"]
+    assert (mirror_root / "conversations" / f"{conversation_id}.json").is_file()
+    assert (mirror_root / "conversations" / "index.json").is_file()
+    assert not (external / "conversations").exists()
+
+    assert _snapshot_tree(external) == before, "登记/建对话不得写源目录"
+    assert scene.read_bytes() == scene_before

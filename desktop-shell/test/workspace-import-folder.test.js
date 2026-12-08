@@ -192,7 +192,7 @@ test('选取没有 task.json 的普通文件夹导入为任务：只登记源路
   assert.equal(fs.existsSync(path.join(sourceDir, 'task.json')), false, '不能往源文件夹写 task.json');
 });
 
-test('选取已有 task.json 的文件夹按打开处理：不重复导入、不改写元数据', {
+test('选取已有 task.json 的文件夹按打开处理：不重复导入、在工作区建镜像且不改写元数据', {
   timeout: 240000,
 }, async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-import-existing-'));
@@ -217,29 +217,36 @@ test('选取已有 task.json 的文件夹按打开处理：不重复导入、不
   assert.equal(opened.response.ok, true, JSON.stringify(opened.response));
   assert.equal(opened.response.imported, false, '已有 task.json 不应重复导入');
   assert.equal(opened.response.opened, true);
-  assert.equal(opened.response.task.task_id, taskId);
-  assert.equal(opened.response.task.root, existingRoot);
-  assert.equal(opened.snapshot.currentTaskId, taskId);
+  const mirrorRoot = opened.response.task.root;
+  assert.notEqual(mirrorRoot, existingRoot, '返回的可写任务根应是工作区镜像');
+  assert.equal(path.dirname(mirrorRoot), workspaceRoot, '镜像必须建在应用工作区');
+  assert.notEqual(opened.response.task.task_id, taskId, '镜像应使用新的工作区 task_id');
+  assert.equal(opened.response.external, true);
+  assert.equal(opened.response.task.external_source_root, existingRoot);
+  assert.equal(opened.snapshot.currentTaskId, opened.response.task.task_id);
+  assert.equal(opened.snapshot.currentTaskRoot, mirrorRoot);
 
   const listed = run.payload.steps[1].snapshot;
   assert.deepEqual(listed.folderListing.input, [scene], '打开已有任务后仍应列出任务内影像');
 
-  // 工作区外任务只读：task.json 与 layers.json 内容都必须原样保持不变。
+  // 源任务只读：task.json、layers.json 与整棵源树都必须原样保持不变。
   assert.equal(fs.readFileSync(metadataPath, 'utf8'), beforeMetadata, '不得改写已有 task.json');
   const afterMetadata = JSON.parse(beforeMetadata);
   assert.deepEqual(afterMetadata, metadata);
+  assert.deepEqual(snapshotTree(existingRoot), beforeSource, '打开外部已有任务不得改写源目录');
 
-  // 工作区不能多出一个重复任务。
+  // 工作区只应有一个镜像任务，不能把源目录也当成第二个可写任务。
   const workspaceEntries = fs.existsSync(workspaceRoot)
     ? fs.readdirSync(workspaceRoot, { withFileTypes: true })
       .filter((entry) => entry.isDirectory())
       .map((entry) => entry.name)
     : [];
-  assert.deepEqual(workspaceEntries, [], '已有任务应直接打开，不能在工作区重复建任务');
-  assert.deepEqual(snapshotTree(existingRoot), beforeSource, '打开外部已有任务不得改写源目录');
+  assert.deepEqual(workspaceEntries, [path.basename(mirrorRoot)], '应在工作区建一个镜像任务');
+  const mirrorMetadata = JSON.parse(fs.readFileSync(path.join(mirrorRoot, 'task.json'), 'utf8'));
+  assert.equal(mirrorMetadata.external_source_root, existingRoot);
 });
 
-test('导入工作区外仅有 task.json 的文件夹：不补建四个子目录，也不新写 layers.json', {
+test('导入工作区外仅有 task.json 的文件夹：建工作区镜像，源目录不补目录也不写清单', {
   timeout: 240000,
 }, async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-import-external-minimal-'));
@@ -261,9 +268,13 @@ test('导入工作区外仅有 task.json 的文件夹：不补建四个子目录
   assert.equal(opened.response.ok, true, JSON.stringify(opened.response));
   assert.equal(opened.response.imported, false);
   assert.equal(opened.response.opened, true);
-  assert.equal(opened.response.external, true, '工作区外任务应标记为只读打开');
-  assert.equal(opened.response.task.task_id, taskId);
-  assert.equal(opened.snapshot.currentTaskId, taskId);
+  assert.equal(opened.response.external, true, '仍应标记来源在工作区外');
+  const mirrorRoot = opened.response.task.root;
+  assert.equal(path.dirname(mirrorRoot), workspaceRoot, '应返回工作区镜像作为可写任务根');
+  assert.notEqual(opened.response.task.task_id, taskId, '镜像不沿用源 task_id');
+  assert.equal(opened.response.task.external_source_root, externalRoot);
+  assert.equal(opened.snapshot.currentTaskId, opened.response.task.task_id);
+  assert.equal(opened.snapshot.currentTaskRoot, mirrorRoot);
 
   const listed = run.payload.steps[1].snapshot;
   assert.deepEqual(listed.folderListing.input, []);
@@ -277,14 +288,14 @@ test('导入工作区外仅有 task.json 的文件夹：不补建四个子目录
   }
   assert.equal(fs.existsSync(path.join(externalRoot, 'layers.json')), false,
     '原本没有 layers.json，打开后仍不能新建');
-  assert.equal(
-    fs.existsSync(workspaceRoot) && fs.readdirSync(workspaceRoot).length > 0,
-    false,
-    '已有 task.json 的外部任务不能在工作区重复建任务',
-  );
+  // 工作区里只有一个镜像任务，源外路径不会变成第二个可写任务。
+  const workspaceEntries = fs.readdirSync(workspaceRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name);
+  assert.deepEqual(workspaceEntries, [path.basename(mirrorRoot)]);
 });
 
-test('打开工作区外已有 layers.json 的任务：不补建子目录，layers.json 内容哈希不变', {
+test('打开工作区外已有 layers.json 的任务：复制进镜像起点，源 layers.json 哈希不变', {
   timeout: 240000,
 }, async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-open-external-layers-'));
@@ -310,16 +321,81 @@ test('打开工作区外已有 layers.json 的任务：不补建子目录，laye
   const opened = run.payload.steps[0];
   assert.equal(opened.response.ok, true, JSON.stringify(opened.response));
   assert.equal(opened.response.external, true);
-  assert.equal(opened.response.task.task_id, taskId);
-  assert.equal(opened.snapshot.currentTaskId, taskId);
+  const mirrorRoot = opened.response.task.root;
+  assert.equal(path.dirname(mirrorRoot), workspaceRoot, '打开外部任务应返回工作区镜像');
+  assert.notEqual(opened.response.task.task_id, taskId);
+  assert.equal(opened.response.task.external_source_root, externalRoot);
+  assert.equal(opened.snapshot.currentTaskId, opened.response.task.task_id);
+  assert.equal(opened.snapshot.currentTaskRoot, mirrorRoot);
 
   const afterLayersHash = crypto.createHash('sha256')
     .update(fs.readFileSync(layersPath))
     .digest('hex');
   assert.equal(afterLayersHash, beforeLayersHash, '已有 layers.json 不得被改写');
+  // 镜像里的 layers.json 是源文件的副本，作为后续可写起点。
+  assert.equal(
+    crypto.createHash('sha256')
+      .update(fs.readFileSync(path.join(mirrorRoot, 'layers.json')))
+      .digest('hex'),
+    beforeLayersHash,
+    '源 layers.json 应复制到镜像',
+  );
   assert.deepEqual(snapshotTree(externalRoot), beforeSource, '打开外部任务不得改动源目录');
   for (const directory of ['input', 'results', 'reports', 'conversations']) {
     assert.equal(fs.existsSync(path.join(externalRoot, directory)), false,
       `不得补建 ${directory}/`);
   }
+});
+
+test('外部任务打开后登记影像与新建对话只写镜像；二次打开复用同一镜像', {
+  timeout: 240000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-external-write-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const configHome = path.join(base, 'config');
+  const externalRoot = path.join(base, '外部只读任务');
+  const taskId = 'task-external-readonly';
+  seedTaskJsonOnly(externalRoot, '外部只读任务', taskId);
+  const outsideScene = createReflectanceFixture(path.join(base, '外部影像', 'outside.tif'));
+  const beforeSource = snapshotTree(externalRoot);
+
+  const run = await runWorkspace([
+    { type: 'taskOpen', taskRoot: externalRoot },
+    { type: 'open', path: outsideScene },
+    { type: 'conversationCreate', title: '镜像对话' },
+    { type: 'taskOpen', taskRoot: externalRoot },
+  ], { workspaceRoot, configHome });
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const opened = run.payload.steps[0];
+  assert.equal(opened.response.ok, true, JSON.stringify(opened.response));
+  const mirrorRoot = opened.response.task.root;
+  const mirrorId = opened.response.task.task_id;
+  assert.equal(path.dirname(mirrorRoot), workspaceRoot);
+
+  const afterOpenScene = run.payload.steps[1].snapshot;
+  assert.equal(afterOpenScene.currentTaskRoot, mirrorRoot, '打开影像后仍停留在镜像任务');
+  const mirrorLayers = JSON.parse(fs.readFileSync(path.join(mirrorRoot, 'layers.json'), 'utf8'));
+  assert.ok(
+    mirrorLayers.layers.some((layer) => layer.path === outsideScene),
+    '外部影像应登记到镜像 layers.json',
+  );
+
+  const afterChat = run.payload.steps[2].snapshot;
+  assert.equal(afterChat.currentTaskRoot, mirrorRoot);
+  assert.equal(fs.existsSync(path.join(mirrorRoot, 'conversations', 'index.json')), true,
+    '新对话应写入镜像 conversations/');
+
+  // 源目录全程无写入：没有 layers.json、conversations/ 或新增子目录。
+  assert.equal(fs.existsSync(path.join(externalRoot, 'layers.json')), false,
+    '登记外部影像不得在源目录建 layers.json');
+  assert.equal(fs.existsSync(path.join(externalRoot, 'conversations')), false,
+    '新建对话不得在源目录建 conversations/');
+  assert.deepEqual(snapshotTree(externalRoot), beforeSource, '源目录必须保持只读');
+
+  const reopened = run.payload.steps[3];
+  assert.equal(reopened.response.ok, true, JSON.stringify(reopened.response));
+  assert.equal(reopened.response.task.task_id, mirrorId, '同一源路径二次打开必须复用镜像');
+  assert.equal(reopened.response.task.root, mirrorRoot);
 });

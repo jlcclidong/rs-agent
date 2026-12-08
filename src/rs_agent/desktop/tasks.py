@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -67,6 +68,9 @@ class Task:
     name: str
     root: Path
     created_at: str
+    # 工作区外任务的源目录绝对路径；普通任务为 None。镜像任务只在工作区写盘，
+    # 这里记录的源路径仅用于复用镜像和展示，绝不用于回写。
+    external_source_root: str | None = None
 
     @property
     def input_dir(self) -> Path:
@@ -99,13 +103,20 @@ class Task:
         return self.root / LAYER_REGISTRY_FILE
 
     def to_dict(self) -> dict[str, Any]:
-        """转换成可写入 task.json 的普通字典。"""
-        return {
+        """转换成可写入 task.json 的普通字典。
+
+        ``external_source_root`` 只在任务确实是外部源的镜像时写入；
+        普通任务保持原来的四个字段，旧版 task.json 也能直接打开。
+        """
+        payload = {
             "task_id": self.task_id,
             "name": self.name,
             "root": str(self.root),
             "created_at": self.created_at,
         }
+        if self.external_source_root:
+            payload["external_source_root"] = self.external_source_root
+        return payload
 
 
 @dataclass(frozen=True)
@@ -148,6 +159,7 @@ def create_task(
     name: str,
     *,
     task_id: str | None = None,
+    external_source_root: str | Path | None = None,
 ) -> Task:
     """在工作区根目录下创建任务文件夹和元数据。
 
@@ -155,6 +167,7 @@ def create_task(
         workspace_root: 存放所有任务的父目录。
         name: 显示给用户的任务名称。
         task_id: 可选任务标识；省略时自动生成。
+        external_source_root: 仅镜像外部任务时传入源目录绝对路径。
 
     Returns:
         已创建的任务。
@@ -170,11 +183,17 @@ def create_task(
     root.mkdir(parents=True)
     for directory in TASK_SUBDIRECTORIES:
         (root / directory).mkdir()
+    source = (
+        str(Path(external_source_root).expanduser().resolve())
+        if external_source_root is not None
+        else None
+    )
     task = Task(
         task_id=chosen_id,
         name=chosen_name,
         root=root,
         created_at=_now_iso(),
+        external_source_root=source,
     )
     _write_json(task.metadata_path, task.to_dict())
     _write_json(task.layer_registry_path, {"layers": []})
@@ -195,12 +214,109 @@ def open_task(task_dir: str | Path) -> Task:
         created_at = str(payload["created_at"])
     except KeyError as exc:
         raise ValueError(f"任务元数据缺少字段：{exc}") from exc
+    # 旧任务没有该字段，保持 None；镜像任务的源路径按绝对路径保存。
+    external_source_root = payload.get("external_source_root")
+    if external_source_root is not None and not isinstance(external_source_root, str):
+        raise ValueError(f"任务元数据字段 external_source_root 必须是字符串：{metadata_path}")
     return Task(
         task_id=task_id,
         name=name,
         root=folder.resolve(),
         created_at=created_at,
+        external_source_root=(
+            str(Path(external_source_root).expanduser().resolve())
+            if external_source_root and external_source_root.strip()
+            else None
+        ),
     )
+
+
+def _is_within(root: str | Path, candidate: str | Path) -> bool:
+    """判断 candidate 是否位于 root 之内（不含根本身）。"""
+    try:
+        relative = Path(candidate).expanduser().resolve().relative_to(
+            Path(root).expanduser().resolve()
+        )
+    except (OSError, ValueError):
+        return False
+    return relative != Path(".")
+
+
+def find_external_task_mirror(
+    workspace_root: str | Path,
+    source_task_dir: str | Path,
+) -> Task | None:
+    """在工作区里查找某个外部源目录已经建好的镜像任务。
+
+    只比较 ``task.json`` 里的 ``external_source_root``；同一绝对源路径始终
+    复用同一个镜像，避免每次打开都新建一套目录。
+    """
+    source = Path(source_task_dir).expanduser().resolve()
+    workspace = Path(workspace_root).expanduser().resolve()
+    if not workspace.is_dir():
+        return None
+    try:
+        children = sorted(workspace.iterdir(), key=lambda item: item.name)
+    except OSError:
+        return None
+    for child in children:
+        if not child.is_dir() or child.name.startswith("."):
+            continue
+        if not (child / TASK_METADATA_FILE).is_file():
+            continue
+        try:
+            task = open_task(child)
+        except (OSError, ValueError):
+            # 单个损坏的镜像不阻塞其它候选；真正打开时会再给出明确错误。
+            continue
+        if not task.external_source_root:
+            continue
+        if Path(task.external_source_root).expanduser().resolve() == source:
+            return task
+    return None
+
+
+def ensure_external_task_mirror(
+    workspace_root: str | Path,
+    source_task_dir: str | Path,
+    *,
+    name: str | None = None,
+) -> Task:
+    """为工作区外的已有任务建立或复用工作区镜像任务。
+
+    镜像使用新的工作区 ``task_id``，并在 ``task.json`` 里记录源目录绝对路径
+    ``external_source_root``。源目录只读：这里最多读取 ``task.json`` 和
+    ``layers.json``，绝不改写源上的任何文件。源上已有 ``layers.json`` 时复制
+    到镜像作为起点，之后所有写盘都只落在镜像。
+    """
+    source = Path(source_task_dir).expanduser().resolve()
+    workspace = Path(workspace_root).expanduser().resolve()
+    if not source.is_dir():
+        raise ValueError(f"外部任务目录不存在：{source}")
+    if not (source / TASK_METADATA_FILE).is_file():
+        raise ValueError(f"外部任务缺少 {TASK_METADATA_FILE}：{source}")
+    if source == workspace or _is_within(workspace, source):
+        raise ValueError(f"源任务在工作区内，不需要建立镜像：{source}")
+
+    existing = find_external_task_mirror(workspace, source)
+    if existing is not None:
+        return existing
+
+    source_task = open_task(source)
+    chosen_name = (name or source_task.name or source.name or "外部任务").strip() or "外部任务"
+    mirror = create_task(
+        workspace,
+        chosen_name,
+        external_source_root=source,
+    )
+    source_layers = source / LAYER_REGISTRY_FILE
+    if source_layers.is_file():
+        # 只读取并复制这一个注册表文件；源目录不会被写入或移动。
+        shutil.copyfile(source_layers, mirror.layer_registry_path)
+    # 首次建镜像时把源任务里的栅格按绝对路径登记进镜像 layers.json；
+    # 复用镜像时不再重扫源目录，之后所有清单变更都以镜像为准。
+    register_discovered_layers(mirror, extra_roots=[source])
+    return mirror
 
 
 def _load_layers(task: Task) -> list[Layer]:

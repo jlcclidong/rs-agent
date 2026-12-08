@@ -131,6 +131,8 @@ def _task_modules() -> dict[str, Any]:
                 "conversations": conversations_module,
                 "create_task": tasks_module.create_task,
                 "open_task": tasks_module.open_task,
+                "ensure_external_task_mirror": tasks_module.ensure_external_task_mirror,
+                "find_external_task_mirror": tasks_module.find_external_task_mirror,
                 "list_layers": tasks_module.list_layers,
                 "register_layer": tasks_module.register_layer,
                 "register_discovered_layers": tasks_module.register_discovered_layers,
@@ -201,8 +203,27 @@ def _root_within(workspace_root: Path, candidate: Path) -> bool:
 
 
 def _task_is_external(task_root: Path, workspace_root: Path) -> bool:
-    """工作区以外的任务只读打开，不补子目录，也不改写它的 layers.json。"""
+    """工作区以外的任务只能通过工作区镜像继续写入，源目录始终只读。"""
     return not _root_within(workspace_root, task_root)
+
+
+def _writable_task_root(task_root: Path, workspace_root: Path) -> Path:
+    """把误传的外部源路径改到已有镜像；没有镜像时拒绝写入。
+
+    正常路径下主进程拿到的已经是镜像 ``task.root``，这里只是防御：任何
+    ``/layer/register``、对话写入或开算都不允许直接落到工作区外的源目录。
+    """
+    if not _task_is_external(task_root, workspace_root):
+        return task_root
+    modules = _task_modules()
+    mirror = modules["find_external_task_mirror"](workspace_root, task_root)
+    if mirror is None:
+        raise RequestError(
+            "该任务在工作区外，尚未建立工作区镜像；请先打开或导入该任务，再登记图层或写入对话",
+            code="external_task_not_mirrored",
+            status=409,
+        )
+    return mirror.root
 
 
 def _task_root(payload: Mapping[str, Any]) -> Path:
@@ -369,8 +390,8 @@ def _task_open_payload(
     ``extra_roots`` 只用于「任意文件夹导入为任务」时登记源文件夹里的栅格；
     始终只写任务自己的 layers.json，不往源文件夹写任何东西。
 
-    ``read_only`` 用于工作区以外的任务：不补子目录，也不自动登记图层。
-    已有 ``layers.json`` 仍照常读取，缺失就视为空注册表，绝不在源目录新建。
+    ``read_only`` 保留给只需要查看任务、不补子目录的调用场景。工作区外的任务
+    打开时不会再用它：sidecar 总是先建立工作区镜像，再把镜像根返回给调用方。
     """
     modules = _task_modules()
     warnings: list[dict[str, str]] = []
@@ -418,22 +439,28 @@ def _open_workspace_task(payload: Mapping[str, Any]) -> dict[str, Any]:
     external = _task_is_external(task_root, workspace_root)
 
     def open_task() -> dict[str, Any]:
+        if external:
+            # 工作区外任务先建/复用镜像；响应和后续写盘都只指向镜像。
+            # 首次建镜像时会把源任务栅格登记到镜像 layers.json，源目录只读。
+            task = modules["ensure_external_task_mirror"](workspace_root, task_root)
+            return _task_open_payload(task, ensure_dirs=True, read_only=False)
         task = modules["open_task"](task_root)
-        return _task_open_payload(
-            task,
-            ensure_dirs=not external,
-            read_only=external,
-        )
+        return _task_open_payload(task)
 
     with _TASK_LOCK:
         result = _run_task_operation(open_task)
-    return {"ok": True, "external": external, **result}
+    response = {"ok": True, "external": external, **result}
+    if external:
+        # 告诉调用方来源仍在工作区外；可写 task_root 已经是上面的镜像。
+        response["external_source_root"] = result["task"].get("external_source_root") or str(task_root)
+    return response
 
 
 def _import_folder_task(payload: Mapping[str, Any]) -> dict[str, Any]:
     """把用户选中的任意文件夹带入为任务。
 
-    - 文件夹根已有 ``task.json``：按已有任务打开，不重复导入，也不改写 task.json；
+    - 文件夹根已有 ``task.json``：工作区内直接打开；工作区外先建/复用
+      工作区镜像再打开镜像，源目录始终只读，也不改写源 task.json；
     - 没有 ``task.json``：在应用工作区 ``create_task``，再用 ``extra_roots`` 只登记
       源文件夹里的栅格绝对路径。源文件夹不写 task.json、不建子目录、不复制原件。
     """
@@ -455,14 +482,19 @@ def _import_folder_task(payload: Mapping[str, Any]) -> dict[str, Any]:
     def import_or_open() -> dict[str, Any]:
         metadata_path = source_dir / modules["tasks"].TASK_METADATA_FILE
         if metadata_path.is_file():
-            task = modules["open_task"](source_dir)
             external = _task_is_external(source_dir, workspace_root)
-            result = _task_open_payload(
-                task,
-                ensure_dirs=not external,
-                read_only=external,
-            )
+            if external:
+                # 有 task.json 的外部任务同样走工作区镜像，不再只读打开源根。
+                task = modules["ensure_external_task_mirror"](workspace_root, source_dir)
+                result = _task_open_payload(task, ensure_dirs=True, read_only=False)
+            else:
+                task = modules["open_task"](source_dir)
+                result = _task_open_payload(task)
             result.update({"imported": False, "opened": True, "external": external})
+            if external:
+                result["external_source_root"] = (
+                    result["task"].get("external_source_root") or str(source_dir)
+                )
             return result
         chosen_name = (requested_name or source_dir.name or "导入任务").strip() or "导入任务"
         task = modules["create_task"](workspace_root, chosen_name)
@@ -486,7 +518,8 @@ def _import_folder_task(payload: Mapping[str, Any]) -> dict[str, Any]:
 
 def _create_conversation(payload: Mapping[str, Any]) -> dict[str, Any]:
     modules = _task_modules()
-    task_root = _task_root(payload)
+    workspace_root = _workspace_root(payload)
+    task_root = _writable_task_root(_task_root(payload), workspace_root)
     title = _optional_text(payload.get("title"), field="title")
     conversation_id = _optional_text(
         payload.get("conversation_id"), field="conversation_id"
@@ -546,7 +579,8 @@ def _get_conversation(payload: Mapping[str, Any]) -> dict[str, Any]:
 def _append_conversation_message(payload: Mapping[str, Any]) -> dict[str, Any]:
     """向指定对话追加一条可见文本消息，并返回刷新后的完整对话。"""
     modules = _task_modules()
-    task_root = _task_root(payload)
+    workspace_root = _workspace_root(payload)
+    task_root = _writable_task_root(_task_root(payload), workspace_root)
     conversation_id = payload.get("conversation_id")
     if not isinstance(conversation_id, str) or not conversation_id.strip():
         raise RequestError("conversation_id 必须是非空字符串")
@@ -578,7 +612,8 @@ def _agent_chat(payload: Mapping[str, Any]) -> dict[str, Any]:
     """
     modules = _task_modules()
     chat = _chat_modules()
-    task_root = _task_root(payload)
+    workspace_root = _workspace_root(payload)
+    task_root = _writable_task_root(_task_root(payload), workspace_root)
     conversation_id = payload.get("conversation_id")
     if not isinstance(conversation_id, str) or not conversation_id.strip():
         raise RequestError("conversation_id 必须是非空字符串")
@@ -658,7 +693,8 @@ def _list_task_layers(payload: Mapping[str, Any]) -> dict[str, Any]:
 def _register_task_layer(payload: Mapping[str, Any]) -> dict[str, Any]:
     """登记一景已有文件；路径已被登记时直接返回原图层，不重复追加。"""
     modules = _task_modules()
-    task_root = _task_root(payload)
+    workspace_root = _workspace_root(payload)
+    task_root = _writable_task_root(_task_root(payload), workspace_root)
     source = _resolve_path(payload.get("path"), field="path")
     display_name = _optional_text(payload.get("display_name"), field="display_name")
     role = _optional_text(payload.get("role"), field="role") or modules["tasks"].DEFAULT_LAYER_ROLE
