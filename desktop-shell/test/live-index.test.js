@@ -145,6 +145,7 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   const ndviResult = steps[5].snapshot;
   assert.equal(ndviResult.resultVisible, true, '确认后应有真实结果卡');
   assert.equal(ndviResult.resultIndex, 'ndvi');
+  assert.equal(ndviResult.resultCount, 1, '第一景算完应只有一张结果卡');
   assert.match(ndviResult.resultText, /已按确认的方案算完 NDVI/);
   assert.doesNotMatch(ndviResult.resultText, /评审示意/);
   assert.doesNotMatch(ndviResult.resultStatsText, /13,247,891/);
@@ -180,6 +181,18 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   assert.match(ndwiResult.resultText, /NDWI/);
   assert.equal(ndwiResult.resultSrcIsSample, false);
   assert.equal(ndwiResult.workingCount, 0);
+  assert.equal(ndwiResult.resultCount, 2, '第二次开算应追加结果卡，不能顶替第一张');
+  assert.deepEqual(
+    ndwiResult.resultCards.map((card) => card.indexKey),
+    ['ndvi', 'ndwi'],
+  );
+  assert.equal(
+    ndwiResult.resultCards[0].outputPath,
+    ndviResult.resultOutputPath,
+    '第一张结果卡的输出路径应保留',
+  );
+  assert.match(ndwiResult.liveText, /已按确认的方案算完 NDVI/);
+  assert.match(ndwiResult.liveText, /已按确认的方案算完 NDWI/);
   assert.ok(fs.existsSync(ndwiResult.resultOutputPath));
   assert.equal(
     path.dirname(ndwiResult.resultOutputPath),

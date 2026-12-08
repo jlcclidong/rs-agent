@@ -272,6 +272,8 @@ test('同一任务追加第二景不清结果与对话；确认开算后自动�
   assert.equal(afterSecondOpen.hasLiveResult, true, '追加第二景不得清掉真结果');
   assert.equal(afterSecondOpen.liveResultRetained, true);
   assert.equal(afterSecondOpen.resultVisible, true);
+  assert.equal(afterSecondOpen.resultCount, 1, '追加第二景不得删除或隐藏旧结果卡');
+  assert.equal(afterSecondOpen.resultOutputPath, afterResult.resultOutputPath);
   assert.equal(afterSecondOpen.currentConversationId, conversationId, '追加第二景不得清掉当前对话');
   assert.equal(afterSecondOpen.conversationItems.length, conversationCount);
   assert.equal(afterSecondOpen.liveText, afterResult.liveText, '追加第二景不得清空对话正文');

@@ -1542,6 +1542,13 @@ const PROBE_SNAPSHOT_JS = `(() => {
     resultText: result?.textContent || '',
     resultStatsText: result?.querySelector('[data-live-stats]')?.textContent || '',
     resultOutputPath: result?.dataset.outputPath || '',
+    resultCount: results.length,
+    resultCards: results.map((node, index) => ({
+      index,
+      indexKey: node.dataset.index || '',
+      outputPath: node.dataset.outputPath || '',
+      text: (node.textContent || '').slice(0, 120),
+    })),
     needsVisible: Boolean(need),
     needsReason: need?.dataset.reason || '',
     needsText: need?.textContent || '',

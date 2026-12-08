@@ -213,7 +213,10 @@
     const effectiveState = isOpenedView() ? 'opened' : currentState;
     document.querySelectorAll('[data-states], [data-index]').forEach((node) => {
       const stateOk = nodeMatchesState(node, effectiveState);
-      node.hidden = !stateOk || !matchesIndex(node);
+      // 结果卡是对话流里的历史记录：第二景开算、打开别的影像或换指数时
+      // 都要保留可回看，不能再按当前 indexMode 把它隐藏。
+      const isHistoryResult = node.hasAttribute('data-live-result');
+      node.hidden = !stateOk || (!isHistoryResult && !matchesIndex(node));
     });
 
     const failureNode = document.getElementById('openFailure');
@@ -4252,6 +4255,14 @@
       resultText: result?.textContent || '',
       resultStatsText: result?.querySelector('[data-live-stats]')?.textContent || '',
       resultOutputPath: result?.dataset.outputPath || '',
+      // 同一对话允许追加多张结果卡；result* 仍表示最新一张，这里另外暴露全部可见卡。
+      resultCount: results.length,
+      resultCards: results.map((node, index) => ({
+        index,
+        indexKey: node.dataset.index || '',
+        outputPath: node.dataset.outputPath || '',
+        text: (node.textContent || '').slice(0, 120),
+      })),
       resultResultsDir: liveResult?.resultsDir || '',
       resultPreviewPath: liveResult?.previewPath || '',
       resultPreviewPngPath: liveResult?.previewPngPath || '',
