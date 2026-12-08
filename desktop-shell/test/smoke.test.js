@@ -470,6 +470,7 @@ test('Electron 主进程、preload 与渲染脚本语法正确', () => {
     'src/sidecar.js',
     'renderer/states.js',
     'renderer/canvas-view.js',
+    'renderer/persist-cards-generation.js',
     'renderer/app.js',
   ]) {
     const result = spawnSync(process.execPath, ['--check', path.join(ROOT, file)], {

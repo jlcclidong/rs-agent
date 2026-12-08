@@ -158,6 +158,8 @@
   const SAMPLE_RESULT_SRC = 'assets/scene-ndvi.png';
   const SAMPLE_OVERVIEW_SRC = 'assets/overview-truecolor.png';
   const canvasViewApi = window.rsAgentCanvasView;
+  // 落盘代数与活结果缓存快照的纯逻辑放在可 require 的小模块里，便于 node:test 覆盖。
+  const persistCardsApi = window.rsAgentPersistCards;
   // 预览尺寸信息只用来诚实标注「预览 / 非原始分辨率」，不参与缩放计算。
   let previewNotice = null;
 
@@ -2087,8 +2089,8 @@
       }
       currentConversation = summary;
       expandedTaskIds.add(currentTask.task_id);
-      // 只清对话区里的方案/结果卡；openedRaster、liveResult 与右侧画布保持不动。
-      // 清之前把旧对话暂存到本任务缓存，切回旧对话时再挂回。
+      // 旧对话的活卡与 liveResult 先暂存；切回时再恢复该对话自己的结果，
+      // openedRaster 仍保持不动，避免新建对话误关当前影像。
       stashLiveConversation(previousConversationId);
       clearLiveConversation();
       resetMentions();
@@ -2447,6 +2449,12 @@
    * 只写发起任务的对话；切走后返回也不会把旧卡写进新任务。
    */
   async function persistConversationCards(options = {}) {
+    // 直接落盘立即作废所有未发出的定时快照，避免旧 cards 盖掉刚落盘的新结果卡。
+    if (persistCardsTimer) {
+      clearTimeout(persistCardsTimer);
+      persistCardsTimer = null;
+    }
+    persistCardsState.invalidate();
     const scope = options.scope || taskScope();
     const conversationId = options.conversationId
       || (options.conversation || currentConversation)?.conversation_id
@@ -2481,6 +2489,16 @@
   }
 
   let persistCardsTimer = null;
+  // 单调代数：直接落盘后前进，用来作废尚未发出的 250ms 快照。
+  const persistCardsState = persistCardsApi?.createPersistCardsState?.()
+    || { current: () => 0, invalidate: () => 0, isStale: () => false };
+
+  // 对话 id 是 hydrate 的硬绑定；缺省不传时保持旧的调用行为。
+  function conversationStillCurrent(conversationId) {
+    return Boolean(conversationId)
+      && persistCardsApi.conversationStillCurrent(conversationId, currentConversation);
+  }
+
   function schedulePersistConversationCards() {
     const scope = taskScope();
     const conversationId = currentConversation?.conversation_id || '';
@@ -2489,11 +2507,16 @@
     }
     // 立刻拍下这次改动对应的卡片，避免 250ms 内切走对话后把旧卡写进新对话。
     const cards = collectConversationCards();
+    const generation = persistCardsState.current();
     if (persistCardsTimer) {
       clearTimeout(persistCardsTimer);
     }
     persistCardsTimer = setTimeout(() => {
       persistCardsTimer = null;
+      // 这 250ms 内已有直接落盘（如结果卡补了来源快照），旧快照必须丢弃。
+      if (persistCardsState.isStale(generation)) {
+        return;
+      }
       void persistConversationCards({ scope, conversationId, cards });
     }, 250);
   }
@@ -2539,7 +2562,7 @@
     return plan;
   }
 
-  async function hydratePlanCard(card) {
+  async function hydratePlanCard(card, targetConversationId = '') {
     const plan = planFromCard(card);
     appendPlanCard(plan);
     // 角色行会在 metadata 缺失时懒加载；这里主动等齐，恢复后按钮状态立即正确。
@@ -2553,7 +2576,14 @@
     for (const filePath of paths) {
       if (!planSceneFor(plan, filePath)) {
         await ensurePlanScene(plan, filePath);
+        // 异步读文件头期间已切走对话：不得再改确认状态或重画角色行。
+        if (targetConversationId && !conversationStillCurrent(targetConversationId)) {
+          return null;
+        }
       }
+    }
+    if (targetConversationId && !conversationStillCurrent(targetConversationId)) {
+      return null;
     }
     // 签名在首次渲染时已按角色路径/波段固定，此时恢复确认不会又被清空。
     plan.gridResampleConfirmed = card?.gridResampleConfirmed === true;
@@ -2596,20 +2626,39 @@
    * 来源快照优先读 sourcePreviewPath；读不到才退回按 sourceLayerId 重新预览，
    * 绝不会拿结果图冒充来源侧。
    */
-  async function restoreLiveResultFromCard(card, plan) {
+  async function restoreLiveResultFromCard(card, plan, targetConversationId = '') {
+    // 每次异步等待后都确认目标对话仍是当前对话；切走后不得写全局结果或 DOM。
+    const stale = () => Boolean(targetConversationId)
+      && !conversationStillCurrent(targetConversationId);
     let resultDataUrl = await loadPreviewDataUrl(card?.previewPngPath);
+    if (stale()) {
+      return;
+    }
     if (!resultDataUrl) {
       const regeneratedResult = await regeneratePreview(card?.outputPath);
+      if (stale()) {
+        return;
+      }
       resultDataUrl = regeneratedResult?.previewDataUrl || '';
     }
     let sourceDataUrl = await loadPreviewDataUrl(card?.sourcePreviewPath);
+    if (stale()) {
+      return;
+    }
     let sourcePreviewPath = card?.sourcePreviewPath || '';
     if (!sourceDataUrl && card?.sourceLayerId) {
       const regeneratedSource = await regeneratePreview(card.sourceLayerId);
+      if (stale()) {
+        return;
+      }
       sourceDataUrl = regeneratedSource?.previewDataUrl || '';
       sourcePreviewPath = regeneratedSource?.preview?.previewPngPath
         || regeneratedSource?.preview?.previewPath
         || sourcePreviewPath;
+    }
+    // 真正写 liveResult 与画布前再校验一次，避免中途切走留下串话状态。
+    if (stale()) {
+      return;
     }
     const indexName = card?.indexName || plan?.definition?.name || '指数';
     liveResult = {
@@ -2689,7 +2738,9 @@
    */
   async function hydrateConversationCards(conversation) {
     const cards = Array.isArray(conversation?.cards) ? conversation.cards : [];
-    if (!cards.length) {
+    // 对话 id 是硬绑定；目标为空或异步等待期间已切走，都不能继续改 DOM。
+    const targetConversationId = conversation?.conversation_id || '';
+    if (!cards.length || !targetConversationId) {
       return false;
     }
     const scope = taskScope();
@@ -2698,17 +2749,27 @@
       if (!card || typeof card !== 'object' || scopeIsStale(scope)) {
         continue;
       }
+      if (!conversationStillCurrent(targetConversationId)) {
+        return false;
+      }
       if (card.type === 'plan') {
-        await hydratePlanCard(card);
+        const plan = await hydratePlanCard(card, targetConversationId);
+        // hydratePlanCard 返回 null 表示等元数据期间已经切走。
+        if (!plan || !conversationStillCurrent(targetConversationId)) {
+          return false;
+        }
       } else if (card.type === 'result') {
         const plan = pendingPlans.get(card.planId) || null;
         renderResultCardFromData(card, plan);
         lastResultCard = card;
       }
     }
-    if (lastResultCard) {
+    if (lastResultCard && conversationStillCurrent(targetConversationId)) {
       const plan = pendingPlans.get(lastResultCard.planId) || null;
-      await restoreLiveResultFromCard(lastResultCard, plan);
+      await restoreLiveResultFromCard(lastResultCard, plan, targetConversationId);
+      if (!conversationStillCurrent(targetConversationId)) {
+        return false;
+      }
     }
     return true;
   }
@@ -2737,7 +2798,9 @@
    * 「刚被清空的对话」误当成已缓存而跳过后续的磁盘历史重绘。
    */
   function stashLiveConversation(conversationId) {
-    const hasContent = Boolean(liveTranscript?.firstChild) || pendingPlans.size > 0;
+    const hasContent = Boolean(liveTranscript?.firstChild)
+      || pendingPlans.size > 0
+      || Boolean(liveResult);
     if (conversationId && liveTranscript && hasContent) {
       const fragment = document.createDocumentFragment();
       while (liveTranscript.firstChild) {
@@ -2747,11 +2810,21 @@
         fragment,
         pendingPlans: new Map(pendingPlans),
         planCounter,
+        // 切回要用自己的 liveResult，避免 A 的结果留给 B、对比时串话。
+        liveResult: persistCardsApi?.snapshotLiveResult
+          ? persistCardsApi.snapshotLiveResult(liveResult)
+          : null,
       });
     }
     // 无论是否命中缓存，当前活动流的方案引用都不能带到下一段对话。
     pendingPlans.clear();
     planCounter = 0;
+    // 全局结果属于刚切走的对话：清掉引用与对比标志，切回时再从缓存恢复。
+    liveResult = null;
+    liveCompare = false;
+    compareMode = 'split';
+    body.dataset.liveResultRetained = '';
+    updateLiveResultChrome();
   }
 
   /**
@@ -2780,6 +2853,50 @@
       pendingPlans.set(planId, plan);
     }
     planCounter = cached.planCounter;
+    // 切回要用自己的 liveResult，避免与另一段对话的对比串话。
+    const restoredResult = persistCardsApi?.reattachLiveResult
+      ? persistCardsApi.reattachLiveResult(cached.liveResult, pendingPlans)
+      : null;
+    liveResult = restoredResult;
+    liveCompare = false;
+    compareMode = 'split';
+    if (!restoredResult) {
+      // 切走时本来就没有结果：明确清空，不能沿用 B 的全局结果。
+      body.dataset.liveResultRetained = '';
+      return true;
+    }
+    body.dataset.liveResultRetained = 'true';
+    // 恢复该对话自己的结果画布与来源侧，避免 B 的图留在 A 上。
+    if (restoredResult.previewDataUrl) {
+      sceneResult.src = restoredResult.previewDataUrl;
+      sceneResult.alt = `${restoredResult.sourceName || '来源影像'} 的 ${restoredResult.indexName} 计算结果`;
+      if (liveResultThumb) {
+        liveResultThumb.src = restoredResult.previewDataUrl;
+      }
+      if (liveOverviewResultImg) {
+        liveOverviewResultImg.src = restoredResult.previewDataUrl;
+        liveOverviewResultImg.alt = `${restoredResult.sourceName || '来源影像'} 的 ${restoredResult.indexName} 结果总览`;
+      }
+    }
+    if (restoredResult.sourceLayerId) {
+      viewingRaster = {
+        sourcePath: restoredResult.sourceLayerId,
+        fileName: restoredResult.sourceName || baseName(restoredResult.sourceLayerId),
+        previewDataUrl: restoredResult.sourcePreviewDataUrl || '',
+        scene: planSceneFor(restoredResult.plan, restoredResult.sourceLayerId) || null,
+      };
+      body.classList.add('has-opened-raster');
+      body.dataset.openState = 'opened';
+      body.dataset.viewingSourcePath = restoredResult.sourceLayerId;
+    }
+    if (liveResultName) {
+      liveResultName.textContent = baseName(restoredResult.outputPath) || `${restoredResult.indexName} 结果`;
+    }
+    if (liveResultDesc) {
+      liveResultDesc.textContent = `${restoredResult.indexName}，Float32，NoData = −9999`;
+    }
+    updateLiveResultChrome();
+    applyStateVisibility();
     return true;
   }
 

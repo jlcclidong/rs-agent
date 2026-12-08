@@ -1,0 +1,105 @@
+'use strict';
+
+/**
+ * 对话卡片落盘与活结果缓存的纯逻辑。
+ *
+ * 渲染进程有两条硬约束：
+ * 1. 直接落盘（例如结果卡补上来源快照后）必须作废尚未触发的 250ms 定时快照，
+ *    否则迟到的旧 cards 会盖掉新结果；
+ * 2. 切换对话时，liveResult 属于原对话，不能让 B 读到 A 的结果而串话。
+ *
+ * 这里把判断抽成可 require 的小模块，node:test 可直接覆盖，不必再开隐藏窗。
+ */
+(function initPersistCardsGeneration(root) {
+  // 只缓存切回对话所需的最小字段；dataURL 仍只活在内存中。
+  const LIVE_RESULT_CACHE_FIELDS = [
+    'sourcePreviewDataUrl',
+    'sourcePreviewPath',
+    'sourceLayerId',
+    'sourceName',
+    'outputPath',
+    'previewPath',
+    'previewPngPath',
+    'previewMode',
+    'previewRamp',
+    'previewDataUrl',
+    'statistics',
+    'indexName',
+    'indexKey',
+    'resultsDir',
+    'completedAt',
+  ];
+
+  /** 只有明确的目标对话仍是当前对话时才允许继续异步恢复。 */
+  function conversationStillCurrent(conversationId, conversation) {
+    return Boolean(conversationId)
+      && (conversation?.conversation_id || '') === conversationId;
+  }
+
+  /**
+   * 单调代数：schedule 拍快照时记下 current，直接落盘时 invalidate；
+   * 定时器触发时 isStale 为真就丢弃这次旧快照。
+   */
+  function createPersistCardsState() {
+    let generation = 0;
+    return {
+      current() {
+        return generation;
+      },
+      invalidate() {
+        generation += 1;
+        return generation;
+      },
+      isStale(token) {
+        return token !== generation;
+      },
+    };
+  }
+
+  /**
+   * 把全局 liveResult 压成可放进 conversationLiveCache 的快照。
+   * plan 只记 id，restore 时从刚恢复的 pendingPlans 重新挂回，避免跨对话悬挂。
+   */
+  function snapshotLiveResult(liveResult) {
+    if (!liveResult) {
+      return null;
+    }
+    const snapshot = {};
+    for (const key of LIVE_RESULT_CACHE_FIELDS) {
+      snapshot[key] = liveResult[key];
+    }
+    snapshot.planId = liveResult.plan?.id || '';
+    return snapshot;
+  }
+
+  /** 从缓存快照恢复全局 liveResult，并把 plan 挂回当前对话的 pendingPlans。 */
+  function reattachLiveResult(snapshot, pendingPlans) {
+    if (!snapshot) {
+      return null;
+    }
+    const liveResult = {};
+    for (const key of LIVE_RESULT_CACHE_FIELDS) {
+      liveResult[key] = snapshot[key];
+    }
+    const planId = snapshot.planId || '';
+    liveResult.plan = planId && pendingPlans?.get
+      ? (pendingPlans.get(planId) || null)
+      : null;
+    return liveResult;
+  }
+
+  const api = {
+    LIVE_RESULT_CACHE_FIELDS,
+    conversationStillCurrent,
+    createPersistCardsState,
+    snapshotLiveResult,
+    reattachLiveResult,
+  };
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+  if (root) {
+    root.rsAgentPersistCards = api;
+  }
+})(typeof window !== 'undefined' ? window : null);

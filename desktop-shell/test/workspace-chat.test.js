@@ -259,7 +259,7 @@ test('隐藏窗：方案卡先于 LLM，非指数对话经 mock 真发并按对�
   assert.notEqual(second.currentConversationId, firstConversationId);
   assert.equal(second.currentConversationMessages.length, 0);
   assert.equal(second.openState, 'opened', '新对话不得清掉影像');
-  assert.equal(second.hasLiveResult, true, '新对话不得清掉结果');
+  assert.equal(second.hasLiveResult, false, '新对话不得沿用上一段对话的 liveResult');
   assert.equal(second.conversationItems.length, 2);
 
   // 回看第一段：消息从 sidecar/磁盘重新加载，并保留影像与结果。

@@ -130,12 +130,13 @@ test('隐藏窗：切到另一对话再切回，方案卡 / 结果卡仍在且�
   assert.equal(steps[8].computeRequests.length, 1, '只应计算一次');
   const third = steps[9].snapshot;
   assert.notEqual(third.currentConversationId, firstConversationId, '应已切到第三段');
+  assert.equal(third.hasLiveResult, false, '切到新对话后不能沿用上一段对话的 liveResult');
 
   // 结果卡与方案卡都要一起恢复；不能只剩纯文本历史。
   const restoredResult = steps[10].snapshot;
   assert.equal(restoredResult.currentConversationId, firstConversationId);
   assert.equal(restoredResult.resultVisible, true, '切回原对话后结果卡必须仍可见');
-  assert.equal(restoredResult.hasLiveResult, true);
+  assert.equal(restoredResult.hasLiveResult, true, '切回原对话后应恢复它自己的 liveResult');
   assert.equal(restoredResult.resultIndex, 'ndvi');
   assert.equal(restoredResult.planVisible, true, '结果卡所在对话的方案卡也应保留');
   assert.equal(steps[11].computeRequests.length, 1, '切回对话不能重复计算');

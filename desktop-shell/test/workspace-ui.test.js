@@ -125,8 +125,8 @@ test('隐藏窗：多个任务列出且展开只挂对话；无任务开影像�
   assert.equal(afterResult.resultSrcKind, 'data-url');
 
   const afterResultChat = steps[9].snapshot;
-  assert.equal(afterResultChat.hasLiveResult, true, '新对话不得清掉已有结果');
-  assert.equal(afterResultChat.resultPaneVisible, true);
+  assert.equal(afterResultChat.hasLiveResult, false, '新对话不得沿用上一段对话的 liveResult');
+  assert.equal(afterResultChat.resultPaneVisible, false);
   assert.equal(afterResultChat.openState, 'opened');
   assert.equal(afterResultChat.openedRasterPath, fixture);
   assert.equal(afterResultChat.conversationItems.length, 4);
