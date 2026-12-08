@@ -228,6 +228,69 @@ test('文件夹勾选两幅进入独立分屏/滑动对比；退出后勾选保�
   assert.notEqual(canvasSplit.folderCompareLeftPreview, canvasSplit.folderCompareRightPreview);
 });
 
+test('两景对比中点「与来源对比」一次进入来源对比，不在半态停住', {
+  timeout: 240000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-folder-cmp-toggle-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const taskRoot = seedTask(workspaceRoot, '两景转来源对比任务', 'task-folder-toggle');
+
+  // 左景先开算得到 liveResult；右景只参与两景对比，保证左右预览不同。
+  const left = createReflectanceFixture(path.join(taskRoot, 'input', 'source-scene.tif'));
+  const right = createFixtureGeoTiff(path.join(taskRoot, 'input', 'other-scene.tif'));
+
+  const run = await runWorkspace([
+    { type: 'workspace' },
+    { type: 'taskSelect', taskId: 'task-folder-toggle' },
+    { type: 'open', path: left },
+    { type: 'intent', text: '看看植被情况' },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
+    { type: 'confirm' },
+    { type: 'folderList' },
+    { type: 'folderCompareToggle', path: left },
+    { type: 'folderCompareToggle', path: right },
+    { type: 'folderCompareEnter' },
+    // 只触发一次命令入口；命令与结果卡按钮共用 toggleCompare。
+    { type: 'command', command: 'compare-source' },
+  ], { workspaceRoot });
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+  const steps = run.payload.steps;
+  assertNoStepError(steps);
+  assert.equal(steps.length, 11);
+
+  const computed = steps[5].snapshot;
+  assert.equal(computed.resultVisible, true, '确认后应得到真实结果');
+  assert.equal(computed.sourceSnapshotAvailable, true, '结果写入时应冻结来源快视图');
+  assert.equal(computed.compareActive, false);
+
+  const entered = steps[9];
+  assert.equal(entered.ok, true, `进入两景对比失败：${JSON.stringify(entered)}`);
+  const folder = entered.snapshot;
+  assert.equal(folder.folderCompareActive, true);
+  assert.equal(folder.compareActive, true);
+  assert.equal(folder.compareMode, 'split');
+  assert.equal(folder.liveResultRetained, true, '进入两景对比不应清掉 liveResult');
+  assert.deepEqual(folder.folderCompareSelection, [left, right]);
+
+  const switched = steps[10].snapshot;
+  // snapshot 没有单独的 liveCompare 字段：来源对比已进 = compareActive 为真、
+  // 两景对比已退、且来源侧使用结果写入时冻结的快照。
+  assert.equal(switched.folderCompareActive, false, '一次命令就应退出两景对比');
+  assert.equal(switched.compareActive, true, '同一次命令应进入来源对比');
+  assert.equal(switched.compareMode, 'split');
+  assert.equal(switched.split, true);
+  assert.equal(switched.swipe, false);
+  assert.equal(switched.sourcePaneUsesSnapshot, true, '来源侧应使用结果写入时的快照');
+  assert.equal(switched.sourcePaneMatchesResult, false);
+  assert.equal(switched.resultPaneVisible, true);
+  assert.equal(switched.liveResultRetained, true, '切换对比不应清掉 liveResult');
+  assert.deepEqual(switched.folderCompareSelection, [left, right], '退出两景对比后勾选应保留');
+  assert.equal(switched.compareBtnDisabled, false, '退出两景对比后「与来源对比」入口恢复可用');
+  assert.equal(switched.compareBtnText, '退出对比');
+  assert.match(switched.toastText, /已进入分屏核对/);
+});
+
 test('两景网格不同先说明再确认；CRS 不同明确拒绝并保留勾选', {
   timeout: 240000,
 }, async (t) => {

@@ -498,6 +498,10 @@
   }
 
   function toggleCompare(mode = compareMode) {
+    // 两景对比中点「与来源对比」应一次进入来源对比，不要停在只退出。
+    if (folderCompareActive()) {
+      return enterCompare(mode);
+    }
     return compareIsActive() ? exitCompare() : enterCompare(mode);
   }
 
