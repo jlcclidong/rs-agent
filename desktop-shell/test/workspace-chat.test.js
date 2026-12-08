@@ -62,7 +62,7 @@ function listTifs(directory) {
   return found;
 }
 
-function startMockOpenAI(reply) {
+function startMockOpenAI(reply, options = {}) {
   const requests = [];
   const server = http.createServer((req, res) => {
     let body = '';
@@ -78,6 +78,21 @@ function startMockOpenAI(reply) {
         payload = {};
       }
       requests.push({ url: req.url, payload });
+      if (options.fail) {
+        const error = JSON.stringify({
+          error: {
+            message: 'mock upstream failure',
+            type: 'server_error',
+            code: 'mock_failure',
+          },
+        });
+        res.writeHead(500, {
+          'Content-Type': 'application/json',
+          'Content-Length': Buffer.byteLength(error),
+        });
+        res.end(error);
+        return;
+      }
       if (String(payload.model || '').includes(':')) {
         // 与真实接口一致：带提供方前缀的标识会被拒绝，钉住去前缀行为。
         const error = JSON.stringify({
@@ -451,6 +466,113 @@ test('隐藏窗：@ 候选来自当前任务真实文件，芯片可移除，发
   assert.match(chat.liveText, /mock 回复：已收到 @ 引用的文件/);
   assert.equal(chat.openState, 'opened');
   assert.equal(chat.hasLiveResult, true);
+});
+
+test('隐藏窗：普通对话成功后，方案卡与结果卡仍留在对话流且可确认开算', {
+  timeout: 240000,
+}, async (t) => {
+  const mock = await startMockOpenAI('mock 回复：普通聊天只追加文本，不清掉已有的卡。');
+  t.after(() => mock.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-p1-4-fixture-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fixture = createReflectanceFixture(path.join(dir, 'plan-persist.tif'));
+
+  const run = await runWorkspace([
+    { type: 'taskCreate', name: '保卡任务' },
+    { type: 'open', path: fixture },
+    { type: 'submitComposer', text: '算 NDVI' },
+    { type: 'chatInfo' },
+    { type: 'computeInfo' },
+    { type: 'submitComposer', text: '请说明这个任务适合做什么' },
+    { type: 'chatInfo' },
+    { type: 'computeInfo' },
+    { type: 'confirm' },
+    { type: 'computeInfo' },
+    { type: 'submitComposer', text: '请解读刚才的结果' },
+    { type: 'chatInfo' },
+    { type: 'computeInfo' },
+  ], { env: mockEnv(mock.url) });
+  t.after(() => fs.rmSync(run.base, { recursive: true, force: true }));
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const steps = run.payload.steps;
+  const plan = steps[2].snapshot;
+  assert.equal(plan.planVisible, true);
+  assert.equal(plan.planIndex, 'ndvi');
+  assert.equal(plan.planConfirmDisabled, false, '方案卡角色齐全时应可直接开算');
+  assert.equal(steps[3].chatRequests.length, 0, '指数意图不能先打模型');
+  assert.equal(steps[4].computeRequests.length, 0, '确认前不能计算');
+
+  // 普通聊天成功后：方案卡仍在 DOM、确认仍绑定原 plan，回复可见。
+  const afterChat = steps[5].snapshot;
+  assert.equal(steps[6].chatRequests.length, 1);
+  assert.equal(afterChat.planVisible, true, '普通对话不能清掉方案卡');
+  assert.equal(afterChat.planIndex, 'ndvi');
+  assert.equal(afterChat.planConfirmDisabled, false, '确认按钮仍应可用');
+  assert.match(afterChat.planButton, /按 NDVI 开算/);
+  assert.equal(afterChat.resultVisible, false);
+  assert.equal(afterChat.workingCount, 0, '回复后「工作中」不能残留');
+  assert.match(afterChat.liveText, /mock 回复：普通聊天只追加文本/);
+  assert.equal(steps[7].computeRequests.length, 0, '普通聊天不能触发计算');
+
+  // 仍能点原方案卡确认开算，证明 pendingPlans 没被清掉。
+  const confirmed = steps[8].snapshot;
+  assert.equal(confirmed.resultVisible, true, '普通聊天后确认开算应写出真实结果卡');
+  assert.equal(confirmed.hasLiveResult, true);
+  assert.equal(confirmed.resultIndex, 'ndvi');
+  assert.equal(steps[9].computeRequests.length, 1);
+  assert.equal(steps[9].computeRequests[0].index, 'ndvi');
+
+  // 有结果卡后再发普通聊天：结果卡不能只留在 liveResult 对象里。
+  const afterResultChat = steps[10].snapshot;
+  assert.equal(steps[11].chatRequests.length, 2);
+  assert.equal(afterResultChat.resultVisible, true, '普通对话不能清掉结果卡');
+  assert.equal(afterResultChat.resultIndex, 'ndvi');
+  assert.equal(afterResultChat.hasLiveResult, true);
+  assert.equal(afterResultChat.planVisible, true, '方案卡也应继续留在对话流');
+  assert.match(afterResultChat.liveText, /mock 回复：普通聊天只追加文本/);
+  assert.equal(afterResultChat.workingCount, 0);
+  assert.equal(steps[12].computeRequests.length, 1, '普通聊天不能重复计算');
+});
+
+test('隐藏窗：模型请求失败并重载历史时，也不清掉方案卡与待确认方案', {
+  timeout: 240000,
+}, async (t) => {
+  const mock = await startMockOpenAI('', { fail: true });
+  t.after(() => mock.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-p1-4-fail-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fixture = createReflectanceFixture(path.join(dir, 'plan-fail.tif'));
+
+  const run = await runWorkspace([
+    { type: 'taskCreate', name: '失败保卡任务' },
+    { type: 'open', path: fixture },
+    { type: 'submitComposer', text: '算 NDVI' },
+    { type: 'submitComposer', text: '这次模型会失败' },
+    { type: 'chatInfo' },
+    { type: 'workspace' },
+    { type: 'confirm' },
+    { type: 'computeInfo' },
+  ], { env: mockEnv(mock.url) });
+  t.after(() => fs.rmSync(run.base, { recursive: true, force: true }));
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const steps = run.payload.steps;
+  assert.equal(steps[2].snapshot.planVisible, true);
+  const failed = steps[5].snapshot;
+  assert.equal(steps[4].chatRequests.length, 1, '失败请求也应先真发到模型');
+  assert.equal(failed.planVisible, true, '失败重载不能清掉方案卡');
+  assert.equal(failed.planIndex, 'ndvi');
+  assert.equal(failed.planConfirmDisabled, false, '失败后确认按钮仍应可用');
+  assert.equal(failed.resultVisible, false);
+  assert.equal(failed.workingCount, 0, '失败后「工作中」不能残留');
+  assert.match(failed.liveText, /这次模型会失败/, '用户气泡应在失败重载后仍可见');
+
+  // 磁盘历史重载没有清 pendingPlans，原方案卡仍能确认开算。
+  const confirmed = steps[6].snapshot;
+  assert.equal(confirmed.resultVisible, true, '失败后仍可用原方案卡开算');
+  assert.equal(steps[7].computeRequests.length, 1);
+  assert.equal(steps[7].computeRequests[0].index, 'ndvi');
 });
 
 test('隐藏窗：隔离重启后对话列表与真历史仍在', {

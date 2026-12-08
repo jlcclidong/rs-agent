@@ -2261,6 +2261,28 @@
     planCounter = 0;
   }
 
+  /**
+   * 对话流里是否还有活卡。
+   *
+   * 普通聊天只追加文本气泡，不能整段重绘；失败重载也要先看这里，
+   * 有卡时跳过 renderConversation，保住 pendingPlans 与确认按钮绑定。
+   */
+  function liveConversationHasCards() {
+    return Boolean(liveTranscript?.querySelector(
+      '[data-live-plan], [data-live-result], [data-live-needs]',
+    ));
+  }
+
+  function lastAssistantMessageContent(conversation) {
+    const messages = Array.isArray(conversation?.messages) ? conversation.messages : [];
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index]?.role === 'assistant') {
+        return String(messages[index].content || '');
+      }
+    }
+    return '';
+  }
+
   function makeNode(tag, className, text) {
     const node = document.createElement(tag);
     if (className) {
@@ -3991,6 +4013,7 @@
       }
       if (!response?.ok) {
         showToast(response?.message || '对话请求失败');
+        removeNode(working);
         // 失败时仍以磁盘历史为准（用户消息已由 sidecar 先写入）。
         try {
           const reloaded = await bridge.getConversation(
@@ -4001,18 +4024,28 @@
             return false;
           }
           if (reloaded?.ok) {
+            // 整段重绘会清掉活卡和 pendingPlans；对话流里还有卡时只更新
+            // 文本气泡的历史摘要，不动卡与确认按钮的绑定。
+            const hasLiveCards = liveConversationHasCards();
             updateConversationSummary(reloaded.conversation);
-            renderConversation(reloaded.conversation);
-          } else {
-            removeNode(working);
+            if (!hasLiveCards) {
+              renderConversation(reloaded.conversation);
+            }
           }
         } catch {
-          removeNode(working);
+          // 重载失败也保留已插入的用户气泡与活卡。
         }
         return false;
       }
+      // 普通聊天只追加这一问一答，不整段重绘：已有方案卡 / 结果卡 / 停问卡
+      // 必须留在对话流里，pendingPlans 也保持原样，确认仍绑定原方案。
+      removeNode(working);
+      const reply = (typeof response.reply === 'string' ? response.reply.trim() : '')
+        || lastAssistantMessageContent(response.conversation);
       updateConversationSummary(response.conversation);
-      renderConversation(response.conversation);
+      if (reply) {
+        appendLiveGuidance(reply);
+      }
       return true;
     } catch (error) {
       removeNode(working);
