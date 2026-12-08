@@ -563,6 +563,63 @@ def test_preview_can_also_return_displayable_png(
     assert "preview_png_path" not in legacy
 
 
+def test_preview_single_band_ramp_returns_pseudocolor_pixels(
+    sidecar: dict[str, Any], tmp_path: Path
+) -> None:
+    """结果快视图传 ramp 时应返回真正的 RGB 伪彩 PNG，而不是灰度贴色条。"""
+    source = tmp_path / "index-single.tif"
+    gradient = np.linspace(0.0, 1.0, 120 * 160, dtype=np.float32).reshape(1, 120, 160)
+    write_tif(source, gradient)
+
+    status, payload = _request(
+        sidecar["port"],
+        "POST",
+        "/preview",
+        {
+            "source_path": str(source),
+            "max_size": 80,
+            "bands": [1],
+            "ramp": "vegetation",
+            "results_dir": str(tmp_path / "ramp-previews"),
+            "png": True,
+        },
+    )
+    assert status == 200, payload
+    assert payload["ok"] is True
+    assert payload["mode"] == "pseudocolor"
+    assert payload["ramp"] == "vegetation"
+    assert payload["bands"] == [1]
+
+    preview_path = Path(payload["preview_path"])
+    assert preview_path.is_file()
+    with rasterio.open(preview_path) as dataset:
+        assert dataset.count == 3, "伪彩预览 GeoTIFF 应是三通道 RGB"
+        data = dataset.read()
+    assert data.shape == (3, payload["height"], payload["width"])
+    # vegetation 色带高值偏绿：末行末列 G 明显大于首行首列。
+    assert int(data[1, -1, -1]) > int(data[1, 0, 0]) + 50
+
+    png = Path(payload["preview_png_path"])
+    assert png.is_file()
+    assert png.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+
+    # 不传 ramp 时仍保持旧灰度行为。
+    status, gray = _request(
+        sidecar["port"],
+        "POST",
+        "/preview",
+        {
+            "source_path": str(source),
+            "max_size": 80,
+            "bands": [1],
+            "results_dir": str(tmp_path / "gray-previews"),
+        },
+    )
+    assert status == 200, gray
+    assert gray["mode"] == "gray"
+    assert gray["ramp"] is None
+
+
 def test_layer_list_reads_task_dirs_and_register_appends_without_copying(
     sidecar: dict[str, Any], tmp_path: Path
 ) -> None:

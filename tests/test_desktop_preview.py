@@ -124,6 +124,45 @@ def test_preview_stretch_ignores_nodata(tmp_path: Path) -> None:
     assert preview.array.max() > 0
 
 
+def test_preview_single_band_ramp_colors_pixels(tmp_path: Path) -> None:
+    """单波段结果快视图按 ramp 上色：是真正的 RGB 像素，不是灰度加色条。"""
+    path = tmp_path / "index.tif"
+    gradient = np.linspace(0.0, 1.0, 200 * 200, dtype=np.float32).reshape(1, 200, 200)
+    write_tif(path, gradient)
+
+    preview = build_preview(path, max_size=100, bands=(1,), ramp="vegetation")
+
+    assert preview.mode == "pseudocolor"
+    assert preview.ramp == "vegetation"
+    assert preview.is_color is True
+    assert preview.array.dtype == np.uint8
+    assert preview.array.shape == (preview.height, preview.width, 3)
+
+    # vegetation 色带低值是棕绿、高值是亮绿：高值 G 明显更大，R/B 反而下降。
+    low = preview.array[0, 0]
+    high = preview.array[-1, -1]
+    assert int(high[1]) > int(low[1]) + 50, "高植被像素应明显偏绿"
+    assert int(high[0]) < int(low[0])
+    assert int(high[2]) < int(low[2])
+
+
+def test_preview_ramp_default_and_grayscale_keep_gray(tmp_path: Path) -> None:
+    """缺省 ramp 与显式 grayscale 都必须保持原来的二维灰度数组。"""
+    path = tmp_path / "single-gray.tif"
+    data = np.linspace(10, 500, 80 * 90, dtype=np.float32).reshape(1, 80, 90)
+    write_tif(path, data)
+
+    default_preview = build_preview(path, max_size=64, bands=(1,))
+    gray_preview = build_preview(path, max_size=64, bands=(1,), ramp="grayscale")
+
+    assert default_preview.mode == "gray"
+    assert default_preview.ramp is None
+    assert default_preview.array.shape == (default_preview.height, default_preview.width)
+    assert gray_preview.mode == "gray"
+    assert gray_preview.ramp is None
+    np.testing.assert_array_equal(gray_preview.array, default_preview.array)
+
+
 def test_preview_rejects_bad_band_and_missing_file(tmp_path: Path) -> None:
     """越界波段与不存在的文件都应给出可捕获的 PreviewError。"""
     path = tmp_path / "single.tif"

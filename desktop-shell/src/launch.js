@@ -108,6 +108,10 @@ function runOnce(options) {
 
     child.stdout?.on('data', (chunk) => onData(stdout, chunk));
     child.stderr?.on('data', (chunk) => onData(stderr, chunk));
+    // 子进程输出按 UTF-8 解码。否则一个汉字可能被切在两个 Buffer 之间，
+    // String(chunk) 逐块解码会把它变成 U+FFFD，隐藏窗验收读到的中文就不稳定。
+    child.stdout?.setEncoding?.('utf8');
+    child.stderr?.setEncoding?.('utf8');
 
     child.once('error', (error) => {
       logger.error(`[launch] Electron 进程错误：${error.message}`);

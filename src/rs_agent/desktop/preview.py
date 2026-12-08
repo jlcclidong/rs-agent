@@ -5,6 +5,7 @@
 * 始终通过 ``out_shape`` 让 rasterio 按目标尺寸降采样，优先利用已有的金字塔；
 * 绝不把整幅影像读进内存；
 * 按所选波段做灰度或 RGB 合成，默认使用线性 2–98% 分位拉伸；
+* 单波段传入 ramp 时按色带查表上色，直接产出伪彩色 RGB 像素；
 * 统计时排除 NoData 和 NaN，避免异常值把画面拉黑。
 
 读取失败统一抛出 ``PreviewError``（``ValueError`` 的子类），供窗口层捕获。
@@ -26,10 +27,36 @@ from rasterio.transform import Affine
 # Sentinel-2 整景，且 build_preview 只按目标尺寸读取，不整幅读入内存。
 DEFAULT_MAX_SIZE = 2048
 DEFAULT_PERCENTILES = (2.0, 98.0)
+# 与 rs_algorithms.display.ramp_color 支持的伪彩 ramp 保持一致。
+_PSEUDOCOLOR_RAMPS = ("vegetation", "water", "heat")
 
 
 class PreviewError(ValueError):
     """快视图无法读取或生成时抛出的可捕获错误。"""
+
+
+def _normalize_ramp(ramp: str | None) -> str | None:
+    """把界面传入的 ramp 归一化；空值和 grayscale 表示继续用灰度。"""
+    if ramp is None:
+        return None
+    name = str(ramp).strip().lower()
+    if not name or name == "grayscale":
+        return None
+    if name not in _PSEUDOCOLOR_RAMPS:
+        raise PreviewError(
+            f"未知伪彩色 ramp：{ramp}（可选 {'、'.join(_PSEUDOCOLOR_RAMPS)}）"
+        )
+    return name
+
+
+def _ramp_lut(ramp: str) -> np.ndarray:
+    """把 ramp_color 的 256 级颜色固化成查找表，避免逐像元调用 Python。"""
+    # 延迟导入：preview 只做文件读取，只有真正上色时才需要算法层的色带定义。
+    from rs_algorithms.display import ramp_color  # noqa: PLC0415
+
+    return np.array(
+        [ramp_color(ramp, index / 255.0) for index in range(256)], dtype=np.uint8
+    )
 
 
 def describe_bands(bands: Sequence[int]) -> str:
@@ -110,6 +137,7 @@ class Preview:
     crs: object | None
     nodata: float | None
     overview_level: int
+    ramp: str | None = None
 
     @property
     def scale(self) -> float:
@@ -118,8 +146,8 @@ class Preview:
 
     @property
     def is_color(self) -> bool:
-        """是否为三波段 RGB 快视图。"""
-        return self.mode == "rgb"
+        """是否为三通道 RGB 或单波段伪彩色快视图。"""
+        return self.mode in ("rgb", "pseudocolor")
 
     @property
     def band_text(self) -> str:
@@ -160,6 +188,7 @@ def build_preview(
     max_size: int = DEFAULT_MAX_SIZE,
     bands: Sequence[int] | None = None,
     percentiles: tuple[float, float] = DEFAULT_PERCENTILES,
+    ramp: str | None = None,
 ) -> Preview:
     """从 GeoTIFF 生成指定尺寸的快视图。
 
@@ -169,12 +198,16 @@ def build_preview(
         bands: 1 个或 3 个从 1 开始的波段号；省略时单波段取 B1，
             多波段优先取 B1-B2-B3。
         percentiles: 线性拉伸使用的低、高分位数。
+        ramp: 单波段伪彩色名称（vegetation/water/heat）；省略或
+            ``grayscale`` 时保持原来的灰度行为。三波段合成时忽略。
 
     Raises:
-        PreviewError: 文件无法打开、波段号非法或读取失败。
+        PreviewError: 文件无法打开、波段号非法、ramp 未知或读取失败。
     """
     if max_size < 16:
         raise ValueError("快视图目标尺寸不能小于 16 像素")
+    active_ramp = _normalize_ramp(ramp)
+    ramp_lut = _ramp_lut(active_ramp) if active_ramp else None
     source = Path(path).expanduser()
     try:
         with rasterio.open(source) as dataset:
@@ -216,11 +249,21 @@ def build_preview(
                 limits.append(limit)
 
             if len(planes) == 1:
-                array = planes[0]
-                mode = "gray"
+                if ramp_lut is not None:
+                    # 对拉伸后的灰度平面查表上色；NoData 保持黑色，避免伪装成低值。
+                    array = ramp_lut[planes[0]]
+                    array[~valid] = 0
+                    mode = "pseudocolor"
+                    applied_ramp = active_ramp
+                else:
+                    array = planes[0]
+                    mode = "gray"
+                    applied_ramp = None
             elif len(planes) == 3:
                 array = np.stack(planes, axis=-1)
                 mode = "rgb"
+                # 三波段是真彩/假彩色合成，忽略单波段 ramp，也不在响应里冒充伪彩。
+                applied_ramp = None
             else:  # pragma: no cover - _resolve_bands 已限制为 1 或 3
                 raise PreviewError("快视图只支持单波段或三波段合成")
 
@@ -253,6 +296,7 @@ def build_preview(
                 crs=dataset.crs,
                 nodata=None if dataset.nodata is None else float(dataset.nodata),
                 overview_level=overview_level,
+                ramp=applied_ramp,
             )
     except PreviewError:
         raise

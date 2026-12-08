@@ -1413,6 +1413,11 @@ def _preview(payload: Mapping[str, Any]) -> dict[str, Any]:
     )
     if percentiles[0] > percentiles[1]:
         raise RequestError("percentiles 的低分位不能大于高分位")
+    ramp = payload.get("ramp")
+    if ramp is not None and not isinstance(ramp, str):
+        raise RequestError("ramp 必须是字符串")
+    if isinstance(ramp, str):
+        ramp = ramp.strip().lower() or None
 
     output_path = _optional_path(payload.get("output_path"), field="output_path")
     results_dir = _optional_path(payload.get("results_dir"), field="results_dir")
@@ -1432,6 +1437,7 @@ def _preview(payload: Mapping[str, Any]) -> dict[str, Any]:
             max_size=max_size,
             bands=bands,
             percentiles=percentiles,
+            ramp=ramp,
         )
         written = modules["write_preview_geotiff"](preview, output_path)
     except modules["PreviewError"] as exc:
@@ -1447,6 +1453,7 @@ def _preview(payload: Mapping[str, Any]) -> dict[str, Any]:
         "height": preview.height,
         "bands": list(preview.bands),
         "mode": preview.mode,
+        "ramp": preview.ramp,
         "percentiles": list(preview.percentiles),
         "stretch_limits": [list(item) for item in preview.stretch_limits],
         "overview_level": preview.overview_level,

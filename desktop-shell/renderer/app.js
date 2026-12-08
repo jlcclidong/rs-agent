@@ -6,6 +6,12 @@
   const intentApi = window.rsAgentIntent;
   const STATES = stateApi.STATES;
   const LABELS = stateApi.LABELS;
+  // 结果快视图的色带名转成用户能看懂的中文；新 ramp 回退显示原始名。
+  const RAMP_LABELS = {
+    vegetation: '植被',
+    water: '水体',
+    heat: '热力',
+  };
 
   const body = document.body;
   const inspect = document.getElementById('inspect');
@@ -2335,11 +2341,18 @@
       ? `${meta.width} × ${meta.height}`
       : `${preview.sourceWidth || '?'} × ${preview.sourceHeight || '?'}`;
     const bands = Array.isArray(preview.bands) ? preview.bands : [];
-    const bandText = bands.length === 3
-      ? `真彩 · ${bands.map((band) => `B${band}`).join('/')}`
-      : bands.length === 1
-        ? `灰度 · B${bands[0]}`
-        : '快视图';
+    const ramp = typeof preview.ramp === 'string' ? preview.ramp : '';
+    // 单波段但带 ramp 的结果快视图已经是伪彩色像素，不能再写「灰度 · B1」。
+    const isPseudocolor = bands.length === 1
+      && Boolean(ramp)
+      && (preview.mode === 'pseudocolor' || preview.mode === 'rgb');
+    const bandText = isPseudocolor
+      ? `伪彩色 · ${RAMP_LABELS[ramp] || ramp}`
+      : bands.length === 3
+        ? `真彩 · ${bands.map((band) => `B${band}`).join('/')}`
+        : bands.length === 1
+          ? `灰度 · B${bands[0]}`
+          : '快视图';
     return {
       crsText,
       resolution,
@@ -3963,6 +3976,8 @@
       resultsDir: response.results_dir || '',
       previewPath: response.preview?.previewPath || '',
       previewPngPath: response.preview?.previewPngPath || '',
+      previewMode: response.preview?.mode || '',
+      previewRamp: response.preview?.ramp || '',
       previewDataUrl: response.previewDataUrl || '',
       // A+B 快照：对比来源只读这一份，不读当前 openedRaster / viewingRaster。
       sourceLayerId: sourceSnapshot.sourceLayerId,
@@ -4458,6 +4473,9 @@
       resultResultsDir: liveResult?.resultsDir || '',
       resultPreviewPath: liveResult?.previewPath || '',
       resultPreviewPngPath: liveResult?.previewPngPath || '',
+      resultPreviewMode: liveResult?.previewMode || '',
+      resultPreviewRamp: liveResult?.previewRamp || '',
+      liveDisplayChip: liveDisplayChip?.textContent || '',
       needsVisible: Boolean(need),
       needsReason: need?.dataset.reason || '',
       needsText: need?.textContent || '',

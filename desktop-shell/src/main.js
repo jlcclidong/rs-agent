@@ -16,6 +16,7 @@ const {
   safeConfigErrorMessage,
 } = require('./model-config');
 const { STATES, DEFAULT_STATE } = require('../renderer/states');
+const { resultPreviewRamp } = require('./result-preview-ramp');
 
 const INDEX_HTML = path.join(__dirname, '..', 'renderer', 'index.html');
 const PRELOAD_JS = path.join(__dirname, 'preload.js');
@@ -640,6 +641,7 @@ async function buildRasterPreview(absolute) {
       height: preview.height,
       bands: preview.bands,
       mode: preview.mode,
+      ramp: preview.ramp ?? null,
       percentiles: preview.percentiles,
       stretchLimits: preview.stretch_limits,
     },
@@ -1040,6 +1042,8 @@ async function handleComputeIndex(request = {}) {
           results_dir: previewDir,
           max_size: PREVIEW_MAX_SIZE,
           png: true,
+          // 结果快视图按指数上伪彩：NDVI/EVI/SAVI 用植被色带，NDWI 用水体色带。
+          ramp: resultPreviewRamp(indexKey),
         },
         { timeout: PREVIEW_TIMEOUT_MS },
       );
@@ -1097,6 +1101,7 @@ async function handleComputeIndex(request = {}) {
         height: preview.height,
         bands: preview.bands,
         mode: preview.mode,
+        ramp: preview.ramp ?? null,
         percentiles: preview.percentiles,
         stretchLimits: preview.stretch_limits,
       },

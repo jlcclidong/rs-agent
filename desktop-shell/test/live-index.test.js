@@ -157,6 +157,14 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   assert.equal(ndviResult.reviewFlagVisible, false, '真实结果不能被标成评审示意');
   assert.match(ndviResult.statusText, /已完成本地 NDVI 计算/, '真算完成后状态栏才写已完成计算');
   assert.doesNotMatch(ndviResult.statusText, /评审示意/, '真实结果不能写成评审示意');
+  assert.equal(
+    ndviResult.resultPreviewMode,
+    'pseudocolor',
+    'NDVI 结果快视图必须是伪彩色像素，不是灰度图',
+  );
+  assert.equal(ndviResult.resultPreviewRamp, 'vegetation', 'NDVI 应使用植被色带');
+  assert.match(ndviResult.liveDisplayChip, /伪彩色 · NDVI/);
+  assert.doesNotMatch(ndviResult.liveDisplayChip, /灰度/, '芯片文案不能与真实伪彩模式矛盾');
   assert.equal(ndviResult.rightPaneMode, 'canvas', '真实结果写出后右栏应自动切到核对画布');
   assert.equal(ndviResult.workingCount, 0, '计算结束后「工作中」必须被结果卡替换');
   assert.doesNotMatch(ndviResult.liveText, /工作中 · 计算中/, '不能残留永久「正在计算」');
@@ -180,6 +188,10 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   assert.equal(ndwiResult.resultIndex, 'ndwi');
   assert.match(ndwiResult.resultText, /NDWI/);
   assert.equal(ndwiResult.resultSrcIsSample, false);
+  assert.equal(ndwiResult.resultPreviewMode, 'pseudocolor');
+  assert.equal(ndwiResult.resultPreviewRamp, 'water', 'NDWI 应使用水体色带');
+  assert.match(ndwiResult.liveDisplayChip, /伪彩色 · NDWI/);
+  assert.doesNotMatch(ndwiResult.liveDisplayChip, /灰度/);
   assert.equal(ndwiResult.workingCount, 0);
   assert.equal(ndwiResult.resultCount, 2, '第二次开算应追加结果卡，不能顶替第一张');
   assert.deepEqual(
@@ -350,6 +362,16 @@ test('隐藏窗：没打开影像也说算 NDVI 时出角色全空的活卡，�
   assert.equal(compareDemo.split, true, '评审分屏仍保留');
   assert.equal(compareDemo.sourcePaneVisible, true);
   assert.equal(compareDemo.resultPaneVisible, true);
+});
+
+test('指数结果快视图 ramp 映射：植被类用 vegetation，NDWI 用水体，未知默认 heat', () => {
+  const { resultPreviewRamp } = require('../src/result-preview-ramp');
+  assert.equal(resultPreviewRamp('ndvi'), 'vegetation');
+  assert.equal(resultPreviewRamp('EVI'), 'vegetation');
+  assert.equal(resultPreviewRamp('savi'), 'vegetation');
+  assert.equal(resultPreviewRamp('ndwi'), 'water');
+  assert.equal(resultPreviewRamp('custom-index'), 'heat', '未知指数不能悄悄退回灰度或伪装成植被');
+  assert.equal(resultPreviewRamp(''), 'heat');
 });
 
 test('意图规则覆盖植被、水体、EVI 与 SAVI；没有影像也返回角色全空草案', () => {
