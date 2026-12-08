@@ -1725,9 +1725,12 @@ async function probeStep(step) {
   }
   if (step.type === 'wait') {
     // 等待竞态里的延迟 IPC 返回（例如旧任务的 layer:list），不派发任何键鼠。
+    // 延迟结束后带回快照，测试无需再调 listMentions（那会重新打开菜单）即可断言可见性。
     const ms = Math.max(0, Number(step.ms) || 0);
     await new Promise((resolve) => setTimeout(resolve, ms));
-    return {};
+    return {
+      snapshot: await js.executeJavaScript('window.rsAgentProbe.snapshot()'),
+    };
   }
   if (step.type === 'listMentions') {
     return {

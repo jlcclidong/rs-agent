@@ -132,6 +132,9 @@
   let mentionGeneration = 0;
   let mentionLoadPromise = null;
   let mentionLoadScope = null;
+  // 菜单是否仍应打开：切任务 / Esc / 发送等会把它置假。
+  // 异步加载晚返回时据此拒绝把已关掉的菜单重新打开、画成空列表。
+  let mentionMenuWanted = false;
   let chatSending = false;
   // 最近一次由回车、发送按钮或方案卡按钮触发的异步动作；隐藏窗探针用它等待完成。
   let liveActionPromise = Promise.resolve();
@@ -1336,6 +1339,7 @@
   }
 
   function closeMentionMenu() {
+    mentionMenuWanted = false;
     if (mentionMenu) {
       mentionMenu.hidden = true;
       mentionMenu.textContent = '';
@@ -1361,6 +1365,7 @@
   }
 
   async function loadMentionCandidates(options = {}) {
+    const attempt = Number(options.attempt) || 0;
     if (!bridge || !currentTask?.root) {
       invalidateMentionCandidates();
       return [];
@@ -1378,8 +1383,12 @@
       if (awaitedGeneration === mentionGeneration && scopeIsCurrent(scope)) {
         return mentionCandidates;
       }
-      // 等待期间缓存被失效（打开影像/导入/切任务）：按当前任务重新拉取。
-      return loadMentionCandidates(options);
+      // 等待期间缓存被失效（打开影像/导入/切任务）：只有同一任务才按当前
+      // 候选重拉；任务已切走则放弃，避免把旧任务的加载结果带到新任务。
+      if (!scopeIsCurrent(scope) || attempt >= 3) {
+        return mentionCandidates;
+      }
+      return loadMentionCandidates({ ...options, attempt: attempt + 1 });
     }
     const generation = mentionGeneration;
     mentionLoading = true;
@@ -1460,13 +1469,20 @@
       }
     })();
     mentionLoadPromise = request;
+    let result;
     try {
-      return await request;
+      result = await request;
     } finally {
       if (mentionLoadPromise === request) {
         mentionLoadPromise = null;
       }
     }
+    // 发起加载的原始调用也要与共用飞行中分支一致：若返回时同任务缓存已被
+    // 打开/登记影像失效，就按当前任务重拉；任务已切走则直接放弃。
+    if (generation !== mentionGeneration && scopeIsCurrent(scope) && attempt < 3) {
+      return loadMentionCandidates({ ...options, attempt: attempt + 1 });
+    }
+    return result;
   }
 
   function filterMentionCandidates(query) {
@@ -1523,7 +1539,14 @@
   }
 
   async function openMentionMenu(query = '') {
+    mentionMenuWanted = true;
+    const scope = currentTask?.root ? taskScope() : null;
     await loadMentionCandidates();
+    // 加载期间菜单可能已被关闭（Esc、发送、切任务的 resetMentions），或任务
+    // 已切走：过期返回绝不能重新打开菜单，更不能画成「当前任务没有文件」。
+    if (!mentionMenuWanted || (scope && !scopeIsCurrent(scope))) {
+      return [];
+    }
     return renderMentionMenu(query);
   }
 
@@ -5159,6 +5182,9 @@
 
   // ---------- 隐藏窗验收钩子（页面内，不需要向 DISPLAY 发键鼠） ----------
   window.rsAgentProbe = {
+    snapshot() {
+      return probeSnapshot();
+    },
     async modelInfo() {
       if (!bridge) {
         return { info: null, snapshot: probeSnapshot() };

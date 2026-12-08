@@ -211,3 +211,100 @@ test('隐藏窗：加载中再次打开 @ 共用飞行中请求，不返回过�
     '已有请求飞行中时第二次打开 @ 应等它完成并返回真实候选，而不是空列表',
   );
 });
+
+test('隐藏窗：@ 加载中切任务，旧任务过期返回不得把已关菜单重新打开为空列表', {
+  timeout: 240000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-at-switch-race-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const taskA = createWorkspaceTask(workspaceRoot, 'task-switch-race-a', '切任务甲');
+  const taskB = createWorkspaceTask(workspaceRoot, 'task-switch-race-b', '切任务乙');
+  const sceneA = createReflectanceFixture(path.join(taskA, 'input', 'scene-a1.tif'));
+  const sceneB = createReflectanceFixture(path.join(taskB, 'input', 'scene-b1.tif'));
+
+  const run = await runWorkspace([
+    { type: 'taskOpen', taskRoot: taskA },
+    // 打开影像失效任务甲的 @ 缓存，确保 command mention 真的发起一次延迟 IPC。
+    { type: 'open', path: sceneA },
+    { type: 'setDelay', layers: 600 },
+    { type: 'command', command: 'mention' },
+    { type: 'setDelay', layers: 0 },
+    // 任务甲的 layer:list 仍在飞行中时切到任务乙；resetMentions 会关掉菜单。
+    { type: 'taskOpen', taskRoot: taskB },
+    // 等任务甲的过期响应返回；wait 带回快照，不能再用 listMentions（会重新打开菜单）。
+    { type: 'wait', ms: 900 },
+    { type: 'listMentions', query: 'scene-' },
+  ], { workspaceRoot });
+  t.after(() => fs.rmSync(run.base, { recursive: true, force: true }));
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const steps = run.payload.steps;
+  assert.equal(steps.length, 8, `步骤数量不符：\n${run.output}`);
+
+  const afterStale = steps[6].snapshot;
+  assert.equal(afterStale.currentTaskId, 'task-switch-race-b');
+  assert.equal(
+    afterStale.mentionMenuVisible,
+    false,
+    '旧任务的过期加载返回后不得把已被 resetMentions 关掉的菜单重新打开',
+  );
+  assert.equal(
+    afterStale.mentionCandidates.includes(sceneA),
+    false,
+    '旧任务候选不得写成任务甲的列表',
+  );
+  assert.equal(
+    afterStale.mentionMenuVisible && afterStale.mentionCandidates.length === 0,
+    false,
+    '不能出现空菜单可见而任务乙实际有文件的状态',
+  );
+
+  const inB = steps[7].snapshot;
+  assert.equal(inB.currentTaskId, 'task-switch-race-b');
+  assert.equal(inB.mentionMenuVisible, true, '切到任务乙后再开 @ 应正常打开');
+  assert.ok(inB.mentionCandidates.includes(sceneB), '切到任务乙后 @ 必须看到乙的影像');
+  assert.equal(inB.mentionCandidates.includes(sceneA), false, '切到任务乙后 @ 不能看到甲影像');
+});
+
+test('隐藏窗：@ 加载中打开任务外影像，菜单不得变空且须含新登记影像', {
+  timeout: 240000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-at-open-race-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const taskRoot = createWorkspaceTask(workspaceRoot, 'task-open-race', '加载中开影像');
+  const inside = createReflectanceFixture(path.join(taskRoot, 'input', 'scene-inside.tif'));
+  // 外部影像放在任务目录与工作区之外；打开时只登记绝对路径，不复制。
+  const outside = createReflectanceFixture(path.join(base, 'external', 'scene-outside.tif'));
+
+  const run = await runWorkspace([
+    { type: 'taskOpen', taskRoot },
+    // 拖慢任务内 layer:list，让打开外部影像的登记/失效落在本次 @ 加载完成之前。
+    { type: 'setDelay', layers: 3000 },
+    { type: 'command', command: 'mention' },
+    { type: 'open', path: outside },
+    { type: 'setDelay', layers: 0 },
+    // 等首次加载的过期响应返回并按当前任务重拉。
+    { type: 'wait', ms: 3800 },
+  ], { workspaceRoot });
+  t.after(() => fs.rmSync(run.base, { recursive: true, force: true }));
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const steps = run.payload.steps;
+  assert.equal(steps.length, 6, `步骤数量不符：\n${run.output}`);
+
+  const afterLoad = steps[5].snapshot;
+  assert.equal(afterLoad.currentTaskId, 'task-open-race');
+  assert.equal(afterLoad.mentionMenuVisible, true, '@ 加载中打开外部影像后菜单仍应保持打开');
+  assert.ok(
+    afterLoad.mentionCandidates.length > 0,
+    '打开外部影像使缓存失效后必须重拉，不能留下空菜单',
+  );
+  assert.ok(afterLoad.mentionCandidates.includes(inside), '重拉后的候选必须包含任务内影像');
+  assert.ok(
+    afterLoad.mentionCandidates.includes(outside),
+    '重拉后的候选必须包含刚登记的任务外影像',
+  );
+});
+
