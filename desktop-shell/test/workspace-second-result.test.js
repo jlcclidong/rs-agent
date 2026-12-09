@@ -163,6 +163,6 @@ test('同一对话第二景开算后，旧结果卡仍在对话流，画布只�
   );
   for (const request of run.payload.computeRequests) {
     assert.equal(request.confirmed, true);
-    assert.equal(request.calibrationConfirmed, true);
+    assert.equal(request.calibrationConfirmed, false);
   }
 });

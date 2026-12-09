@@ -219,7 +219,7 @@ test('计算延迟返回期间切任务：结果只落在发起任务，不写�
   assert.equal(steps.length, 11, `步骤数量不符：\n${run.output}`);
   assert.ok(steps[3].snapshot, `第 4 步缺少快照：${JSON.stringify(steps[3])}`);
   assert.equal(steps[3].snapshot.planVisible, true, '应先出现方案卡');
-  assert.equal(steps[3].snapshot.planCalibrationNeeded, true, '未缩放浮点先停问');
+  assert.equal(steps[3].snapshot.planConfirmDisabled, false, '方案卡按钮可点，由用户确认后计算');
   assert.equal(steps[5].snapshot.workingStage, 'compute');
   assert.equal(steps[6].snapshot.currentTaskId, taskB.split(path.sep).pop());
 

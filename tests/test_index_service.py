@@ -119,18 +119,33 @@ def test_four_indices_match_calc_kernels(tmp_path: Path) -> None:
             assert "未做云掩膜" in dataset.tags()["NOTES"]
 
 
-def test_integer_dn_requires_confirmed_calibration(tmp_path: Path) -> None:
-    """整数 DN 没有系数时必须停问；显式系数也要先确认。"""
-    red = write_tif(tmp_path / "red_dn.tif", np.array([[8000, 0]], dtype=np.uint16), nodata=0)
-    nir = write_tif(tmp_path / "nir_dn.tif", np.array([[12000, 0]], dtype=np.uint16), nodata=0)
+def test_integer_dn_defaults_to_scale_one_offset_zero(tmp_path: Path) -> None:
+    """整数 DN 未写系数时按 openrs 菜单默认 scale=1、offset=0 直接算。"""
+    red_dn = np.array([[8000, 0]], dtype=np.uint16)
+    nir_dn = np.array([[12000, 0]], dtype=np.uint16)
+    red = write_tif(tmp_path / "red_dn.tif", red_dn, nodata=0)
+    nir = write_tif(tmp_path / "nir_dn.tif", nir_dn, nodata=0)
     service = IndexService()
-    missing = service.compute(
+    defaulted = service.compute(
         "ndvi", {"red": red, "nir": nir}, output_path=str(tmp_path / "a.tif"), roles_confirmed=True
     )
-    assert isinstance(missing, NeedsInput)
-    assert missing.reason == "calibration_coefficients_missing"
-    assert "辐射定标" in missing.message
-    assert not (tmp_path / "a.tif").exists()
+    assert not isinstance(defaulted, NeedsInput)
+    assert defaulted.reflectance["red"]["scale"] == pytest.approx(1.0)
+    assert defaulted.reflectance["red"]["offset"] == pytest.approx(0.0)
+    assert defaulted.reflectance["red"]["source"] == "integer_dn_scale_one"
+    assert defaulted.reflectance["nir"]["scale"] == pytest.approx(1.0)
+    assert defaulted.reflectance["nir"]["offset"] == pytest.approx(0.0)
+    expected_default = calc_ndvi(
+        _prepared(nir_dn, scale=1.0, offset=0.0),
+        _prepared(red_dn, scale=1.0, offset=0.0),
+        NAN,
+    )
+    np.testing.assert_allclose(
+        _read(defaulted.output_path).reshape(-1),
+        _as_array(expected_default),
+        rtol=0,
+        atol=0,
+    )
 
     unconfirmed = service.compute(
         "ndvi",
@@ -166,7 +181,7 @@ def test_integer_dn_requires_confirmed_calibration(tmp_path: Path) -> None:
     )
 
 
-def test_integer_dn_with_identity_scale_is_not_reflectance(tmp_path: Path) -> None:
+def test_integer_dn_with_identity_scale_computes_as_raw_dn(tmp_path: Path) -> None:
     red = write_tif(tmp_path / "red_dn.tif", np.array([[8000]], dtype=np.uint16), nodata=0)
     nir = write_tif(tmp_path / "nir_dn.tif", np.array([[12000]], dtype=np.uint16), nodata=0)
     outcome = IndexService().compute(
@@ -177,9 +192,17 @@ def test_integer_dn_with_identity_scale_is_not_reflectance(tmp_path: Path) -> No
         calibration_confirmed=True,
         params=None,
     )
-    assert isinstance(outcome, NeedsInput)
-    assert outcome.reason == "calibration_coefficients_missing"
-    assert not (tmp_path / "ndvi.tif").exists()
+    assert not isinstance(outcome, NeedsInput)
+    assert outcome.reflectance["red"]["scale"] == pytest.approx(1.0)
+    assert outcome.reflectance["red"]["offset"] == pytest.approx(0.0)
+    expected = calc_ndvi(
+        _prepared(np.array([[12000]], dtype=np.uint16)),
+        _prepared(np.array([[8000]], dtype=np.uint16)),
+        NAN,
+    )
+    np.testing.assert_allclose(
+        _read(outcome.output_path).reshape(-1), _as_array(expected), rtol=0, atol=0
+    )
 
 
 def test_sentinel_quantification_and_per_band_offsets(tmp_path: Path) -> None:

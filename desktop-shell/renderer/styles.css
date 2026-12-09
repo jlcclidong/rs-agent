@@ -737,6 +737,13 @@ body.window-maximized .window {
   color: var(--color-ink);
 }
 
+.plan-role-field select:disabled,
+.plan-index-field select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  background: var(--color-paper);
+}
+
 .plan-role-status {
   font-size: 12px;
   color: var(--color-ink-faint);

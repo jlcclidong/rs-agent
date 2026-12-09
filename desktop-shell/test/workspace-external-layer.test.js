@@ -167,21 +167,17 @@ test('隐藏窗：打开任务外影像后 @ 刷新可见，@ 选中确认开算
   const plan = steps[6].snapshot;
   assert.equal(plan.planVisible, true, '@ 外部影像应能出方案卡');
   assert.equal(plan.planIndex, 'ndvi');
-  assert.equal(plan.planConfirmDisabled, true, '浮点缺 scale/offset 时确认前不能开算');
-  assert.equal(plan.planCalibrationNeeded, true);
+  assert.equal(plan.planConfirmDisabled, false, '浮点按当前数值可直接点按钮开算');
   assert.match(plan.planText, /scene-outside\.tif/, '方案卡来源应是外部影像');
   const planSource = steps[6].snapshot.planRoles?.[0]?.path || '';
   assert.equal(planSource, outside, '角色行应指向已登记外部影像');
 
-  const clarified = steps[7].snapshot;
-  assert.equal(clarified.planCalibrationConfirmed, true);
-  assert.equal(clarified.planConfirmDisabled, false, '已登记外部影像确认定标方式后应可开算');
-
-  const computing = steps[8].snapshot;
-  assert.equal(computing.workingStage, 'compute', '确认后应真正发起计算');
+  const clarified = steps[9].snapshot;
+  assert.equal(clarified.planConfirmDisabled, true, '开算后按钮锁定');
+  assert.equal(clarified.planLocked, true);
 
   const result = steps[9].snapshot;
-  assert.equal(result.resultVisible, true, '确认后应有真实结果卡');
+  assert.equal(result.resultVisible, true, '用户点开算后应出现真实结果卡');
   assert.equal(result.resultIndex, 'ndvi');
   assert.ok(result.resultOutputPath, '结果卡必须带本次输出路径');
   assert.equal(

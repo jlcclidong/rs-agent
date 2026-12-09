@@ -122,8 +122,8 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   assert.equal(ndviPlan.planVisible, true);
   assert.equal(ndviPlan.planIndex, 'ndvi');
   assert.match(ndviPlan.planButton, /按 NDVI 开算/);
-  assert.equal(ndviPlan.planConfirmDisabled, true, '浮点缺 scale/offset 时先停问');
-  assert.equal(ndviPlan.planCalibrationNeeded, true);
+  assert.equal(ndviPlan.planConfirmDisabled, false, '浮点按当前数值可直接点开算');
+  assert.equal(ndviPlan.planLocked, false, '点按钮前方案卡不锁');
   assert.match(ndviPlan.planText, /本次不做云掩膜/);
   assert.match(ndviPlan.planText, /计算细节/);
   assert.match(ndviPlan.planText, /NDVI = \(NIR/);
@@ -236,7 +236,7 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   for (const request of run.payload.computeRequests) {
     assert.equal(request.confirmed, true);
     assert.equal(request.roles_confirmed, true, '只有确认后的请求才把 roles_confirmed 设为 true');
-    assert.equal(request.calibrationConfirmed, true, '未缩放浮点要带上方案卡确认');
+    assert.equal(request.calibrationConfirmed, false, '方案卡不再确认 scale/offset');
     assert.ok(request.results_dir, '计算必须显式传 results_dir');
   }
 });

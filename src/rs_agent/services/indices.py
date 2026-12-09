@@ -4,8 +4,10 @@
 像元按窗口分块读取、计算、写回，分块内直接使用 numpy 数组，避免把整幅
 影像压成一份 Python list。
 
-需要用户确认的遥感约定（波段角色、反射率定标、产品类型、坐标系、冲突的
+需要用户确认的遥感约定（波段角色、产品类型、坐标系、冲突的
 scale/offset）一律返回 :class:`NeedsInput`，不自行选边或写死默认值。
+整数 DN 未提供系数时按 openrs 遥感菜单默认的 ``scale=1``、``offset=0``
+直接代入指数公式；不再要求先做辐射定标或二次确认。
 
 ``prepare_band`` 的 [0, 1] 裁剪和 EVI 的 [-1, 1] 限制保持现状；本模块没有
 修改它们。
@@ -56,7 +58,8 @@ class BandInput:
     """一个参与指数计算的波段。
 
     ``scale`` / ``offset`` 只在调用方明确给出时使用；整数 DN 若走这条路径，
-    还必须把 ``calibration_confirmed`` 设为 True。``product`` 和
+    还必须把 ``calibration_confirmed`` 设为 True。未给出系数时，整数 DN 按
+    openrs 遥感菜单默认的 ``scale=1``、``offset=0`` 直接计算。``product`` 和
     ``metadata_path`` 可用于覆盖本次调用的产品类型与 XML/MTL 路径。
     ``band`` 是文件内从 1 开始的物理波段号；``metadata_band`` 是产品元数据
     里的波段号（例如哨兵 B04 的 4、B08 的 8）。单独 JP2 文件的物理波段通常
@@ -540,17 +543,15 @@ def _resolve_band(
 
     if not sources:
         if integer:
-            return _needs(
-                "calibration_coefficients_missing",
-                "整数 DN 缺少可用的辐射定标系数（反射率 scale/offset）；请先定标，或提供已确认的系数。",
-                missing=("scale", "offset"),
-                known={
-                    "role": band.role,
-                    "path": band.path,
-                    "dtype": str(dtype),
-                    "geotiff_scale": geotiff_scale,
-                    "geotiff_offset": geotiff_offset,
-                },
+            # 与 openrs 遥感菜单默认一致：未写定标系数的整数 DN 直接按
+            # scale=1、offset=0 代入指数公式，不强制先定标或二次确认。
+            return _BandResolution(
+                band=band,
+                header=header,
+                scale=1.0,
+                offset=0.0,
+                source="integer_dn_scale_one",
+                integer=True,
             )
         return _BandResolution(
             band=band,
@@ -576,13 +577,6 @@ def _resolve_band(
                     ],
                 },
             )
-    if integer and _close(scale, 1.0) and _close(offset, 0.0):
-        return _needs(
-            "calibration_coefficients_missing",
-            "整数 DN 不能使用 scale=1、offset=0 直接计算指数；请提供已确认的辐射定标系数。",
-            missing=("scale", "offset"),
-            known={"role": band.role, "path": band.path, "dtype": str(dtype)},
-        )
     return _BandResolution(
         band=band,
         header=header,
