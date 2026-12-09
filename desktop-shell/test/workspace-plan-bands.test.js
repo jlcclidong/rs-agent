@@ -646,8 +646,7 @@ test('隐藏窗：文件里已有明确浮点 scale/offset 时不打扰，直接
   assert.equal(planned.planCalibrationState, 'consistent');
   assert.equal(planned.planCalibrationNeeded, false);
   assert.equal(planned.planCalibrationConfirmVisible, false, '已明确写 scale/offset 的浮点不应再停问');
-  // 已定标浮点会在角色齐备时直接开算；计算中按钮暂时禁用，结果随后出现。
-  assert.equal(planned.planConfirmDisabled, true, '已定标浮点会直接开算，计算中按钮暂时禁用');
+  assert.equal(planned.planConfirmDisabled, false, '已定标浮点可直接开算');
 
   const result = steps[5].snapshot;
   assert.equal(result.resultVisible, true);

@@ -93,11 +93,11 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
     // 拉长计算 IPC，稳定观察对话里的「工作中 · 计算中」。
     { type: 'setDelay', compute: 250 },
     { type: 'submitComposer', text: '看看植被情况' },
-    { type: 'planCalibrationConfirm', options: { confirmed: true, awaitAuto: false } },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirmStart' },
     { type: 'actionFinish' },
     { type: 'submitComposer', text: '看看水体' },
-    { type: 'planCalibrationConfirm', options: { confirmed: true, awaitAuto: false } },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirmStart' },
     { type: 'actionFinish' },
     { type: 'command', command: 'compare-source' },

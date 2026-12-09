@@ -204,7 +204,7 @@ test('计算延迟返回期间切任务：结果只落在发起任务，不写�
     // 拉长 compute IPC：让「切到任务乙」发生在主进程真正开算之前。
     { type: 'setDelay', compute: 900 },
     { type: 'submitComposer', text: '看看植被情况' },
-    { type: 'planCalibrationConfirm', options: { confirmed: true, awaitAuto: false } },
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'confirmStart', options: { settleMs: 80 } },
     { type: 'taskOpen', taskRoot: taskB },
     { type: 'actionFinish' },

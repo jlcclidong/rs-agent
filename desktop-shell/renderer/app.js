@@ -4522,43 +4522,6 @@
       || (calibration.state === 'needs_confirm' && calibration.confirmed === true);
   }
 
-  /**
-   * 角色和来源都确定后直接开算，不再问「可以开始吗」。
-   *
-   * 只有 planIsReady 为真才触发；缺角色、多景指数歧义、机器猜出的角色
-   * 「待确认」、定标/网格门禁未通过都不会自动开算。用户改选波段或勾选
-   * 门禁确认后重新走到 syncPlanConfirm，也会立即开算。
-   */
-  function runPlanImmediately(plan) {
-    if (!plan || plan.confirmed || plan.computing || plan.resultWritten) {
-      return null;
-    }
-    if (!planIsReady(plan)) {
-      return null;
-    }
-    return confirmPlan(plan.id);
-  }
-
-  function schedulePlanImmediately(plan) {
-    if (!plan?.autoArmed || plan.confirmed || plan.computing
-      || plan.resultWritten || plan.autoPromise) {
-      return null;
-    }
-    if (!planIsReady(plan)) {
-      return null;
-    }
-    const promise = Promise.resolve()
-      .then(() => runPlanImmediately(plan))
-      .finally(() => {
-        if (plan.autoPromise === promise) {
-          plan.autoPromise = null;
-        }
-      });
-    plan.autoPromise = promise;
-    liveActionPromise = promise;
-    return promise;
-  }
-
   function planRoleFileLabel(plan, role) {
     const filePath = planRolePath(plan, role);
     return filePath ? baseName(filePath) : '未选择文件';
@@ -5220,8 +5183,6 @@
     }
     plan.confirmButton = button;
     // 用户确认门禁或改好波段后，syncPlanConfirm 会再次走到这里；
-    // autoArmed 的活方案卡在 ready 时直接开算，不再要求二次点击。
-    schedulePlanImmediately(plan);
   }
 
   function syncPlanAsk(plan) {
@@ -5243,24 +5204,11 @@
     } else if (calibration.state === 'loading') {
       ask.textContent = '正在读取所选波段的定标信息…';
     } else if (calibration.state === 'needs_confirm' && calibration.confirmed !== true) {
-      ask.textContent = `所选波段是整数 DN 或缺少可靠 scale/offset；确认定标方式后才会按 ${name} 开算。`;
-    } else if (plan.confirmed) {
-      ask.textContent = `已按 ${name} 开算，结果卡在下方。`;
+      ask.textContent = `所选波段是整数 DN 或缺少可靠 scale/offset；确认定标方式后才能按 ${name} 开算。`;
     } else if (planIsReady(plan)) {
-      ask.textContent = `角色和来源已确定，将直接按 ${name} 开算，不再二次确认。`;
-    } else if (plan.rolesInferred) {
-      const uncertain = plan.definition.roles
-        .filter((role) => plan.bands?.[role]?.inferred === true)
-        .map((role) => intentApi.ROLE_INFO[role]?.label || role)
-        .join('、');
-      ask.textContent = `无法确认${uncertain || '波段'}对应哪一条波段，请在角色行补选后直接开算。`;
+      ask.textContent = `可以先按 ${name} 开始吗？`;
     } else {
-      const missing = (plan.missing || [])
-        .map((role) => intentApi.ROLE_INFO[role]?.label || role)
-        .join('、');
-      ask.textContent = missing
-        ? `缺少${missing}，请在角色行补选影像和波段后直接开算。`
-        : '补齐每个角色的影像和波段后直接开算。';
+      ask.textContent = `补齐每个角色的影像和波段后，即可按 ${name} 开算。`;
     }
   }
 
@@ -5415,12 +5363,12 @@
     const sourceName = plan.sourceName || openedRaster?.fileName || baseName(plan.sourcePath);
     const hasSource = Boolean(plan.sourcePath);
     if (plan.ambiguous?.length && !plan.indexChosen) {
-      return '这句话同时像植被（NDVI）和水体（NDWI）。先在卡上选一种指数；角色和来源确定后直接开算，不再二次确认。';
+      return '这句话同时像植被（NDVI）和水体（NDWI）。先在卡上选一种指数，再为每个角色指定影像和波段，确认后再在本地开算。';
     }
     if (hasSource) {
-      return `将按当前对话里指定的 ${sourceName} 处理。${plan.definition.summary} 角色和来源已确定时直接按 ${name} 开算；只有波段角色定不下来才停在本卡补选。`;
+      return `将按当前对话里指定的 ${sourceName} 处理。${plan.definition.summary} 先按 ${name} 给出方案，确认后再在本地开算。`;
     }
-    return `已识别 ${name} 意图。${plan.definition.summary} 选好来源与波段后直接按 ${name} 开算；只有角色定不下来时才停在本卡补选。`;
+    return `已识别 ${name} 意图。${plan.definition.summary} 现在按 ${name} 给出方案；选好来源与波段后再在本地开算。`;
   }
 
   function addPlanImageCandidate(plan, filePath, name) {
@@ -6218,15 +6166,12 @@
     userTurn.appendChild(makeNode('p', 'who', '你'));
     userTurn.appendChild(makeNode('div', 'bubble', raw));
     const card = appendPlanCard(plan);
-    const autoReady = planIsReady(plan);
     if (options.persist) {
       // 方案卡固定先于模型；这里只把可见输入和方案摘要写入发起任务的真实历史。
       await appendHistoryMessage('user', raw, { scope });
       await appendHistoryMessage(
         'assistant',
-        autoReady
-          ? `已识别 ${plan.definition.name} 意图（来源：${plan.sourceName || '当前影像'}），角色和来源已确定，直接开算。`
-          : `已给出 ${plan.definition.name} 方案卡（来源：${plan.sourceName || '尚未选择影像'}），等待你在本地确认后开算。`,
+        `已给出 ${plan.definition.name} 方案卡（来源：${plan.sourceName || '尚未选择影像'}），等待你在本地确认后开算。`,
         { scope },
       );
     }
@@ -6234,10 +6179,6 @@
       // 方案卡本身也要能跨整窗重启恢复，而不只是纯文本摘要。
       await persistConversationCards({ scope });
     }
-    // 与 openrs 指数对话框一致：角色和来源都确定时直接计算；方案卡只作为
-    // 公式与波段记录，不再用「可以开始吗」二次确认挡住开算。
-    plan.autoArmed = true;
-    await schedulePlanImmediately(plan);
     return card;
   }
 
@@ -6246,7 +6187,7 @@
     if (!plan) {
       return probeSnapshot();
     }
-    if (plan.confirmed || plan.computing || plan.resultWritten) {
+    if (plan.confirmed) {
       return probeSnapshot();
     }
     const scope = taskScope();
@@ -7790,9 +7731,6 @@
       syncPlanConfirm(plan);
       syncPlanAsk(plan);
       await persistConversationCards();
-      if (options.awaitAuto !== false && plan.autoPromise) {
-        await plan.autoPromise;
-      }
       return probeSnapshot();
     },
     async setPlanCalibration(options = {}) {
@@ -7844,9 +7782,6 @@
       syncPlanConfirm(plan);
       syncPlanAsk(plan);
       await persistConversationCards();
-      if (options.awaitAuto !== false && plan.autoPromise) {
-        await plan.autoPromise;
-      }
       return probeSnapshot();
     },
     async computeDirect(request) {

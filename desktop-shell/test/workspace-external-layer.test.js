@@ -177,10 +177,11 @@ test('隐藏窗：打开任务外影像后 @ 刷新可见，@ 选中确认开算
   assert.equal(clarified.planCalibrationConfirmed, true);
   assert.equal(clarified.planConfirmDisabled, false, '已登记外部影像确认定标方式后应可开算');
 
-  const result = steps[7].snapshot;
-  assert.equal(result.resultVisible, true, '确认门禁后应直接开算并出现真实结果卡');
-  assert.equal(steps[8].snapshot.resultVisible, true, '重复点确认按钮不应再写第二份结果');
-  assert.equal(steps[9].snapshot.resultVisible, true);
+  const computing = steps[8].snapshot;
+  assert.equal(computing.workingStage, 'compute', '确认后应真正发起计算');
+
+  const result = steps[9].snapshot;
+  assert.equal(result.resultVisible, true, '确认后应有真实结果卡');
   assert.equal(result.resultIndex, 'ndvi');
   assert.ok(result.resultOutputPath, '结果卡必须带本次输出路径');
   assert.equal(
