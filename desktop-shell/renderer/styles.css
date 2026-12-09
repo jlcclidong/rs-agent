@@ -437,6 +437,43 @@ body.window-maximized .window {
   gap: 1px;
 }
 
+.conversation-entry {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.conversation-entry .conversation-row {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.conversation-delete {
+  flex: 0 0 auto;
+  width: 1.35rem;
+  height: 1.35rem;
+  border-radius: var(--radius-s);
+  font-size: 14px;
+  line-height: 1;
+  color: var(--color-ink-faint);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.conversation-entry:hover .conversation-delete,
+.conversation-delete:focus-visible {
+  opacity: 1;
+}
+
+.conversation-delete:hover {
+  background: var(--color-select);
+  color: var(--color-ink);
+}
+
+.conversation-entry.is-draft .conversation-row {
+  font-style: italic;
+}
+
 .conversation-row {
   width: 100%;
   min-height: 1.8rem;

@@ -43,6 +43,8 @@ contextBridge.exposeInMainWorld('rsAgent', {
   listConversations: (taskRoot) => ipcRenderer.invoke('conversation:list', taskRoot),
   getConversation: (taskRoot, conversationId) =>
     ipcRenderer.invoke('conversation:get', { taskRoot, conversationId }),
+  deleteConversation: (taskRoot, conversationId) =>
+    ipcRenderer.invoke('conversation:delete', { taskRoot, conversationId }),
   appendMessage: (taskRoot, conversationId, role, content) =>
     ipcRenderer.invoke('conversation:append', { taskRoot, conversationId, role, content }),
   // 方案卡 / 结果卡快照整体写回会话 JSON；只传路径与统计摘要。

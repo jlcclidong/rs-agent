@@ -2414,7 +2414,8 @@
             && currentConversation?.conversation_id === conversation.conversation_id;
           const button = makeNode(
             'button',
-            `conversation-row${isCurrentConversation ? ' is-current' : ''}`,
+            `conversation-row${isCurrentConversation ? ' is-current' : ''}`
+              + `${conversation.draft ? ' is-draft' : ''}`,
           );
           button.type = 'button';
           button.dataset.taskCommand = 'conversation';
@@ -2427,8 +2428,16 @@
             'conversation-name',
             conversation.title || '未命名对话',
           ));
-          const entry = makeNode('li');
+          const entry = makeNode('li', 'conversation-entry');
           entry.appendChild(button);
+          const remove = makeNode('button', 'conversation-delete', '×');
+          remove.type = 'button';
+          remove.dataset.taskCommand = 'delete-conversation';
+          remove.dataset.deleteConversationId = conversation.conversation_id;
+          remove.dataset.conversationTitle = conversation.title || '未命名对话';
+          remove.title = `删除「${conversation.title || '未命名对话'}」`;
+          remove.setAttribute('aria-label', `删除「${conversation.title || '未命名对话'}」`);
+          entry.appendChild(remove);
           list.appendChild(entry);
         }
         if (isCurrentTask) {
@@ -2576,6 +2585,22 @@
     // 旧 hydrate 的 conversationStillCurrent(旧 id) 会立刻为 false，
     // 不得再写对话区 DOM、pendingPlans、liveResult 或画布。
     currentConversation = null;
+    if (isDraftConversationId(conversationId)) {
+      // 草稿只从内存列表恢复，不访问 sidecar，也不占对话编号。
+      const draft = (taskConversations.get(scope.taskId) || [])
+        .find((item) => item.conversation_id === conversationId);
+      if (!draft) {
+        return { ok: false, message: '找不到这段草稿对话' };
+      }
+      currentConversation = draft;
+      if (!restoreLiveConversation(conversationId, draft)) {
+        renderConversation(draft);
+      }
+      resetMentions();
+      renderTaskList();
+      updateTaskTitle();
+      return { ok: true, conversation: draft };
+    }
     const response = await bridge.getConversation(scope.taskRoot, conversationId);
     if (!scopeIsCurrent(scope) || !conversationSwitchGuard.isCurrent(openToken)) {
       // 对话属于发起任务，或已被更新的一次打开取代：
@@ -2765,18 +2790,80 @@
     return summary;
   }
 
+  // 草稿只活在内存里；用本地 draft-* id 让左右栏能切换它，但绝不写 index.json。
+  let draftConversationSeq = 0;
+
+  function isDraftConversationId(conversationId) {
+    return typeof conversationId === 'string' && conversationId.startsWith('draft-');
+  }
+
+  /** 只在内存里的新对话草稿；发第一句话或出方案卡时才真正落盘。 */
+  function makeDraftConversation(title) {
+    draftConversationSeq += 1;
+    return {
+      conversation_id: `draft-${draftConversationSeq}`,
+      title: typeof title === 'string' && title.trim() ? title.trim() : '新对话',
+      created_at: '',
+      updated_at: '',
+      messages: [],
+      cards: [],
+      draft: true,
+    };
+  }
+
+  function isDraftConversation(conversation = currentConversation) {
+    return Boolean(conversation?.draft)
+      && isDraftConversationId(conversation?.conversation_id);
+  }
+
   /**
-   * 首次发送时若任务还没有对话，自动在当前任务下建一段；
+   * 首次发送时若任务还没有对话，只建一段内存草稿；真正落盘在
+   * ``persistDraftConversation``（append 历史或方案卡出现时调用）。
    * 不清图层、影像、结果或文件夹页。
    */
   async function ensureCurrentConversation(scope = taskScope()) {
     if (!bridge || !scope?.taskRoot) {
       return null;
     }
-    if (scopeIsCurrent(scope) && currentConversation?.conversation_id) {
+    if (!scopeIsCurrent(scope)) {
+      return null;
+    }
+    if (currentConversation) {
       return currentConversation;
     }
-    const response = await bridge.createConversation(scope.taskRoot);
+    currentConversation = makeDraftConversation();
+    const existing = taskConversations.get(scope.taskId) || [];
+    taskConversations.set(scope.taskId, [...existing, currentConversation]);
+    expandedTaskIds.add(scope.taskId);
+    renderTaskList();
+    updateTaskTitle();
+    return currentConversation;
+  }
+
+  /**
+   * 把当前草稿真正写成会话 JSON。
+   *
+   * 编号由 sidecar 按已落盘对话数生成，草稿本身不占号；只有第一句话或
+   * 第一张方案卡出现时才走到这里。成功后就地替换为真实摘要，后续消息
+   * 都写同一个 conversation_id。
+   */
+  async function persistDraftConversation(scope = taskScope()) {
+    if (!isDraftConversation()) {
+      return currentConversation;
+    }
+    if (!bridge || !scope?.taskRoot) {
+      return null;
+    }
+    const draftId = currentConversation.conversation_id;
+    const title = currentConversation.title && currentConversation.title !== '新对话'
+      ? currentConversation.title
+      : undefined;
+    let response;
+    try {
+      response = await bridge.createConversation(scope.taskRoot, title);
+    } catch (error) {
+      response = { ok: false, message: error?.message || '新建对话失败' };
+    }
     if (!response?.ok) {
       if (scopeIsCurrent(scope)) {
         showToast(response?.message || '新建对话失败');
@@ -2784,7 +2871,7 @@
       return null;
     }
     if (!scopeIsCurrent(scope)) {
-      // 已切走：对话已建在原任务，但不把响应套到当前任务上。
+      // 已切走：对话落在原任务，但不要把响应套到当前任务/当前对话上。
       return conversationSummary(response.conversation);
     }
     if (response.task) {
@@ -2792,7 +2879,16 @@
       upsertTask(response.task);
     }
     expandedTaskIds.add(scope.taskId);
-    return updateConversationSummary(response.conversation);
+    const summary = updateConversationSummary(response.conversation);
+    const existing = (taskConversations.get(currentTask.task_id) || [])
+      .filter((item) => item.conversation_id !== draftId);
+    if (summary && !existing.some((item) => item.conversation_id === summary.conversation_id)) {
+      taskConversations.set(currentTask.task_id, [...existing, summary]);
+    } else {
+      taskConversations.set(currentTask.task_id, existing);
+    }
+    renderTaskList();
+    return currentConversation;
   }
 
   /**
@@ -2802,7 +2898,9 @@
    * 另一段；只有当前对话仍是它时才同步摘要，避免把旧对话顶到界面上。
    */
   async function appendMessageToConversation(scope, conversationId, role, content) {
-    if (!bridge || !scope?.taskRoot || !conversationId) {
+    // 草稿还没有磁盘对话 id，必须先经 persistDraftConversation 落盘。
+    if (!bridge || !scope?.taskRoot || !conversationId
+      || isDraftConversationId(conversationId)) {
       return null;
     }
     try {
@@ -2837,8 +2935,13 @@
     if (!scope?.taskRoot) {
       return null;
     }
-    const conversation = options.conversation
+    let conversation = options.conversation
       || await ensureCurrentConversation(scope);
+    // 草稿只有在这一刻（确实要写历史）才落盘；编号按已落盘对话数生成。
+    if (conversation && isDraftConversation(conversation)) {
+      const persisted = await persistDraftConversation(scope);
+      conversation = persisted?.conversation_id ? currentConversation : null;
+    }
     if (!conversation?.conversation_id) {
       return null;
     }
@@ -2851,7 +2954,8 @@
   }
 
   /**
-   * 新对话只调用 sidecar create_conversation；不清当前影像、结果或画布。
+   * 新对话先只在内存里当草稿，不调用 /conversation/create，也不占编号。
+   * 不清当前影像、结果或画布；发出第一句话或出现方案卡时才落盘。
    */
   async function startNewConversation(title) {
     if (!requireBridge('新建对话')) {
@@ -2861,42 +2965,97 @@
       showToast('当前还没有任务；请先新建任务或打开一景影像。');
       return { ok: false, message: '尚未选择任务' };
     }
-    // 新建对话会清空对话区；先把当前对话的活卡暂存，切回时还能原样恢复。
+    // 旧对话的活卡与 liveResult 先暂存；切回时再恢复该对话自己的结果，
+    // openedRaster 仍保持不动，避免新建对话误关当前影像。
     const previousConversationId = currentConversation?.conversation_id || '';
-    try {
-      const response = await bridge.createConversation(
-        currentTask.root,
-        typeof title === 'string' && title.trim() ? title.trim() : undefined,
-      );
-      if (!response?.ok) {
-        showToast(response?.message || '新建对话失败');
-        return response || { ok: false };
-      }
-      if (response.task) {
-        currentTask = response.task;
-        upsertTask(response.task);
-      }
-      const summary = conversationSummary(response.conversation);
-      const existing = taskConversations.get(currentTask.task_id) || [];
-      if (summary && !existing.some((item) => item.conversation_id === summary.conversation_id)) {
-        taskConversations.set(currentTask.task_id, [...existing, summary]);
-      }
-      currentConversation = summary;
-      expandedTaskIds.add(currentTask.task_id);
-      // 旧对话的活卡与 liveResult 先暂存；切回时再恢复该对话自己的结果，
-      // openedRaster 仍保持不动，避免新建对话误关当前影像。
-      stashLiveConversation(previousConversationId);
-      clearLiveConversation();
-      resetMentions();
-      composerInput.value = '';
-      renderTaskList();
-      updateTaskTitle();
-      showToast(`已新建「${summary?.title || '对话'}」`);
-      return response;
-    } catch (error) {
-      showToast(error?.message || '新建对话失败');
-      return { ok: false, message: error?.message || '新建对话失败' };
+    stashLiveConversation(previousConversationId);
+    currentConversation = makeDraftConversation(title);
+    const existing = taskConversations.get(currentTask.task_id) || [];
+    taskConversations.set(currentTask.task_id, [...existing, currentConversation]);
+    expandedTaskIds.add(currentTask.task_id);
+    clearLiveConversation();
+    resetMentions();
+    composerInput.value = '';
+    renderTaskList();
+    updateTaskTitle();
+    showToast('已新建对话（发送后才会保存）');
+    return { ok: true, conversation: { ...currentConversation } };
+  }
+
+  /**
+   * 删除一段已落盘对话：先弹确认，再同时删会话 JSON 与 index.json。
+   *
+   * 删的是当前对话时，优先切到相邻对话；没有相邻对话就停在草稿空态，
+   * 不白屏，也不让旧的 liveResult / 画布串到别的对话。
+   */
+  async function deleteConversationById(conversationId, title) {
+    if (!bridge || !currentTask || !conversationId) {
+      return { ok: false, message: '当前没有可删除的对话' };
     }
+    const label = title || '这段对话';
+    const confirmed = typeof window.confirm === 'function'
+      ? window.confirm(`删除「${label}」？删除后无法恢复。`)
+      : true;
+    if (!confirmed) {
+      return { ok: false, canceled: true };
+    }
+    const scope = taskScope();
+    const wasCurrent = currentConversation?.conversation_id === conversationId;
+    const existing = taskConversations.get(scope.taskId) || [];
+    const index = existing.findIndex((item) => item.conversation_id === conversationId);
+    const draft = isDraftConversationId(conversationId);
+    let response;
+    if (draft) {
+      // 草稿不在磁盘上，只从内存列表移除，不调用 sidecar。
+      response = {
+        ok: true,
+        conversations: existing.filter((item) => item.conversation_id !== conversationId),
+      };
+    } else {
+      try {
+        response = await bridge.deleteConversation(scope.taskRoot, conversationId);
+      } catch (error) {
+        response = { ok: false, message: error?.message || '删除对话失败' };
+      }
+    }
+    if (!response?.ok) {
+      if (scopeIsCurrent(scope)) {
+        showToast(response?.message || '删除对话失败');
+      }
+      return response || { ok: false };
+    }
+    const remaining = Array.isArray(response.conversations)
+      ? response.conversations
+      : existing.filter((item) => item.conversation_id !== conversationId);
+    taskConversations.set(scope.taskId, remaining);
+    conversationLiveCache.delete(conversationId);
+    if (!scopeIsCurrent(scope)) {
+      return response;
+    }
+    if (wasCurrent) {
+      // 先断开被删对话的 DOM、活卡与画布结果，避免残留成串话状态。
+      clearLiveConversation();
+      clearLiveResult();
+      currentConversation = null;
+      const next = remaining[Math.min(Math.max(index, 0), remaining.length - 1)];
+      if (next) {
+        await openConversationById(next.conversation_id);
+      } else {
+        // 没有相邻对话：停在草稿空态，下一次发送才落盘新对话。
+        currentConversation = makeDraftConversation();
+        taskConversations.set(scope.taskId, [currentConversation]);
+        expandedTaskIds.add(scope.taskId);
+        renderConversation({ messages: [] });
+        applyStateVisibility();
+        updateTaskTitle();
+        setBodyTaskState();
+      }
+    }
+    renderTaskList();
+    updateTaskTitle();
+    setBodyTaskState();
+    showToast(`已删除「${label}」`);
+    return response;
   }
 
   function openTaskModal() {
@@ -2945,6 +3104,15 @@
     if (add) {
       event.stopPropagation();
       await startNewConversation();
+      return;
+    }
+    const remove = event.target.closest('[data-task-command="delete-conversation"]');
+    if (remove) {
+      event.stopPropagation();
+      await deleteConversationById(
+        remove.dataset.deleteConversationId,
+        remove.dataset.conversationTitle,
+      );
       return;
     }
     const conversation = event.target.closest('[data-conversation-id]');
@@ -6529,9 +6697,16 @@
       showToast('当前还没有任务；请先新建任务或打开一景影像。');
       return false;
     }
-    const conversation = await ensureCurrentConversation(scope);
+    let conversation = await ensureCurrentConversation(scope);
     if (!conversation) {
       return false;
+    }
+    if (isDraftConversation(conversation)) {
+      // 普通聊天的第一句话才把草稿落盘；模型请求必须带真实对话 id。
+      conversation = await persistDraftConversation(scope);
+      if (!conversation || isDraftConversation(conversation)) {
+        return false;
+      }
     }
     if (!scopeIsCurrent(scope)) {
       // 建对话期间已经切走：不再把用户气泡或请求写到新任务。
@@ -7330,6 +7505,29 @@
     async newChat(title) {
       const response = await startNewConversation(title);
       return { response, snapshot: probeSnapshot() };
+    },
+    async listConversations() {
+      if (!bridge || !currentTask) {
+        return { response: { ok: false, conversations: [] }, snapshot: probeSnapshot() };
+      }
+      const response = await bridge.listConversations(currentTask.root);
+      return { response, snapshot: probeSnapshot() };
+    },
+    async deleteConversation(conversationId, title, options = {}) {
+      let targetId = conversationId;
+      if (!targetId && title) {
+        const list = taskConversations.get(currentTask?.task_id) || [];
+        targetId = list.find((item) => item.title === title)?.conversation_id || '';
+      }
+      // 隐藏窗测试不弹系统确认框；用 options.confirm=false 验证取消分支。
+      const original = window.confirm;
+      window.confirm = () => options && options.confirm === false ? false : true;
+      try {
+        const response = await deleteConversationById(targetId, title);
+        return { response, snapshot: probeSnapshot() };
+      } finally {
+        window.confirm = original;
+      }
     },
     async openConversation(conversationId) {
       const response = await openConversationById(conversationId);

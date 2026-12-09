@@ -96,10 +96,9 @@ test('隐藏窗：算完切走再切回，完成消息、liveResult 与对比按
 
   assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
   const steps = run.payload.steps;
-  const conversationId = steps[1].snapshot.currentConversationId;
-  assert.ok(conversationId, '对话应已落盘');
-
   const computed = steps[6].snapshot;
+  const conversationId = computed.currentConversationId;
+  assert.ok(conversationId && !conversationId.startsWith('draft-'), '对话应已落盘');
   assert.equal(computed.resultVisible, true);
   assert.equal(computed.hasLiveResult, true);
   assert.ok(

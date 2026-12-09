@@ -86,10 +86,12 @@ test('同一对话第二景开算后，旧结果卡仍在对话流，画布只�
   assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
 
   const steps = run.payload.steps;
-  const conversationId = steps[1].snapshot.currentConversationId;
-  assert.ok(conversationId, '应已创建一段真实对话');
 
   const firstResult = steps[6].snapshot;
+  // 草稿在第一张方案卡出现时落盘；之后连续开算都留在同一段真实对话。
+  const conversationId = firstResult.currentConversationId;
+  assert.ok(conversationId && !conversationId.startsWith('draft-'),
+    '应已创建一段真实对话');
   assert.equal(firstResult.resultCount, 1, '第一景算完应只有一张结果卡');
   assert.equal(firstResult.resultIndex, 'ndwi');
   assert.equal(firstResult.resultCards.length, 1);

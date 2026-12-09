@@ -456,6 +456,17 @@ async function setConversationCardsOnDisk(taskRoot, conversationId, cards, write
   return response.body;
 }
 
+async function deleteConversationOnDisk(taskRoot, conversationId) {
+  const response = await postSidecar('/conversation/delete', {
+    task_root: taskRoot,
+    conversation_id: conversationId,
+  });
+  if (!response.body?.ok) {
+    return responseFailure(response, '删除对话失败');
+  }
+  return response.body;
+}
+
 /**
  * 把任务里已落盘的预览 PNG 读成 dataURL，供整窗重启后恢复结果卡 / 来源快照。
  *
@@ -1495,6 +1506,22 @@ function registerIpc() {
       return { ok: false, message: describeFailure(error) };
     }
   });
+  ipcMain.handle('conversation:delete', async (_event, request = {}) => {
+    const taskRoot = typeof request.taskRoot === 'string' && request.taskRoot
+      ? request.taskRoot
+      : currentTask?.root;
+    const conversationId = typeof request.conversationId === 'string'
+      ? request.conversationId
+      : '';
+    if (!taskRoot || !conversationId) {
+      return { ok: false, message: '当前没有可删除的对话' };
+    }
+    try {
+      return await deleteConversationOnDisk(taskRoot, conversationId);
+    } catch (error) {
+      return { ok: false, message: describeFailure(error) };
+    }
+  });
   ipcMain.handle('preview:read-image', async (_event, imagePath) => (
     readPreviewImageAsDataUrl(imagePath)
   ));
@@ -2025,6 +2052,17 @@ async function probeStep(step) {
       step.conversationId
         ? `window.rsAgentProbe.openConversation(${JSON.stringify(step.conversationId)})`
         : 'window.rsAgentProbe.openFirstConversation()',
+    );
+  }
+  if (step.type === 'conversationList') {
+    return js.executeJavaScript('window.rsAgentProbe.listConversations()');
+  }
+  if (step.type === 'conversationDelete') {
+    return js.executeJavaScript(
+      `window.rsAgentProbe.deleteConversation(`
+        + `${JSON.stringify(step.conversationId || '')}, `
+        + `${JSON.stringify(step.title || '')}, `
+        + `${JSON.stringify(step.options || {})})`,
     );
   }
   if (step.type === 'chatInfo') {

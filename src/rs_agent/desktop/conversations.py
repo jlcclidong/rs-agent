@@ -377,6 +377,31 @@ def set_conversation_cards(
     return conversation
 
 
+def delete_conversation(task: Task, conversation_id: str) -> list[ConversationSummary]:
+    """删除一段对话及其索引项，返回删除后的剩余会话摘要。
+
+    先删会话 JSON 再写索引：即使索引写入失败，磁盘上也不会留下一个指向
+    已删文件的索引项。空对话与有内容的对话都按同一方式删除，是否确认由
+    界面负责。
+    """
+    path = conversation_path(task, conversation_id)
+    if path.exists():
+        try:
+            path.unlink()
+        except OSError as exc:
+            raise ValueError(f"无法删除会话历史：{path}（{exc}）") from exc
+    remaining = [
+        summary
+        for summary in list_conversations(task)
+        if summary.conversation_id != conversation_id
+    ]
+    _write_index(task, remaining)
+    # 同一进程内如果还记着这段对话的卡片写序号，随手忘掉，避免 id 复用后误判。
+    with _CARD_WRITE_LOCK:
+        _ACCEPTED_CARD_GENERATIONS.pop(str(path), None)
+    return remaining
+
+
 def append_message(
     task: Task,
     conversation_id: str,

@@ -102,10 +102,11 @@ test('隐藏窗：切到另一对话再切回，方案卡 / 结果卡仍在且�
   assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
   const steps = run.payload.steps;
 
-  const firstConversationId = steps[1].snapshot.currentConversationId;
-  assert.ok(firstConversationId, '第一段对话应已创建');
-
   const planned = steps[3].snapshot;
+  // 新建对话先是内存草稿；出现方案卡时才落盘，真实 id 在这一步之后才存在。
+  const firstConversationId = planned.currentConversationId;
+  assert.ok(firstConversationId && !firstConversationId.startsWith('draft-'),
+    '第一段对话应在出现方案卡后落盘');
   assert.equal(planned.planVisible, true, '指数意图应先出方案卡');
   assert.equal(planned.planIndex, 'ndvi');
   assert.equal(run.payload.chatRequests.length, 0, '方案卡之前不得调用 /agent/chat');
@@ -175,10 +176,9 @@ test('隐藏窗：无 keepOpened 清流后点列表切回，对话区不得只�
   assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
   const steps = run.payload.steps;
 
-  const aId = steps[1].snapshot.currentConversationId;
-  assert.ok(aId, 'A 对话应已创建');
-
   const planned = steps[3].snapshot;
+  const aId = planned.currentConversationId;
+  assert.ok(aId && !aId.startsWith('draft-'), 'A 对话应在出现方案卡后落盘');
   assert.equal(planned.planVisible, true, 'A 里应已有方案卡');
   assert.equal(planned.planIndex, 'ndvi');
 

@@ -230,9 +230,11 @@ test('隐藏窗：方案卡先于 LLM，非指数对话经 mock 真发并按对�
   const steps = run.payload.steps;
   assert.equal(steps[0].response.ok, true);
   assert.equal(steps[1].response.ok, true);
-  const firstConversationId = steps[1].snapshot.currentConversationId;
 
   const plan = steps[3].snapshot;
+  // 新建对话先是草稿，出现方案卡时才落盘；真实 id 从这里开始。
+  const firstConversationId = plan.currentConversationId;
+  assert.ok(firstConversationId && !firstConversationId.startsWith('draft-'));
   assert.equal(plan.planVisible, true, '关键词意图应先出方案卡');
   assert.equal(plan.planIndex, 'ndvi');
   assert.equal(steps[4].chatRequests.length, 0, '方案卡之前不得调用 /agent/chat');
@@ -604,8 +606,9 @@ test('隐藏窗：隔离重启后对话列表与真历史仍在', {
     env: mockEnv(mock.url),
   });
   assert.equal(first.code, 0, `首次启动失败：\n${first.output}`);
-  const conversationId = first.payload.steps[1].snapshot.currentConversationId;
-  assert.ok(conversationId);
+  // 草稿在第一句话真发时落盘；重启后只应看到这段已落盘对话。
+  const conversationId = first.payload.steps[2].snapshot.currentConversationId;
+  assert.ok(conversationId && !conversationId.startsWith('draft-'));
 
   const second = await runWorkspace([
     { type: 'workspace' },

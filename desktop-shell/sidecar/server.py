@@ -74,6 +74,7 @@ _TASK_ENDPOINTS = frozenset(
         "/conversation/get",
         "/conversation/append",
         "/conversation/cards",
+        "/conversation/delete",
         "/layer/list",
         "/layer/register",
     }
@@ -142,6 +143,7 @@ def _task_modules() -> dict[str, Any]:
                 "load_conversation": conversations_module.load_conversation,
                 "append_message": conversations_module.append_message,
                 "set_conversation_cards": conversations_module.set_conversation_cards,
+                "delete_conversation": conversations_module.delete_conversation,
                 "StaleCardWriteError": conversations_module.StaleCardWriteError,
                 "conversations_dir": conversations_module.conversations_dir,
             }
@@ -661,6 +663,30 @@ def _set_conversation_cards(payload: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _delete_conversation(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """删除指定对话并同步 index.json，返回剩余会话列表。"""
+    modules = _task_modules()
+    workspace_root = _workspace_root(payload)
+    task_root = _writable_task_root(_task_root(payload), workspace_root)
+    conversation_id = payload.get("conversation_id")
+    if not isinstance(conversation_id, str) or not conversation_id.strip():
+        raise RequestError("conversation_id 必须是非空字符串")
+
+    def remove() -> tuple[Any, list[dict[str, Any]]]:
+        task = modules["open_task"](task_root)
+        remaining = modules["delete_conversation"](task, conversation_id)
+        return task, [item.to_dict() for item in remaining]
+
+    with _TASK_LOCK:
+        task, conversations = _run_task_operation(remove)
+    return {
+        "ok": True,
+        "task": _task_summary(task),
+        "conversation_id": conversation_id,
+        "conversations": conversations,
+    }
+
+
 def _agent_chat(payload: Mapping[str, Any]) -> dict[str, Any]:
     """真发一轮模型请求，并让 Python 侧把用户消息和助手回复写入历史。
 
@@ -897,6 +923,8 @@ def _task_endpoint(pathname: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         return _append_conversation_message(payload)
     if pathname == "/conversation/cards":
         return _set_conversation_cards(payload)
+    if pathname == "/conversation/delete":
+        return _delete_conversation(payload)
     if pathname == "/layer/list":
         return _list_task_layers(payload)
     if pathname == "/layer/register":

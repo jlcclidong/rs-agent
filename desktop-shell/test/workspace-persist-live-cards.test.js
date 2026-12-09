@@ -91,8 +91,10 @@ test('隐藏窗：整窗重启后从会话 JSON 恢复方案卡 / 结果卡，�
   assert.equal(first.payload.computeRequests.length, 1);
 
   const task = first.payload.steps[0].response.task;
-  const conversationId = first.payload.steps[1].snapshot.currentConversationId;
-  assert.ok(task?.root && conversationId, '应能拿到任务根与对话 id');
+  // 新建对话先是草稿；方案卡落盘后才拿到真实 id。
+  const conversationId = planned.currentConversationId;
+  assert.ok(conversationId && !conversationId.startsWith('draft-'),
+    '应能拿到任务根与真实对话 id');
   const conversationFile = path.join(task.root, 'conversations', `${conversationId}.json`);
   assert.ok(fs.existsSync(conversationFile), '会话 JSON 应已落盘');
   const payload = JSON.parse(fs.readFileSync(conversationFile, 'utf8'));

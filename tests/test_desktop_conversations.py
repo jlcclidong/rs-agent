@@ -13,6 +13,7 @@ from rs_agent.desktop import (
     append_message,
     create_conversation,
     create_task,
+    delete_conversation,
     list_conversations,
     list_layers,
     load_conversation,
@@ -262,6 +263,28 @@ def test_stale_card_write_generation_does_not_overwrite_newer_cards(
     with pytest.raises(StaleCardWriteError):
         set_conversation_cards(task, conversation_id, old_cards, write_generation=3)
     assert load_conversation(task, conversation_id).cards == legacy_cards
+
+
+def test_delete_conversation_removes_file_and_index_entry(tmp_path: Path) -> None:
+    """删除空对话与有内容对话都同时删 JSON 和 index.json。"""
+    task = create_task(tmp_path, "删除对话", task_id="delete-conversation")
+    empty = create_conversation(task, title="空对话")
+    full = create_conversation(task, title="有内容")
+    append_message(task, full.conversation_id, "user", "保留前半段")
+    assert len(list_conversations(task)) == 2
+
+    remaining = delete_conversation(task, empty.conversation_id)
+    assert [item.conversation_id for item in remaining] == [full.conversation_id]
+    assert not conversation_path(task, empty.conversation_id).exists()
+    assert [item.conversation_id for item in list_conversations(task)] == [full.conversation_id]
+
+    remaining = delete_conversation(task, full.conversation_id)
+    assert remaining == []
+    assert not conversation_path(task, full.conversation_id).exists()
+    index = json.loads(
+        (task.conversations_dir / "index.json").read_text(encoding="utf-8")
+    )
+    assert index == {"conversations": []}
 
 
 def test_corrupt_card_entries_are_skipped(tmp_path: Path) -> None:

@@ -364,6 +364,9 @@ test('外部任务打开后登记影像与新建对话只写镜像；二次打�
     { type: 'taskOpen', taskRoot: externalRoot },
     { type: 'open', path: outsideScene },
     { type: 'conversationCreate', title: '镜像对话' },
+    // 草稿不落盘；写第一句话才生成镜像 conversations/。
+    { type: 'appendMessage', role: 'assistant', content: '镜像对话第一句' },
+    { type: 'actionFinish' },
     { type: 'taskOpen', taskRoot: externalRoot },
   ], { workspaceRoot, configHome });
   assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
@@ -382,10 +385,10 @@ test('外部任务打开后登记影像与新建对话只写镜像；二次打�
     '外部影像应登记到镜像 layers.json',
   );
 
-  const afterChat = run.payload.steps[2].snapshot;
+  const afterChat = run.payload.steps[4].snapshot;
   assert.equal(afterChat.currentTaskRoot, mirrorRoot);
   assert.equal(fs.existsSync(path.join(mirrorRoot, 'conversations', 'index.json')), true,
-    '新对话应写入镜像 conversations/');
+    '首句话后对话应写入镜像 conversations/');
 
   // 源目录全程无写入：没有 layers.json、conversations/ 或新增子目录。
   assert.equal(fs.existsSync(path.join(externalRoot, 'layers.json')), false,
@@ -394,7 +397,7 @@ test('外部任务打开后登记影像与新建对话只写镜像；二次打�
     '新建对话不得在源目录建 conversations/');
   assert.deepEqual(snapshotTree(externalRoot), beforeSource, '源目录必须保持只读');
 
-  const reopened = run.payload.steps[3];
+  const reopened = run.payload.steps[5];
   assert.equal(reopened.response.ok, true, JSON.stringify(reopened.response));
   assert.equal(reopened.response.task.task_id, mirrorId, '同一源路径二次打开必须复用镜像');
   assert.equal(reopened.response.task.root, mirrorRoot);
