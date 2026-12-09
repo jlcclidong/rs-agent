@@ -394,6 +394,19 @@ test('意图规则覆盖植被、水体、EVI 与 SAVI；没有影像也返回�
   assert.equal(intent.parseIntent('算一下 EVI').index, 'evi');
   assert.equal(intent.parseIntent('用 SAVI 看看稀疏植被').index, 'savi');
   assert.equal(intent.parseIntent('生成报告'), null);
+  assert.equal(intent.parseIntent('什么是指数'), null, '只问概念不能当计算意图');
+
+  const generic = intent.planForIndex('帮我计算指数', null);
+  assert.ok(generic, '「帮我计算指数」应返回方案卡草案');
+  assert.equal(generic.indexChosen, false, '不替用户预选指数');
+  assert.deepEqual(generic.ambiguous, ['ndvi', 'ndwi', 'evi', 'savi']);
+  assert.deepEqual(
+    intent.INDEX_ORDER,
+    ['ndvi', 'ndwi', 'evi', 'savi'],
+    '下拉应列出四种指数',
+  );
+  assert.equal(intent.parseIntent('算一下指数').index, null);
+  assert.equal(intent.parseIntent('计算指数').index, null);
 
   const empty = intent.planForIndex('算 NDVI', null);
   assert.ok(empty, '解析成功但没有影像时应返回草案，而不是 null');

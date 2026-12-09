@@ -205,6 +205,58 @@ def test_integer_dn_with_identity_scale_computes_as_raw_dn(tmp_path: Path) -> No
     )
 
 
+def test_zero_fill_without_declared_nodata_is_nodata_for_vegetation_indices(
+    tmp_path: Path,
+) -> None:
+    """源影像未声明 NoData 时，各角色全 0 的像元在 EVI/SAVI 也写成 NoData。"""
+    shape = (2, 2)
+    # 左上全 0；右上只有红光为 0；其余是有效反射率。
+    red_dn = np.array([[0, 0], [2000, 3000]], dtype=np.uint16)
+    nir_dn = np.array([[0, 5000], [6000, 5000]], dtype=np.uint16)
+    blue_dn = np.array([[0, 1000], [1200, 1500]], dtype=np.uint16)
+    red = write_tif(tmp_path / "red_zero.tif", red_dn)
+    nir = write_tif(tmp_path / "nir_zero.tif", nir_dn)
+    blue = write_tif(tmp_path / "blue_zero.tif", blue_dn)
+    service = IndexService()
+
+    evi = service.compute(
+        "evi",
+        {"red": red, "nir": nir, "blue": blue},
+        output_path=str(tmp_path / "evi_zero.tif"),
+        roles_confirmed=True,
+    )
+    assert not isinstance(evi, NeedsInput)
+    evi_values = _read(evi.output_path)
+    assert evi_values[0, 0] == pytest.approx(-9999.0), "三波段全 0 应写成 NoData"
+    assert evi_values[0, 1] != pytest.approx(-9999.0), "只有红光为 0 的像元要按公式计算"
+
+    savi = service.compute(
+        "savi",
+        {"red": red, "nir": nir},
+        output_path=str(tmp_path / "savi_zero.tif"),
+        roles_confirmed=True,
+    )
+    assert not isinstance(savi, NeedsInput)
+    savi_values = _read(savi.output_path)
+    assert savi_values[0, 0] == pytest.approx(-9999.0), "两波段全 0 应写成 NoData"
+    assert savi_values[0, 1] != pytest.approx(-9999.0), "只有红光为 0 的像元要按公式计算"
+
+
+def test_declared_nodata_keeps_its_own_sentinel(tmp_path: Path) -> None:
+    """源影像已声明 NoData=0 时仍按声明掩膜，不把有效 0 值再解释成填充。"""
+    red = write_tif(tmp_path / "red_declared.tif", np.array([[0, 2000]], dtype=np.uint16), nodata=0)
+    nir = write_tif(tmp_path / "nir_declared.tif", np.array([[0, 6000]], dtype=np.uint16), nodata=0)
+    outcome = IndexService().compute(
+        "savi",
+        {"red": red, "nir": nir},
+        output_path=str(tmp_path / "savi_declared.tif"),
+        roles_confirmed=True,
+    )
+    assert not isinstance(outcome, NeedsInput)
+    values = _read(outcome.output_path)
+    assert values[0, 0] == pytest.approx(-9999.0)
+
+
 def test_sentinel_quantification_and_per_band_offsets(tmp_path: Path) -> None:
     """哨兵反射率 = (DN + BOA_ADD_OFFSET) / QUANTIFICATION_VALUE。"""
     red_dn = np.array([[8000, 12000]], dtype=np.uint16)

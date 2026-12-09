@@ -59,12 +59,6 @@ WRITE_TOOL_OUTPUTS: dict[str, tuple[str, ...]] = {
     "svm_train": ("model_path", "standardization_path"),
 }
 
-CHAT_INDEX_PLAN_CARD_REPLY = (
-    "指数计算需要在方案卡中确认波段角色、定标参数和输出位置后，由本地 "
-    "IndexService 执行。本轮对话不会通过写文件工具计算 NDVI、NDWI、EVI 或 SAVI，"
-    "也不会覆盖输入影像。请先在方案卡上确认，再开始计算。"
-)
-
 _INDEX_NAME_PATTERN = re.compile(r"(?i)(?<![A-Za-z0-9])(NDVI|NDWI|EVI|SAVI)(?![A-Za-z0-9])")
 _INDEX_ACTION_PATTERN = re.compile(
     r"(算|计算|生成|做出|做|求|输出|导出|处理成|跑|看看|看一下|查看|想看)"
@@ -243,7 +237,6 @@ def sandbox_chat_tools(
 
 
 __all__ = [
-    "CHAT_INDEX_PLAN_CARD_REPLY",
     "ChatWriteRejected",
     "WRITE_TOOL_INPUTS",
     "WRITE_TOOL_OUTPUTS",

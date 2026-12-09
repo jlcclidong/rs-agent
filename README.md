@@ -244,7 +244,7 @@ python examples/run_agent.py --run "请调用已注册工具，对 red.tif 和 n
 | --- | --- |
 | ndvi、ndwi、evi、savi | `compute_ndvi`、`compute_ndwi`、`compute_evi`、`compute_savi` |
 
-指数核的逐像元规则与 `BuildTools/RemoteSensing/RSIndexCalculator.cpp` 对齐：先掩掉输入 NoData 再做 `value*scale+offset`；定标后反射率截到 `[0,1]`；NDVI/NDWI/SAVI 分母绝对值小于 `1e-10`、EVI 分母绝对值小于 `0.05` 时输出 NoData；EVI 结果截到 `[-1,1]`；输出 NoData 为 `-9999`。红光和近红外可以来自两个分开的单波段文件。
+指数核的逐像元规则与 `BuildTools/RemoteSensing/RSIndexCalculator.cpp` 对齐：先掩掉输入 NoData 再做 `value*scale+offset`；定标后反射率截到 `[0,1]`；NDVI/NDWI/SAVI 分母绝对值小于 `1e-10`、EVI 分母绝对值小于 `0.05` 时输出 NoData；EVI 结果截到 `[-1,1]`；输出 NoData 为 `-9999`。源影像未声明 NoData 且参与计算的各角色都为 0 时，结果也写 NoData `-9999`（EVI、SAVI 与 NDVI 一致），只有部分波段为 0 的像元仍按公式计算。红光和近红外可以来自两个分开的单波段文件。
 
 ## 旧版 6S 资源
 
@@ -278,7 +278,7 @@ pytest
 
 ## 新桌面壳（实验）
 
-仓库里新增了独立的 Electron 桌面壳 `desktop-shell/`，用「温润留白」主界面展示开算前方案与算完结果两个静态状态。它的本地 sidecar 提供健康检查、打开检查、经 `IndexService` 计算四指数、真实预览接口和 `POST /agent/chat` 对话代理；从菜单或拖放打开真实栅格后，画布会显示 sidecar 生成的快视图，打开流程不会自动开算。也可以用「打开任务…」或「导入文件夹…」选取任意文件夹：有本应用 `task.json` 就打开，没有就在工作区新建任务并只登记源文件夹里的影像路径，不复制原件、不往源文件夹写文件。打开后用「看看植被情况」「看看水体」或作曲框里的 EVI / SAVI 写法，会先出方案卡；只有用户确认后才经 `POST /index/compute` 在本地真算，结果卡和画布使用这次输出。关键词方案卡始终先于大模型；其它自然语言在有 `MODEL` 时经 sidecar 发给 OpenAI 兼容接口，像素留在本地处理，但文件路径与元数据会进入对话上下文。左栏可在同一任务下切换多段真历史，`@` 可引用当前任务真实文件。评审示意态仍明确标注「不是真实结果」。它不替换上面的 PySide6 桌面入口。
+仓库里新增了独立的 Electron 桌面壳 `desktop-shell/`，用「温润留白」主界面展示开算前方案与算完结果两个静态状态。它的本地 sidecar 提供健康检查、打开检查、经 `IndexService` 计算四指数、真实预览接口和 `POST /agent/chat` 对话代理；从菜单或拖放打开真实栅格后，画布会显示 sidecar 生成的快视图，打开流程不会自动开算。「文件 → 新建任务…」直接选择任意文件夹，选中的文件夹就是任务目录：sidecar 就地补齐任务子目录、登记其中已有影像，对话和结果都写在这里，不复制原件，也不在应用工作区另建镜像；已有 `task.json` 时直接打开。也可以用「打开任务…」或「导入文件夹…」选取已有任务或普通文件夹。打开后用「看看植被情况」「看看水体」、作曲框里的 EVI / SAVI 写法，或「帮我计算指数」「算指数」这类泛指数说法，都会先出方案卡；泛指数说法不预选指数，由用户在 NDVI、NDWI、EVI、SAVI 中自己选。只有用户确认后才经 `POST /index/compute` 在本地真算，结果卡和画布使用这次输出。关键词方案卡始终先于大模型；其它自然语言在有 `MODEL` 时经 sidecar 发给 OpenAI 兼容接口，像素留在本地处理，但文件路径与元数据会进入对话上下文。左栏可在同一任务下切换多段真历史，`@` 可引用当前任务真实文件。评审示意态仍明确标注「不是真实结果」。它不替换上面的 PySide6 桌面入口。
 
 ```bash
 cd desktop-shell

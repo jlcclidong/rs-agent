@@ -241,17 +241,35 @@ function taskRootWithinWorkspace(taskRoot) {
   return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
-function hasReadableTaskMetadata(taskRoot) {
+function readTaskMetadata(taskRoot) {
   try {
     const metadataPath = path.join(taskRoot, 'task.json');
     if (!fs.statSync(metadataPath).isFile()) {
-      return false;
+      return null;
     }
-    JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
-    return true;
+    return JSON.parse(fs.readFileSync(metadataPath, 'utf8'));
   } catch {
+    return null;
+  }
+}
+
+function hasReadableTaskMetadata(taskRoot) {
+  return readTaskMetadata(taskRoot) !== null;
+}
+
+/**
+ * 启动恢复只接受当前工作区里的旧任务，或用户「新建任务」时直选文件夹、
+ * 在 task.json 里带 write_in_place 的任务；避免把其它工作区的临时任务
+ * 误恢复成当前任务。
+ */
+function isRestorableRecentTask(taskRoot) {
+  if (!hasReadableTaskMetadata(taskRoot)) {
     return false;
   }
+  if (taskRootWithinWorkspace(taskRoot)) {
+    return true;
+  }
+  return readTaskMetadata(taskRoot)?.write_in_place === true;
 }
 
 /**
@@ -309,6 +327,26 @@ async function createTaskOnDisk(name, options = {}) {
   return response.body;
 }
 
+/**
+ * 「新建任务」直接使用用户选中的文件夹作为任务根。
+ *
+ * sidecar 在该文件夹里补齐 input/results/reports/conversations、写出 task.json，
+ * 并扫描登记已有影像；不复制原件，也不在应用工作区另建镜像。文件夹已有
+ * task.json 时按打开处理。
+ */
+async function createTaskInFolderOnDisk(folderPath, options = {}) {
+  const response = await postSidecar('/task/create-in-folder', {
+    workspace_root: options.workspaceRoot || WORKSPACE_ROOT,
+    folder: folderPath,
+    ...(options.name ? { name: options.name } : {}),
+  });
+  if (!response.body?.ok) {
+    return responseFailure(response, '新建任务失败');
+  }
+  applyCurrentTask(response.body.task);
+  return response.body;
+}
+
 async function openTaskOnDisk(taskRoot) {
   const response = await postSidecar('/workspace/open', {
     workspace_root: WORKSPACE_ROOT,
@@ -342,15 +380,17 @@ async function importTaskFolderOnDisk(folderPath, options = {}) {
 }
 
 /**
- * 启动恢复当前任务：最近的路径偏好仍落在当前工作区且 task.json 可读才采用，
- * 否则退回工作区列表里最近创建的任务（sidecar 已按 created_at 倒序）。
+ * 启动恢复当前任务：当前工作区内的任务，或用户「新建任务」时直选文件夹
+ * 并带 write_in_place 的任务。其它工作区的临时任务不误恢复。
+ *
+ * 旧的外部导入任务仍由 sidecar 按需建立/复用工作区镜像。
  */
 async function restoreCurrentTask() {
   if (currentTask) {
     return currentTask;
   }
   for (const candidate of readRecentTasks()) {
-    if (!taskRootWithinWorkspace(candidate) || !hasReadableTaskMetadata(candidate)) {
+    if (!isRestorableRecentTask(candidate)) {
       continue;
     }
     try {
@@ -1572,6 +1612,41 @@ function registerIpc() {
       return { ok: false, message: describeFailure(error) };
     }
   });
+  // 新建任务：系统文件夹选择框选中的文件夹就是任务目录。取消时不建任务。
+  ipcMain.handle('task:create-dialog', async () => {
+    const options = {
+      title: '选择新建任务的文件夹',
+      buttonLabel: '在此新建任务',
+      properties: ['openDirectory', 'createDirectory'],
+    };
+    const result = mainWindow
+      ? await dialog.showOpenDialog(mainWindow, options)
+      : await dialog.showOpenDialog(options);
+    if (result.canceled || !result.filePaths?.length) {
+      return { ok: false, canceled: true };
+    }
+    try {
+      return await createTaskInFolderOnDisk(result.filePaths[0]);
+    } catch (error) {
+      return { ok: false, message: describeFailure(error) };
+    }
+  });
+  ipcMain.handle('task:create-in-folder', async (_event, request = {}) => {
+    const payload = request && typeof request === 'object' ? request : {};
+    const folderPath = typeof request === 'string'
+      ? request
+      : (typeof payload.folderPath === 'string' ? payload.folderPath : '');
+    if (!folderPath.trim()) {
+      return { ok: false, message: '新建任务需要选择文件夹' };
+    }
+    try {
+      return await createTaskInFolderOnDisk(folderPath, {
+        name: typeof payload.name === 'string' ? payload.name : '',
+      });
+    } catch (error) {
+      return { ok: false, message: describeFailure(error) };
+    }
+  });
   ipcMain.handle('task:open-folder', async (_event, taskRoot) => {
     try {
       if (typeof taskRoot !== 'string' || !taskRoot.trim()) {
@@ -2250,6 +2325,11 @@ async function probeStep(step) {
   if (step.type === 'taskCreate') {
     return js.executeJavaScript(
       `window.rsAgentProbe.createTask(${JSON.stringify(step.name || '未命名任务')})`,
+    );
+  }
+  if (step.type === 'taskCreateInFolder') {
+    return js.executeJavaScript(
+      `window.rsAgentProbe.createTaskInFolder(${JSON.stringify(step.path || '')})`,
     );
   }
   if (step.type === 'taskOpen') {

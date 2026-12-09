@@ -57,7 +57,7 @@ npm start
 
 ## 对话确认后真算（切片 6）
 
-打开真实影像后，用「看看植被情况」「看看水体」快捷按钮，或直接在作曲框里输入同样的说法，都会经过 `renderer/intent.js` 的**同一套关键词规则**：植被/NDVI → NDVI，水体/NDWI → NDWI，输入 EVI 或 SAVI 也会出对应方案卡。关键词方案卡固定先于大模型，不调用旧 Agent 的指数计算工具；只有其它自然语言对话才在有 `MODEL` 时经 sidecar `POST /agent/chat` 真发。
+打开真实影像后，用「看看植被情况」「看看水体」快捷按钮，或直接在作曲框里输入同样的说法，都会经过 `renderer/intent.js` 的**同一套关键词规则**：植被/NDVI → NDVI，水体/NDWI → NDWI，输入 EVI 或 SAVI 也会出对应方案卡。「帮我计算指数」「算指数」「计算指数」这类没有点名指数的说法同样直接出方案卡，但指数下拉保持未选，列出 NDVI、NDWI、EVI、SAVI 由用户自己选，不自动开算。关键词方案卡固定先于大模型，不调用旧 Agent 的指数计算工具；只有其它自然语言对话才在有 `MODEL` 时经 sidecar `POST /agent/chat` 真发。
 
 流程固定为：
 
@@ -85,11 +85,11 @@ $XDG_DATA_HOME/rs-agent/rs-agent/workspace
 
 Electron **不用** `app.getPath('userData')`（通常 `~/.config/rs-agent-desktop-shell`）当任务目录。主进程只在 userData 里保存最近任务路径偏好。测试或本地验收可用 `RS_AGENT_WORKSPACE_ROOT` 指向临时目录；省略时 sidecar 使用上面的 XDG 默认根，并在响应里回传实际使用的 `workspace_root`。
 
-- 「文件 → 新建任务…」在渲染进程弹出一个轻量命名对话框，提交后经 sidecar 调 `tasks.create_task`；任务目录固定包含 `input/`、`results/`、`reports/`、`conversations/`，并写出 `task.json` 与 `layers.json`。
-- 「文件 → 打开任务…」和「文件 → 导入文件夹…」都选择任意文件夹：文件夹根已有本应用 `task.json` 时按已有任务打开，不重复导入；没有时经 sidecar `POST /task/import-folder` 在应用工作区新建任务，并用已有 `register_discovered_layers(task, extra_roots=[所选文件夹])` 只登记源文件夹根一层及其中 `input/`、`results/` 的栅格绝对路径。源文件夹不会多出 `task.json` 或子目录，也不会被复制、移动或链接原件到任务 `input/`。打开已有任务时缺子目录会按需补齐，坏图层或坏对话只记 warning，不让整任务失败。
+- 「文件 → 新建任务…」直接弹出系统文件夹选择框，选中的文件夹就是任务目录：经 sidecar `POST /task/create-in-folder` 就地补齐 `input/`、`results/`、`reports/`、`conversations/`，写出 `task.json` 与 `layers.json`，并扫描登记文件夹根一层及其中 `input/`、`results/` 已有 GeoTIFF。原件不复制、不移动；对话和结果都写在该文件夹。文件夹已有本应用 `task.json` 时直接打开；取消选择框不建任务。应用工作区不再另建镜像。
+- 「文件 → 打开任务…」和「文件 → 导入文件夹…」仍可选择任意文件夹：文件夹根已有本应用 `task.json` 时按已有任务打开，不重复导入；没有时经 sidecar `POST /task/import-folder` 在应用工作区新建任务，并用已有 `register_discovered_layers(task, extra_roots=[所选文件夹])` 只登记源文件夹根一层及其中 `input/`、`results/` 的栅格绝对路径。源文件夹不会多出 `task.json` 或子目录，也不会被复制、移动或链接原件到任务 `input/`。打开已有任务时缺子目录会按需补齐，坏图层或坏对话只记 warning，不让整任务失败。
 - 左栏可滚动列出工作区内多个任务；任务行像文件夹，展开后只显示该任务的对话。当前任务和当前对话分别高亮。
 - 「＋ 新对话 / 新建对话」只对当前任务调用 `conversations.create_conversation`；它**不会**清掉已打开影像、结果或右侧画布。切换任务时对话列表跟着换，旧任务的影像会从画布清掉；主进程同时清空 `openedRaster`，不会拿上一个任务的影像继续开算。
-- 启动时先恢复当前任务：`recent-tasks.json` 中仍位于当前工作区且 `task.json` 可读的最近一项优先，否则选工作区列表里最近创建的任务；工作区为空才保持无当前任务。左栏会选中并高亮同一个任务。
+- 启动时先恢复当前任务：`recent-tasks.json` 中 `task.json` 可读的最近一项优先（包括用户自选文件夹里的任务），否则选工作区列表里最近创建的任务；工作区为空且没有可恢复任务时才保持无当前任务。左栏会选中并高亮同一个任务。
 - 没有任务时打开影像，主进程先经 sidecar 建「未命名任务」，再走 `/scene/open` → `/preview`；已有任务（含启动恢复的任务）时打开影像不会新建第二个任务，只把影像 `register_layer` 进当前任务；追加第二景不会清空该任务已有真结果或对话。工作区根不会作为 `extra_roots` 传给图层扫描。
 
 ### 右栏文件夹与核对画布（切片 A3）
@@ -332,7 +332,7 @@ curl http://127.0.0.1:43127/health
 }
 ```
 
-`bands` 里的每一项还可带 `scale`、`offset`、`product`、`metadata_path`、`metadata_band`。不传系数时，整数 DN 按 openrs 遥感菜单默认 `scale=1`、`offset=0` 直接计算；显式给出整数 DN 的 `scale`/`offset` 时仍必须同时带 `calibration_confirmed: true`。省略 `output_path` 时沿用 `IndexService` 的默认行为，写到 `results/` 下带时间戳和随机后缀的新文件；显式输出与任一输入 `resolve()` 相同会停问，不覆盖输入。默认输出 Float32、NoData `-9999`；EVI 2.5/6/7.5/1、SAVI L=0.5、NDWI 仍为 McFeeters。
+`bands` 里的每一项还可带 `scale`、`offset`、`product`、`metadata_path`、`metadata_band`。不传系数时，整数 DN 按 openrs 遥感菜单默认 `scale=1`、`offset=0` 直接计算；显式给出整数 DN 的 `scale`/`offset` 时仍必须同时带 `calibration_confirmed: true`。省略 `output_path` 时沿用 `IndexService` 的默认行为，写到 `results/` 下带时间戳和随机后缀的新文件；显式输出与任一输入 `resolve()` 相同会停问，不覆盖输入。默认输出 Float32、NoData `-9999`；EVI 2.5/6/7.5/1、SAVI L=0.5、NDWI 仍为 McFeeters。源影像未声明 NoData 时，参与计算的各角色都为 0 的像元按 NoData `-9999` 写出（EVI、SAVI 与 NDVI 一致）；只有部分波段为 0 的像元仍按公式计算。快视图把 NoData 涂纯黑 `(0,0,0)`，2%–98% 分位只统计有效像元。
 
 成功时返回 `{"ok":true, ...IndexResult.to_dict()}` 并写出真实 GeoTIFF。需要确认时保留 Service 的完整结构：
 
@@ -433,6 +433,7 @@ QT_QPA_PLATFORM=offscreen ./.venv/bin/pytest -q tests/test_sidecar_service.py
 - sidecar 工作区/任务/对话接口用临时 `RS_AGENT_WORKSPACE_ROOT` 跑通：任务目录与 `task.json` / `layers.json` 落盘、多任务枚举、并发对话写锁、坏目录只记 warning；
 - 隐藏窗口断言左栏可列多个任务、展开只挂对话；新对话不清已打开影像或结果；无任务开影像才建「未命名任务」，已有任务不重复建；
 - 隐藏窗口断言右栏文件夹按 `input/results/reports` 列真实文件并合并已登记图层（打开影像后不复制原件也能看到）；点选只预览并切画布，不写 `openedRaster`；无任务或空「未命名任务」停在文件夹空态；追加第二景不清结果与对话；开算成功后自动切画布；
+- 隐藏窗口断言「新建任务」以用户选中文件夹为任务根：任务子目录、`task.json`、对话和结果都落在该文件夹，已有影像只登记原路径、不复制原件，工作区不建镜像；同一文件夹已有 `task.json` 时直接打开；
 - 隐藏窗口断言选取没有 `task.json` 的普通文件夹能导入为任务：工作区新建任务、源文件夹不新增文件、任务 `input/` 为空、`layers.json` 只含源绝对路径且文件夹页列出这些影像；已有 `task.json` 的文件夹走打开，不重复导入或改写元数据；
 - 隔离重启断言同一工作区再次启动会恢复命名任务，已有任务时打开影像不再建「未命名任务」；切换任务后渲染画布、预览、主进程 `openedRaster` 与旧路径开算请求一起失效，右栏列出新任务文件夹；
 - 默认工作区根对齐 `$XDG_DATA_HOME/rs-agent/rs-agent/workspace`，测试覆盖根回传到 DTO，且不使用 Electron userData 或仓库路径；

@@ -60,6 +60,9 @@
     { index: 'ndwi', pattern: /(?:\bndwi\b|水体|水域|水面|水情|湖泊|河流)/i },
     { index: 'ndvi', pattern: /(?:\bndvi\b|植被|绿度|长势|绿化)/i },
   ];
+  // 只认「计算/算 … 指数」这类动作，不把「什么是指数」也当成计算意图。
+  const GENERIC_INDEX_PATTERN =
+    /(?:计算|算一?下?|生成|做出|做|求|输出|导出|处理|跑)[^，。；;,.!?！？\n]{0,12}指数|指数[^，。；;,.!?！？\n]{0,6}(?:计算|算一?下?|生成|做|求|输出|导出|处理|跑)/i;
 
   function parseIntent(text) {
     const raw = typeof text === 'string' ? text.trim() : '';
@@ -68,7 +71,16 @@
     }
     const matched = KEYWORDS.filter((rule) => rule.pattern.test(raw));
     if (!matched.length) {
-      return null;
+      if (!GENERIC_INDEX_PATTERN.test(raw)) {
+        return null;
+      }
+      // 只说「计算指数」时由用户自己在卡上选择，不替他默认 NDVI。
+      return {
+        index: null,
+        definition: null,
+        text: raw,
+        ambiguous: ['ndvi', 'ndwi', 'evi', 'savi'],
+      };
     }
     // 一句话同时像植被又像水体时不要按关键词顺序偷偷定一种：把 NDVI/NDWI
     // 一起交给方案卡，由用户先选指数。显式写了 EVI/SAVI 时仍以显式指数为准。

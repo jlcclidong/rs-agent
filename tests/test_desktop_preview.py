@@ -173,8 +173,8 @@ def test_preview_rdylgn_uses_fixed_physical_range(tmp_path: Path) -> None:
     assert tuple(preview.array[0, -1]) == ramp_color("rdylgn", 1.0)
 
 
-def test_preview_rdylgn_infers_evi_range_and_marks_nodata_gray(tmp_path: Path) -> None:
-    """EVI 默认 [-0.2, 0.9]；NoData 用深灰而不是纯黑冒充有效值。"""
+def test_preview_rdylgn_infers_evi_range_and_marks_nodata_black(tmp_path: Path) -> None:
+    """EVI 默认 [-0.2, 0.9]；NoData 与 openrs 查看器一致涂纯黑。"""
     path = tmp_path / "evi.tif"
     data = np.linspace(-0.2, 0.9, 20 * 20, dtype=np.float32).reshape(1, 20, 20)
     data[:, :4, :] = -9999
@@ -186,8 +186,26 @@ def test_preview_rdylgn_infers_evi_range_and_marks_nodata_gray(tmp_path: Path) -
 
     assert (preview.vmin, preview.vmax) == (-0.2, 0.9)
     assert preview.fixed_range is True
-    assert tuple(preview.array[0, 0]) == (40, 40, 40)
-    assert tuple(preview.array[0, 0]) != (0, 0, 0)
+    assert tuple(preview.array[0, 0]) == (0, 0, 0)
+    assert tuple(preview.array[0, 0]) != (40, 40, 40)
+
+
+def test_preview_percentiles_exclude_nodata(tmp_path: Path) -> None:
+    """2%–98% 分位区间只统计有效像元，填充 -9999 不能把拉伸拉偏。"""
+    path = tmp_path / "ndvi-nodata-percentiles.tif"
+    data = np.full((1, 20, 20), 0.5, dtype=np.float32)
+    data[:, :4, :] = -9999
+    data[:, 4, 4] = 0.1
+    data[:, 5, 5] = 0.9
+    write_tif(path, data, nodata=-9999)
+
+    preview = build_preview(path, max_size=20, bands=(1,), ramp="vegetation")
+    low, high = preview.stretch_limits[0]
+
+    assert low >= 0.1
+    assert high <= 0.9
+    assert low > -9999
+    assert tuple(preview.array[0, 0]) == (0, 0, 0)
 
 
 def test_preview_true_color_uses_sensor_bands_not_always_123(tmp_path: Path) -> None:

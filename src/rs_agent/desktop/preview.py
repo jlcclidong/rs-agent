@@ -6,9 +6,10 @@
 * 绝不把整幅影像读进内存；
 * 按所选波段做灰度或 RGB 合成，默认使用线性 2–98% 分位拉伸；
 * 单波段传入 ramp 时按色带查表上色，直接产出伪彩色 RGB 像素；
-* 结果指数的 rdylgn 使用固定物理值域（NDVI/SAVI [-0.2, 0.8]、EVI [-0.2, 0.9]），
-  不按每景分位拉满；伪彩 NoData 涂深灰而不是纯黑；
-* 统计时排除 NoData 和 NaN，避免异常值把画面拉黑。
+* 结果指数的 rdylgn 使用固定物理值域（NDVI/SAVI [-0.2, 0.8]、EVI [-0.2, 0.9]）；
+  实际结果快视图默认仍按 2%–98% 分位拉伸；
+* 伪彩 NoData 涂纯黑 (0, 0, 0)，与 openrs 结果查看器一致；
+* 计算分位区间时排除 NoData 和 NaN，避免填充值把画面拉偏。
 
 读取失败统一抛出 ``PreviewError``（``ValueError`` 的子类），供窗口层捕获。
 """
@@ -39,8 +40,8 @@ INDEX_FIXED_RANGES = {
     "savi": (-0.2, 0.8),
     "evi": (-0.2, 0.9),
 }
-# 伪彩 NoData 用深灰，避免纯黑被误读成有效低值。
-PSEUDOCOLOR_NODATA = (40, 40, 40)
+# 伪彩 NoData 与 openrs 结果查看器一致，涂纯黑。
+PSEUDOCOLOR_NODATA = (0, 0, 0)
 
 
 class PreviewError(ValueError):
@@ -486,7 +487,7 @@ def build_preview(
                         low, high = fixed_range
                         scaled = (data[0] - low) / (high - low)
                         scaled = np.clip(scaled, 0.0, 1.0) * 255.0
-                        # NaN/NoData 会在后面统一涂深灰；先避免把 NaN 转成非法索引。
+                        # NaN/NoData 会在后面统一涂纯黑；先避免把 NaN 转成非法索引。
                         indexes = np.rint(np.where(valid, scaled, 0.0)).astype(np.intp)
                         array = ramp_lut[indexes]
                         limits = [fixed_range]

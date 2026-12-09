@@ -111,6 +111,32 @@ test('隐藏窗：说出指数只出方案卡，必须由用户点开算按钮�
   assert.equal(restored.resultVisible, true, '结果卡也应恢复');
 });
 
+test('隐藏窗：「帮我计算指数」直接出方案卡，不预选指数也不自动开算', {
+  timeout: 180000,
+}, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-generic-index-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fixture = createReflectanceFixture(path.join(dir, 'generic-4band.tif'));
+
+  const run = await runWorkspace([
+    { type: 'open', path: fixture },
+    { type: 'submitComposer', text: '帮我计算指数' },
+    { type: 'actionFinish' },
+  ]);
+  t.after(() => fs.rmSync(run.work, { recursive: true, force: true }));
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const plan = run.payload.steps[1].snapshot;
+  assert.equal(plan.planVisible, true, '泛指数意图应直接弹出方案卡');
+  assert.equal(plan.planIndex, '', '指数下拉不能替用户预选');
+  assert.equal(plan.planIndexChosen, false);
+  assert.deepEqual(plan.planIndexOptions, ['ndvi', 'ndwi', 'evi', 'savi']);
+  assert.match(plan.planText, /请选择指数/);
+  assert.match(plan.planText, /NDVI、NDWI、EVI、SAVI/);
+  assert.equal(plan.planConfirmDisabled, true, '未选指数前不能开算');
+  assert.equal(run.payload.computeRequests.length, 0, '不能自动开算');
+});
+
 test('隐藏窗：波段角色确实定不下来时仍停在方案卡补选，不偷偷开算', {
   timeout: 180000,
 }, async (t) => {

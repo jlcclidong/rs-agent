@@ -15,6 +15,8 @@ HTTP 接口（请求与响应都是 JSON）：
 * ``POST /preview``        从真实影像/计算结果生成快视图并另存新文件。
 * ``POST /workspace/list`` 列出工作区中的任务（一层含 ``task.json`` 的目录）。
 * ``POST /task/create``    用 ``rs_agent.desktop.tasks.create_task`` 落盘新任务。
+* ``POST /task/create-in-folder`` 把用户选中的文件夹直接初始化为任务根：
+  有 ``task.json`` 就打开；没有就在该文件夹补齐任务子目录并登记其中影像。
 * ``POST /task/import-folder`` 把任意文件夹导入为任务：有 ``task.json`` 就打开，
   没有就在应用工作区新建任务，并用 ``extra_roots`` 只登记源文件夹里的栅格路径。
 * ``POST /workspace/open`` 打开已有任务，返回任务、对话和图层。
@@ -67,6 +69,7 @@ _TASK_ENDPOINTS = frozenset(
     {
         "/workspace/list",
         "/task/create",
+        "/task/create-in-folder",
         "/task/import-folder",
         "/workspace/open",
         "/conversation/create",
@@ -132,6 +135,7 @@ def _task_modules() -> dict[str, Any]:
                 "tasks": tasks_module,
                 "conversations": conversations_module,
                 "create_task": tasks_module.create_task,
+                "create_task_in_folder": tasks_module.create_task_in_folder,
                 "open_task": tasks_module.open_task,
                 "ensure_external_task_mirror": tasks_module.ensure_external_task_mirror,
                 "find_external_task_mirror": tasks_module.find_external_task_mirror,
@@ -208,17 +212,32 @@ def _root_within(workspace_root: Path, candidate: Path) -> bool:
 
 
 def _task_is_external(task_root: Path, workspace_root: Path) -> bool:
-    """工作区以外的任务只能通过工作区镜像继续写入，源目录始终只读。"""
+    """判断任务根是否在工作区之外。"""
     return not _root_within(workspace_root, task_root)
 
 
-def _writable_task_root(task_root: Path, workspace_root: Path) -> Path:
-    """把误传的外部源路径改到已有镜像；没有镜像时拒绝写入。
+def _task_writes_in_place(task_root: Path) -> bool:
+    """用户用「新建任务」选中的文件夹直接作为可写任务根。
 
-    正常路径下主进程拿到的已经是镜像 ``task.root``，这里只是防御：任何
-    ``/layer/register``、对话写入或开算都不允许直接落到工作区外的源目录。
+    这类任务在 ``task.json`` 里带 ``write_in_place``，与旧的外部导入任务
+    （需要工作区镜像）区分开；坏 task.json 一律按需要镜像处理。
+    """
+    try:
+        task = _task_modules()["open_task"](task_root)
+    except (OSError, ValueError):
+        return False
+    return bool(getattr(task, "write_in_place", False))
+
+
+def _writable_task_root(task_root: Path, workspace_root: Path) -> Path:
+    """返回实际可写任务根。
+
+    工作区内任务和用户直选文件夹的任务直接写入；旧的外部导入任务仍然
+    只通过已有工作区镜像写入，绝不回写源目录。
     """
     if not _task_is_external(task_root, workspace_root):
+        return task_root
+    if _task_writes_in_place(task_root):
         return task_root
     modules = _task_modules()
     mirror = modules["find_external_task_mirror"](workspace_root, task_root)
@@ -387,6 +406,70 @@ def _create_task(payload: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _create_task_in_folder(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """把用户选中的文件夹直接作为任务目录打开或初始化。
+
+    与 ``/task/import-folder`` 不同：这里不建工作区镜像，也不把任务放回应用
+    工作区。文件夹已有 ``task.json`` 时直接打开；没有时在原文件夹补齐任务
+    子目录，并扫描文件夹根、``input/``、``results/`` 中已有影像登记进
+    ``layers.json``，原件保持原位。
+    """
+    modules = _task_modules()
+    workspace_root = _workspace_root(payload)
+    raw_folder = (
+        payload.get("folder")
+        or payload.get("source_dir")
+        or payload.get("task_dir")
+    )
+    folder = _resolve_path(raw_folder, field="folder")
+    if not folder.is_dir():
+        raise RequestError(
+            f"选择的路径不是文件夹：{folder}",
+            code="invalid_folder",
+        )
+    requested_name = _optional_text(payload.get("name"), field="name")
+
+    def create_or_open() -> dict[str, Any]:
+        metadata_path = folder / modules["tasks"].TASK_METADATA_FILE
+        if metadata_path.is_file():
+            task = modules["open_task"](folder)
+            result = _task_open_payload(task, ensure_dirs=True, read_only=False)
+            result.update(
+                {
+                    "created": False,
+                    "imported": False,
+                    "opened": True,
+                    "in_place": True,
+                }
+            )
+            return result
+        chosen_name = (requested_name or folder.name or "未命名任务").strip() or "未命名任务"
+        task = modules["create_task_in_folder"](folder, chosen_name)
+        result = _task_open_payload(
+            task,
+            extra_roots=[folder],
+            ensure_dirs=False,
+        )
+        result.update(
+            {
+                "created": True,
+                "imported": False,
+                "opened": False,
+                "in_place": True,
+            }
+        )
+        return result
+
+    with _TASK_LOCK:
+        result = _run_task_operation(create_or_open)
+    return {
+        "ok": True,
+        "folder": str(folder),
+        "workspace_root": str(workspace_root),
+        **result,
+    }
+
+
 def _task_open_payload(
     task: Any,
     *,
@@ -446,20 +529,21 @@ def _open_workspace_task(payload: Mapping[str, Any]) -> dict[str, Any]:
     workspace_root = _workspace_root(payload)
     task_root = _task_dir(payload)
     external = _task_is_external(task_root, workspace_root)
+    in_place = external and _task_writes_in_place(task_root)
 
     def open_task() -> dict[str, Any]:
-        if external:
-            # 工作区外任务先建/复用镜像；响应和后续写盘都只指向镜像。
+        if external and not in_place:
+            # 旧的外部导入任务先建/复用镜像；响应和后续写盘都只指向镜像。
             # 首次建镜像时会把源任务栅格登记到镜像 layers.json，源目录只读。
             task = modules["ensure_external_task_mirror"](workspace_root, task_root)
             return _task_open_payload(task, ensure_dirs=True, read_only=False)
         task = modules["open_task"](task_root)
-        return _task_open_payload(task)
+        return _task_open_payload(task, ensure_dirs=True, read_only=False)
 
     with _TASK_LOCK:
         result = _run_task_operation(open_task)
-    response = {"ok": True, "external": external, **result}
-    if external:
+    response = {"ok": True, "external": external, "in_place": in_place, **result}
+    if external and not in_place:
         # 告诉调用方来源仍在工作区外；可写 task_root 已经是上面的镜像。
         response["external_source_root"] = result["task"].get("external_source_root") or str(task_root)
     return response
@@ -492,15 +576,23 @@ def _import_folder_task(payload: Mapping[str, Any]) -> dict[str, Any]:
         metadata_path = source_dir / modules["tasks"].TASK_METADATA_FILE
         if metadata_path.is_file():
             external = _task_is_external(source_dir, workspace_root)
-            if external:
-                # 有 task.json 的外部任务同样走工作区镜像，不再只读打开源根。
+            in_place = external and _task_writes_in_place(source_dir)
+            if external and not in_place:
+                # 旧的外部任务继续走工作区镜像，不再只读打开源根。
                 task = modules["ensure_external_task_mirror"](workspace_root, source_dir)
                 result = _task_open_payload(task, ensure_dirs=True, read_only=False)
             else:
                 task = modules["open_task"](source_dir)
-                result = _task_open_payload(task)
-            result.update({"imported": False, "opened": True, "external": external})
-            if external:
+                result = _task_open_payload(task, ensure_dirs=True, read_only=False)
+            result.update(
+                {
+                    "imported": False,
+                    "opened": True,
+                    "external": external,
+                    "in_place": in_place,
+                }
+            )
+            if external and not in_place:
                 result["external_source_root"] = (
                     result["task"].get("external_source_root") or str(source_dir)
                 )
@@ -909,6 +1001,8 @@ def _task_endpoint(pathname: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         return _list_workspace(payload)
     if pathname == "/task/create":
         return _create_task(payload)
+    if pathname == "/task/create-in-folder":
+        return _create_task_in_folder(payload)
     if pathname == "/task/import-folder":
         return _import_folder_task(payload)
     if pathname == "/workspace/open":

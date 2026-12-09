@@ -340,6 +340,12 @@ class IndexService:
             "nodata": output_nodata,
         }
         roles = list(_INDEX_ROLES[index])
+        # 源影像没有声明 NoData 时，全为 0 的像元通常是影像外扩的填充。
+        # 只有参与计算的每个角色都为 0 才按 NoData 写出；部分波段为 0 的
+        # 真实像元保持原公式结果。EVI/SAVI 因此与 NDVI 的全 0 处理一致。
+        zero_fill_enabled = all(
+            math.isnan(_band_nodata(resolutions[role])) for role in roles
+        )
         chunk_count = 0
         with ExitStack() as stack:
             datasets = {
@@ -357,6 +363,7 @@ class IndexService:
                             min(chunk_size, reference_header.height - row),
                         )
                         prepared: dict[str, np.ndarray] = {}
+                        zero_fill: np.ndarray | None = None
                         for role in roles:
                             resolution = resolutions[role]
                             array = _read_window(
@@ -366,6 +373,13 @@ class IndexService:
                                 window,
                                 resample=bool(grid["resampled"]),
                             )
+                            if zero_fill_enabled:
+                                role_zero = np.asarray(array) == 0
+                                zero_fill = (
+                                    role_zero
+                                    if zero_fill is None
+                                    else zero_fill & role_zero
+                                )
                             nodata = _band_nodata(resolution)
                             prepared[role] = prepare_band_array(
                                 array,
@@ -379,6 +393,8 @@ class IndexService:
                             window.height, window.width
                         )
                         block[~np.isfinite(block)] = np.float32(output_nodata)
+                        if zero_fill is not None:
+                            block[zero_fill] = np.float32(output_nodata)
                         output.write(block, 1, window=window)
                         chunk_count += 1
                 output.update_tags(

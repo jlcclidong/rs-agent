@@ -71,6 +71,9 @@ class Task:
     # 工作区外任务的源目录绝对路径；普通任务为 None。镜像任务只在工作区写盘，
     # 这里记录的源路径仅用于复用镜像和展示，绝不用于回写。
     external_source_root: str | None = None
+    # 用户新建任务时直接选中的文件夹就是可写任务根，不再建工作区镜像。
+    # 旧 task.json 没有该字段时保持 False，导入外部任务仍沿用镜像规则。
+    write_in_place: bool = False
 
     @property
     def input_dir(self) -> Path:
@@ -116,6 +119,8 @@ class Task:
         }
         if self.external_source_root:
             payload["external_source_root"] = self.external_source_root
+        if self.write_in_place:
+            payload["write_in_place"] = True
         return payload
 
 
@@ -200,6 +205,44 @@ def create_task(
     return task
 
 
+def create_task_in_folder(
+    folder: str | Path,
+    name: str,
+    *,
+    task_id: str | None = None,
+) -> Task:
+    """把用户选中的文件夹直接初始化成任务目录。
+
+    与 :func:`create_task` 不同，这里不另建工作区子目录，``folder`` 本身就是
+    任务根。已有文件保持不动，只按需补齐任务子目录、``task.json`` 和
+    ``layers.json``；不会复制、移动或改写文件夹里已有的影像。
+    """
+    chosen_name = name.strip()
+    if not chosen_name:
+        raise ValueError("任务名称不能为空")
+    root = Path(folder).expanduser().resolve()
+    if root.exists() and not root.is_dir():
+        raise ValueError(f"任务路径不是文件夹：{root}")
+    if (root / TASK_METADATA_FILE).exists():
+        raise FileExistsError(f"文件夹已有 task.json，应直接打开：{root}")
+
+    root.mkdir(parents=True, exist_ok=True)
+    for directory in TASK_SUBDIRECTORIES:
+        (root / directory).mkdir(exist_ok=True)
+    task = Task(
+        task_id=_validate_task_id(task_id or uuid.uuid4().hex),
+        name=chosen_name,
+        root=root,
+        created_at=_now_iso(),
+        write_in_place=True,
+    )
+    _write_json(task.metadata_path, task.to_dict())
+    # 文件夹里可能已经有用户自己的 layers.json；只有缺失时才写空清单。
+    if not task.layer_registry_path.exists():
+        _write_json(task.layer_registry_path, {"layers": []})
+    return task
+
+
 def open_task(task_dir: str | Path) -> Task:
     """从任务文件夹（或其中的 task.json）重新读出任务元数据。"""
     candidate = Path(task_dir).expanduser()
@@ -218,6 +261,9 @@ def open_task(task_dir: str | Path) -> Task:
     external_source_root = payload.get("external_source_root")
     if external_source_root is not None and not isinstance(external_source_root, str):
         raise ValueError(f"任务元数据字段 external_source_root 必须是字符串：{metadata_path}")
+    write_in_place = payload.get("write_in_place", False)
+    if not isinstance(write_in_place, bool):
+        raise ValueError(f"任务元数据字段 write_in_place 必须是布尔值：{metadata_path}")
     return Task(
         task_id=task_id,
         name=name,
@@ -228,6 +274,7 @@ def open_task(task_dir: str | Path) -> Task:
             if external_source_root and external_source_root.strip()
             else None
         ),
+        write_in_place=write_in_place,
     )
 
 

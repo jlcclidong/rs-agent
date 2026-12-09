@@ -2582,6 +2582,10 @@
           // 首次恢复不是“切换任务”，任务 ID 未变时不误清本不存在的画布。
           const restored = info?.current_task;
           if (restored?.task_id && !currentTask) {
+            // 用户自选文件夹里的任务不在应用工作区列表中，也要让当前任务可见。
+            if (!tasks.some((item) => item.task_id === restored.task_id)) {
+              tasks = [restored, ...tasks];
+            }
             currentTask = tasks.find((item) => item.task_id === restored.task_id) || restored;
             renderTaskList();
             const previousTaskId = taskIdOf(currentTask);
@@ -2802,6 +2806,64 @@
     }
   }
 
+  /**
+   * 把用户选中的文件夹变成任务：文件夹就是任务根，已有影像只登记不复制。
+   * 已有 task.json 时由 sidecar 直接打开。
+   */
+  async function createTaskInFolderThroughUi(folderPath) {
+    if (!requireBridge('新建任务')) {
+      return { ok: false, message: 'bridge_unavailable' };
+    }
+    if (!folderPath) {
+      return { ok: false, message: 'folder_path 不能为空' };
+    }
+    const previousTaskId = taskIdOf(currentTask);
+    try {
+      const response = await bridge.createTaskInFolder(folderPath);
+      if (!response?.ok) {
+        showToast(response?.message || '新建任务失败');
+        return response || { ok: false };
+      }
+      const applied = await applyOpenedTask(response, previousTaskId);
+      const label = response.task?.name || response.task?.task_id || '';
+      showToast(response.opened
+        ? `已打开任务「${label}」`
+        : `已在此文件夹新建任务「${label}」`);
+      return applied;
+    } catch (error) {
+      showToast(error?.message || '新建任务失败');
+      return { ok: false, message: error?.message || '新建任务失败' };
+    }
+  }
+
+  /** 「新建任务…」：先弹系统文件夹选择框；取消时不建任务。 */
+  async function createTaskDialogThroughUi() {
+    if (!requireBridge('新建任务')) {
+      return { ok: false, message: 'bridge_unavailable' };
+    }
+    try {
+      const response = await bridge.createTaskDialog();
+      if (response?.canceled) {
+        return response;
+      }
+      if (!response?.ok) {
+        showToast(response?.message || '新建任务失败');
+        return response || { ok: false };
+      }
+      const previousTaskId = taskIdOf(currentTask);
+      const applied = await applyOpenedTask(response, previousTaskId);
+      const label = response.task?.name || response.task?.task_id || '';
+      showToast(response.opened
+        ? `已打开任务「${label}」`
+        : `已在此文件夹新建任务「${label}」`);
+      return applied;
+    } catch (error) {
+      showToast(error?.message || '新建任务失败');
+      return { ok: false, message: error?.message || '新建任务失败' };
+    }
+  }
+
+  /** 兼容旧调用/离线探针：按名称在应用工作区创建任务。 */
   async function createTaskThroughUi(name) {
     if (!requireBridge('新建任务')) {
       return { ok: false, message: 'bridge_unavailable' };
@@ -4476,7 +4538,7 @@
   }
 
   function planFormulaText(plan) {
-    if (!plan?.definition) {
+    if (!plan?.definition || (plan.ambiguous?.length && !plan.indexChosen)) {
       return '尚未选择指数';
     }
     if (plan.index === 'savi') {
@@ -4855,7 +4917,7 @@
       button.title = '这次方案已经确认并开算过；结果卡在下方，方案卡保持只读';
     } else if (plan?.ambiguous?.length && !plan.indexChosen) {
       button.textContent = '请先选择指数';
-      button.title = '这句话同时像植被和水体；先在卡上选定 NDVI 或 NDWI';
+      button.title = '先在卡上选定要计算的指数，再补齐每个角色的影像和波段';
     } else {
       button.textContent = `按 ${name} 开算`;
       if (grid.state === 'loading') {
@@ -4882,7 +4944,7 @@
     if (planIsLocked(plan)) {
       ask.textContent = `已按 ${name} 开算，方案卡保持只读，结果卡在下方。`;
     } else if (plan?.ambiguous?.length && !plan.indexChosen) {
-      ask.textContent = '先选择指数（NDVI 或 NDWI），再为每个角色指定影像和波段。';
+      ask.textContent = '先选择要计算的指数，再为每个角色指定影像和波段。';
     } else if (grid.state === 'loading') {
       ask.textContent = '正在读取所选影像的网格元数据…';
     } else if (grid.state === 'crs_mismatch') {
@@ -5053,12 +5115,19 @@
     syncPlanAsk(plan);
   }
 
+  function planAmbiguousPrompt(plan) {
+    const choices = (plan?.ambiguous || [])
+      .map((key) => intentApi.INDEXES[key]?.name || key.toUpperCase())
+      .filter(Boolean);
+    return choices.length ? `请选择指数（${choices.join('、')}）` : '请选择指数';
+  }
+
   function planLeadText(plan) {
     const name = plan.definition.name;
     const sourceName = plan.sourceName || openedRaster?.fileName || baseName(plan.sourcePath);
     const hasSource = Boolean(plan.sourcePath);
     if (plan.ambiguous?.length && !plan.indexChosen) {
-      return '这句话同时像植被（NDVI）和水体（NDWI）。先在卡上选一种指数，再为每个角色指定影像和波段；最后由你点「按 … 开算」。';
+      return '已识别计算指数的意图，但还没有替你选定指数。先在卡上选择 NDVI、NDWI、EVI 或 SAVI，再为每个角色指定影像和波段；最后由你点「按 … 开算」。';
     }
     if (hasSource) {
       return `将按当前对话里指定的 ${sourceName} 处理。${plan.definition.summary} 已按 ${name} 给出方案；检查角色和波段后，由你点「按 ${name} 开算」。`;
@@ -5305,7 +5374,7 @@
     if (plan.ambiguous?.length && !plan.indexChosen) {
       const prompt = document.createElement('option');
       prompt.value = '';
-      prompt.textContent = '请选择指数（NDVI 或 NDWI）';
+      prompt.textContent = planAmbiguousPrompt(plan);
       indexSelect.appendChild(prompt);
     }
     for (const key of intentApi.INDEX_ORDER || ['ndvi', 'ndwi', 'evi', 'savi']) {
@@ -5325,7 +5394,7 @@
     });
     indexDd.appendChild(indexSelect);
     if (plan.ambiguous?.length && !plan.indexChosen) {
-      indexDd.appendChild(makeNode('span', 'plan-index-hint', '这句话同时像植被和水体'));
+      indexDd.appendChild(makeNode('span', 'plan-index-hint', '不替你预选，请自己选一种指数'));
     }
     list.append(makeNode('dt', '', '指数'), indexDd);
 
@@ -5897,7 +5966,7 @@
       let reason = 'plan_incomplete';
       let message = '角色还没有选全：每个角色都要选择影像和波段，机器猜测的波段也要人工确认后才能开算。';
       if (plan.ambiguous?.length && !plan.indexChosen) {
-        message = '这句话同时像植被和水体；请先在方案卡上选定 NDVI 或 NDWI，再补齐每个角色的影像和波段。';
+        message = '请先在方案卡上选定要计算的指数，再补齐每个角色的影像和波段。';
       } else if (grid.state === 'loading') {
         reason = 'plan_grid_loading';
         message = '正在读取所选影像的网格元数据；读取完成前不会开算。';
@@ -6702,7 +6771,7 @@
         openMentionMenu('');
         break;
       case 'new-task':
-        openTaskModal();
+        createTaskDialogThroughUi();
         break;
       case 'open-task':
         if (!requireBridge('打开任务')) {
@@ -7546,6 +7615,10 @@
     },
     async createTask(name) {
       const response = await createTaskThroughUi(name);
+      return { response, snapshot: probeSnapshot() };
+    },
+    async createTaskInFolder(folderPath) {
+      const response = await createTaskInFolderThroughUi(folderPath);
       return { response, snapshot: probeSnapshot() };
     },
     async openTask(taskRoot) {

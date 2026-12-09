@@ -19,11 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from rs_agent.agent import WRAPPED_TOOLS, model_available, resolve_model
-from rs_agent.desktop.chat_write_guard import (
-    CHAT_INDEX_PLAN_CARD_REPLY,
-    is_index_compute_request,
-    sandbox_chat_tools,
-)
+from rs_agent.desktop.chat_write_guard import sandbox_chat_tools
 from rs_agent.desktop.conversation_context import build_agent_context
 from rs_agent.desktop.conversations import (
     ConversationMessage,
@@ -348,15 +344,9 @@ def run_chat_turn(
     # 用户消息先落盘；即使模型请求失败，历史里也有这条可见输入。
     append("user", text)
 
-    # 明确要求计算指数时不进入写文件工具路径，也不发起模型请求；指数仍由
-    # 方案卡确认后经本地 IndexService 执行。只提到指数名词的句子不会命中。
-    if is_index_compute_request(text):
-        updated = append("assistant", CHAT_INDEX_PLAN_CARD_REPLY)
-        return {
-            "reply": CHAT_INDEX_PLAN_CARD_REPLY,
-            "conversation": updated.to_dict(),
-            "tool_names": list(CHAT_TOOL_NAMES),
-        }
+    # 指数意图由界面直接弹出方案卡；后台不再用固定文字代替回答，也不把
+    # 这段文字写进对话历史冒充助手回复。即使请求走到这里，也没有指数计算
+    # 工具可绕过方案卡。
 
     try:
         layers = list_layers(task)
