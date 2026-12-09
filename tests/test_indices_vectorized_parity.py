@@ -131,6 +131,32 @@ def test_nodata_sentinel_variants_match_list_exactly() -> None:
         )
 
 
+def test_savi_matches_cpp_intermediate_float_rounding() -> None:
+    """SAVI 的除法先按 float 取整，再乘 double (1+L)。
+
+    ``RSIndexCalculator.cpp::CalcSAVI`` 的表达式是
+    ``(float)((n - r) / denom * (1.0 + L))``；C++ 里两 float 相除先得到
+    float，然后与 double ``(1.0 + L)`` 相乘。旧实现把除法留在 float64，
+    最后才取整，末位会与桌面端不一致。
+    """
+    cases = [
+        (0.0236432496458292, 0.9009273648262024),
+        (-0.34053656458854675, 0.5768573880195618),
+        (-0.731916606426239, -0.1937740296125412),
+        (-0.5930895209312439, -0.4753733277320862),
+        (0.5007293224334717, -0.43918249011039734),
+    ]
+    nir = np.array([[item[0] for item in cases]], dtype=np.float64)
+    red = np.array([[item[1] for item in cases]], dtype=np.float64)
+    expected = []
+    for near, visible in cases:
+        denominator = f32(f32(near) + f32(visible) + 0.5)
+        ratio = f32(f32(f32(near) - f32(visible)) / denominator)
+        expected.append(f32(ratio * (1.0 + 0.5)))
+    _assert_same_bits(calc_savi(nir, red, NAN), expected)
+    _assert_same_bits(calc_savi_list(_flat(nir), _flat(red), NAN), expected)
+
+
 def test_denominator_thresholds_include_below_and_above() -> None:
     epsilon = f32(1e-10)
     below = _next_after(epsilon, 0.0)

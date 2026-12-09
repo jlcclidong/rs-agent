@@ -102,7 +102,10 @@ def calc_savi_list(nir, red, nodata: float, soil_l: float = 0.5) -> list[float]:
         denominator = f32(near + visible + soil)
         if f32(abs(denominator)) < f32(_DENOM_EPSILON):
             return sentinel
-        return f32(f32(near - visible) / denominator * (1.0 + soil))
+        # C++ ``CalcSAVI`` 先做 float 除法取整，再乘 double ``(1.0 + L)``，
+        # 最后转回 float；这里保持同一取整位置。
+        ratio = f32(f32(near - visible) / denominator)
+        return f32(ratio * (1.0 + soil))
 
     return _pair(nir, red, nodata, formula)
 
@@ -193,7 +196,9 @@ def calc_savi(nir, red, nodata: float, soil_l: float = 0.5) -> list[float] | np.
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         denominator = f32_array(near + visible + soil)
         bad |= f32_array(np.abs(denominator)) < f32(_DENOM_EPSILON)
-        value = f32_array(f32_array(near - visible) / denominator * (1.0 + soil))
+        # 与 C++ 一致：先按 float 除法取整，再乘 double (1+L)，最后转回 float。
+        ratio = f32_array(f32_array(near - visible) / denominator)
+        value = f32_array(ratio * (1.0 + soil))
     return _return_index(_filled_result(near.shape, sentinel, bad, value), (nir, red))
 
 
