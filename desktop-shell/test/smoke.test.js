@@ -195,7 +195,7 @@ test('plan 态显示用户气泡，水体走独立 NDWI 方案卡', () => {
     '本次不做云掩膜',
     'NDWI = (Green − NIR) / (Green + NIR)（McFeeters）',
     'results/NDWI_S2L2A_20260918_Changchun.tif',
-    '可以先按 NDWI 开始吗？',
+    '将直接按 NDWI 开算，不再二次确认。',
     '按 NDWI 开算',
     '调整波段',
     'data-command="run-ndwi"',
@@ -295,7 +295,7 @@ test('主界面按第二版结构组织，菜单为文件、视图、设置、�
     'QUANTIFICATION_VALUE',
     'NoData = −9999',
     'results/NDVI_S2L2A_20260918_Changchun.tif',
-    '可以先按 NDVI 开始吗？',
+    '将直接按 NDVI 开算，不再二次确认。',
     '按 NDVI 开算',
     '调整波段',
     '若要换一种算法，直接在下面说即可。',
@@ -316,7 +316,7 @@ test('主界面按第二版结构组织，菜单为文件、视图、设置、�
     '首版支持 NDVI / NDWI / EVI / SAVI',
     '核对画布',
     '拖曳边缘可调宽',
-    '快视图 <span id="zoomLabel">100</span>% · 10 m',
+    '快视图 <span id="zoomLabel">100</span>% · <span id="hudResolution">无地理参考</span>',
     '拉伸 · 线性 2-98%（非数据改写）',
     '真彩 · (R,G,B)=B4/B3/B2',
     '伪彩色 · NDVI',
@@ -401,7 +401,7 @@ test('画布顶栏是单行紧凑芯片，缩放百分比只在画井里', () =>
   assert.ok(toolbar.includes('id="compareBtn"'));
   assert.ok(toolbar.includes('id="splitBtn"'));
   assert.equal(toolbar.includes('100%'), false, '缩放百分比不应夹在缩放按钮中间');
-  assert.ok(html.includes('快视图 <span id="zoomLabel">100</span>% · 10 m'));
+  assert.ok(html.includes('快视图 <span id="zoomLabel">100</span>% · <span id="hudResolution">无地理参考</span>'));
   assert.ok(html.includes('id="previewFlag"'), '降采样快视图应有诚实标注节点');
   assert.ok(html.includes('预览 · 非原始分辨率'));
   assert.ok(html.includes('显示拉伸不影响数据值'));

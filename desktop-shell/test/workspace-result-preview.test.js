@@ -1,8 +1,9 @@
 'use strict';
 
 /**
- * 文件夹里点开已算 NDVI 结果：必须和刚算完时一样用 RdYlGn 固定值域，
- * 并显示结果是怎么算的（指数、公式、角色文件/波段、定标、云掩膜、统计、输出）。
+ * 文件夹里点开已算 NDVI 结果：必须和刚算完时一样用 Vegetation 色带 +
+ * 2%–98% 分位拉伸，并显示结果是怎么算的（指数、公式、角色文件/波段、
+ * 定标、云掩膜、统计、输出）。
  */
 
 const test = require('node:test');
@@ -69,7 +70,7 @@ async function runWorkspace(steps, options = {}) {
   };
 }
 
-test('隐藏窗：文件夹点开结果 tif 返回 RdYlGn 固定值域并显示计算说明', {
+test('隐藏窗：文件夹点开结果 tif 返回 Vegetation + 分位拉伸并显示计算说明', {
   timeout: 240000,
 }, async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-result-preview-case-'));
@@ -106,11 +107,14 @@ test('隐藏窗：文件夹点开结果 tif 返回 RdYlGn 固定值域并显示�
   const snapshot = selected.payload.steps[2].snapshot;
 
   assert.equal(preview.ok, true);
-  assert.equal(preview.preview.ramp, 'rdylgn', '结果 tif 应使用 RdYlGn 色带');
+  assert.equal(preview.preview.ramp, 'vegetation', '结果 tif 应使用 Vegetation 色带');
   assert.equal(preview.preview.mode, 'pseudocolor');
-  assert.equal(preview.preview.vmin, -0.2, 'NDVI 固定值域下端');
-  assert.equal(preview.preview.vmax, 0.8, 'NDVI 固定值域上端');
-  assert.equal(preview.preview.fixedRange, true);
+  assert.equal(preview.preview.vmin, null, '植被结果不再写死物理值域');
+  assert.equal(preview.preview.vmax, null);
+  assert.equal(preview.preview.fixedRange, false);
+  const limits = preview.preview.stretchLimits;
+  assert.ok(Array.isArray(limits) && limits.length === 1, '必须带回实际拉伸区间');
+  assert.ok(limits[0][0] < limits[0][1], '2%–98% 区间应有效');
 
   const info = preview.resultInfo;
   assert.equal(info.isResult, true);
@@ -125,8 +129,8 @@ test('隐藏窗：文件夹点开结果 tif 返回 RdYlGn 固定值域并显示�
   assert.equal(info.outputPath, outputPath);
 
   assert.equal(snapshot.previewOnly, true, '文件夹点选仍是预览态');
-  assert.match(snapshot.liveDisplayChip, /RdYlGn/);
-  assert.match(snapshot.liveDisplayChip, /\[-0\.2,0\.8\]/);
+  assert.ok(!('liveDisplayChip' in snapshot), '工具栏不再放伪彩色说明芯片');
+  assert.equal(snapshot.compareBtnVisible, true, '去掉芯片后「对比」按钮仍需可见');
   assert.equal(snapshot.canvasResultInfoVisible, true, '结果说明应可见');
   assert.match(snapshot.canvasResultInfoText, /NDVI/);
   assert.match(snapshot.canvasResultInfoText, /未做云掩膜/);

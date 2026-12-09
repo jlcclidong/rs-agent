@@ -139,7 +139,7 @@
                     </table>
                   </details>
 
-                  <p class="plan-ask">可以先按 NDVI 开始吗？</p>
+                  <p class="plan-ask">红光和近红外已确定，将直接按 NDVI 开算，不再二次确认。</p>
                   <div class="actions">
                     <button class="btn-primary" type="button" data-command="run-ndvi">按 NDVI 开算</button>
                     <button class="btn-quiet" type="button" data-command="adjust-bands">调整波段</button>
@@ -195,7 +195,7 @@
                     </table>
                   </details>
 
-                  <p class="plan-ask">可以先按 NDWI 开始吗？</p>
+                  <p class="plan-ask">绿光和近红外已确定，将直接按 NDWI 开算，不再二次确认。</p>
                   <div class="actions">
                     <button class="btn-primary" type="button" data-command="run-ndwi">按 NDWI 开算</button>
                     <button class="btn-quiet" type="button" data-command="adjust-bands">调整波段</button>
@@ -232,6 +232,7 @@
                   <p class="prose result-lead">已按确认的方案算完 NDVI，结果已写入右侧核对画布。</p>
 
                   <dl class="stat-block">
+                    <div><dt>尺寸</dt><dd>4096 × 3472</dd></div>
                     <div><dt>有效像元</dt><dd>13,247,891 <span class="unit">（95.8%）</span></dd></div>
                     <div><dt>最小 / 最大</dt><dd>−0.184 / 0.863</dd></div>
                     <div><dt>均值</dt><dd>0.218</dd></div>
@@ -344,7 +345,6 @@
                 <span class="chip">拉伸 · 线性 2-98%（非数据改写）</span>
                 <span class="chip" data-states="nomodel plan plan-bands opened" id="displayChip">真彩 · (R,G,B)=B4/B3/B2</span>
                 <span class="chip" data-states="resultlike">伪彩色 · NDVI</span>
-                <span class="chip" id="liveDisplayChip" hidden></span>
               </div>
               <div class="tool-check" data-states="scene opened">
                 <button class="tool-text" id="compareBtn" type="button" disabled>对比</button>
@@ -356,7 +356,7 @@
 
             <div class="well" id="canvasEl">
               <div class="well-hud" data-states="scene opened">
-                <span>快视图 <span id="zoomLabel">100</span>% · 10 m</span>
+                <span>快视图 <span id="zoomLabel">100</span>% · <span id="hudResolution">无地理参考</span></span>
                 <span class="preview-flag" id="previewFlag" hidden>预览 · 非原始分辨率</span>
                 <span data-states="resultlike"> · 显示拉伸不影响数据值</span>
               </div>
@@ -397,13 +397,13 @@
               </div>
 
               <div class="well-footer" data-states="scene opened">
-                <div class="scale">
-                  <span class="scale-bar"></span>
-                  <span>1 km</span>
+                <div class="scale" id="scaleReadout">
+                  <span class="scale-bar" id="scaleBar"></span>
+                  <span id="scaleText">无地理参考</span>
                 </div>
                 <div class="ramp" data-states="resultlike">
                   <img src="assets/ndvi-colorbar.png" alt="NDVI 色带" />
-                  <div class="ramp-ticks"><span>−0.2</span><span>0</span><span>0.4</span><span>0.8</span></div>
+                  <div class="ramp-ticks"><span>−0.12</span><span>0.18</span><span>0.47</span><span>0.78</span></div>
                 </div>
                 <div class="ramp" id="liveRamp" hidden>
                   <img id="liveRampImg" src="assets/ndvi-colorbar.png" alt="指数色带" />
@@ -411,11 +411,11 @@
                 </div>
               </div>
 
-              <div class="overview" data-states="scene opened">
+              <div class="overview" id="overview" data-states="scene opened">
                 <div id="overviewSourceBox" data-states="nomodel plan plan-bands opened"><img id="overviewSourceImg" src="assets/overview-truecolor.png" alt="真彩总览" /></div>
                 <div data-states="resultlike"><img src="assets/overview-ndvi.png" alt="NDVI 总览" /></div>
                 <div id="liveOverviewResult" hidden><img id="liveOverviewResultImg" alt="计算结果总览" /></div>
-                <div class="box"></div>
+                <div class="box" id="overviewBox"></div>
               </div>
             </div>
 

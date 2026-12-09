@@ -34,6 +34,8 @@ contextBridge.exposeInMainWorld('rsAgent', {
   getRecentTasks: () => ipcRenderer.invoke('workspace:recent'),
   createTask: (name, options) => ipcRenderer.invoke('task:create', { name, ...(options || {}) }),
   openTask: (taskRoot) => ipcRenderer.invoke('task:open', taskRoot),
+  // 用系统文件管理器打开真实任务目录；路径只由主进程校验后交给 shell.openPath。
+  openTaskFolder: (taskRoot) => ipcRenderer.invoke('task:open-folder', taskRoot),
   openTaskDialog: () => ipcRenderer.invoke('task:open-dialog'),
   importFolder: (folderPath, options) =>
     ipcRenderer.invoke('task:import-folder', { folderPath, ...(options || {}) }),

@@ -1461,6 +1461,9 @@ details.folds[open] > summary::before {
 .instr-layer {
   margin: 0;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
   font-weight: 400;
   color: var(--color-ink-soft);
@@ -1505,7 +1508,15 @@ details.folds[open] > summary::before {
   gap: 4px;
 }
 
+/* 显示说明可以先被压缩，右侧「对比 / 分屏」始终保留在工具栏可见范围。 */
+.tool-display {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
 .tool-check {
+  flex: 0 0 auto;
   margin-left: auto;
   gap: 12px;
 }
@@ -1830,8 +1841,15 @@ button.chip:hover {
 .scale-bar {
   display: block;
   width: 3.4rem;
+  max-width: 12rem;
   height: 0;
   border-bottom: 2px solid var(--color-well-ink);
+  transition: width 0.12s ease-out;
+}
+
+.scale[data-georef="false"] .scale-bar {
+  width: 0;
+  border-bottom-color: transparent;
 }
 
 .ramp {
@@ -1873,10 +1891,10 @@ button.chip:hover {
 
 .overview .box {
   position: absolute;
-  left: 14%;
-  top: 16%;
-  width: 72%;
-  height: 68%;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
   border: 1.5px solid #f2e38a;
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
   pointer-events: none;

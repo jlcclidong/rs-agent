@@ -357,7 +357,7 @@ test('隐藏窗：对话里的「工作中」覆盖准备方案、计算中、�
     { type: 'actionFinish' },
     // 真正点开算按钮，拉长 computeIndex 来观察「工作中 · 计算中」。
     { type: 'setDelay', compute: 250 },
-    { type: 'planCalibrationConfirm', options: { confirmed: true } },
+    { type: 'planCalibrationConfirm', options: { confirmed: true, awaitAuto: false } },
     { type: 'confirmStart', options: { settleMs: 80 } },
     { type: 'actionFinish' },
     // 非指数对话：拉长 chat:send 来观察「工作中 · 等待模型」。
@@ -510,23 +510,23 @@ test('隐藏窗：普通对话成功后，方案卡与结果卡仍留在对话�
   assert.equal(plan.planConfirmDisabled, true, '浮点缺 scale/offset 时须先确认');
   assert.equal(plan.planCalibrationNeeded, true);
   assert.equal(steps[4].chatRequests.length, 0, '指数意图不能先打模型');
-  assert.equal(steps[5].computeRequests.length, 0, '确认前不能计算');
+  assert.equal(steps[5].computeRequests.length, 1, '门禁通过后直接开算一次');
 
   // 普通聊天成功后：方案卡仍在 DOM、确认仍绑定原 plan，回复可见。
   const afterChat = steps[6].snapshot;
   assert.equal(steps[7].chatRequests.length, 1);
   assert.equal(afterChat.planVisible, true, '普通对话不能清掉方案卡');
   assert.equal(afterChat.planIndex, 'ndvi');
-  assert.equal(afterChat.planConfirmDisabled, false, '确认按钮仍应可用');
+  assert.equal(afterChat.planConfirmDisabled, false, '已算完的方案按钮状态应保持可用');
   assert.match(afterChat.planButton, /按 NDVI 开算/);
-  assert.equal(afterChat.resultVisible, false);
+  assert.equal(afterChat.resultVisible, true, '方案确定后结果卡已经写出');
   assert.equal(afterChat.workingCount, 0, '回复后「工作中」不能残留');
   assert.match(afterChat.liveText, /mock 回复：普通聊天只追加文本/);
-  assert.equal(steps[8].computeRequests.length, 0, '普通聊天不能触发计算');
+  assert.equal(steps[8].computeRequests.length, 1, '普通聊天不能重复计算');
 
-  // 仍能点原方案卡确认开算，证明 pendingPlans 没被清掉。
+  // 再点原方案卡也不会重复写第二份结果，证明 pendingPlans 与防重入都还在。
   const confirmed = steps[9].snapshot;
-  assert.equal(confirmed.resultVisible, true, '普通聊天后确认开算应写出真实结果卡');
+  assert.equal(confirmed.resultVisible, true, '普通聊天后结果卡仍在');
   assert.equal(confirmed.hasLiveResult, true);
   assert.equal(confirmed.resultIndex, 'ndvi');
   assert.equal(steps[10].computeRequests.length, 1);
@@ -557,11 +557,12 @@ test('隐藏窗：模型请求失败并重载历史时，也不清掉方案卡�
     { type: 'taskCreate', name: '失败保卡任务' },
     { type: 'open', path: fixture },
     { type: 'submitComposer', text: '算 NDVI' },
-    { type: 'planCalibrationConfirm', options: { confirmed: true } },
+    // 先不确认定标门禁：方案卡停在待确认，模型失败后才能验证它没被清掉。
     { type: 'submitComposer', text: '这次模型会失败' },
     { type: 'chatInfo' },
     { type: 'workspace' },
-    { type: 'confirm' },
+    // 失败重载后原方案卡仍能通过定标确认直接开算。
+    { type: 'planCalibrationConfirm', options: { confirmed: true } },
     { type: 'computeInfo' },
   ], { env: mockEnv(mock.url) });
   t.after(() => fs.rmSync(run.base, { recursive: true, force: true }));
@@ -569,20 +570,20 @@ test('隐藏窗：模型请求失败并重载历史时，也不清掉方案卡�
 
   const steps = run.payload.steps;
   assert.equal(steps[2].snapshot.planVisible, true);
-  const failed = steps[6].snapshot;
-  assert.equal(steps[5].chatRequests.length, 1, '失败请求也应先真发到模型');
+  const failed = steps[5].snapshot;
+  assert.equal(steps[4].chatRequests.length, 1, '失败请求也应先真发到模型');
   assert.equal(failed.planVisible, true, '失败重载不能清掉方案卡');
   assert.equal(failed.planIndex, 'ndvi');
-  assert.equal(failed.planConfirmDisabled, false, '失败后确认按钮仍应可用');
+  assert.equal(failed.planConfirmDisabled, true, '定标门禁未确认时按钮仍应停问');
   assert.equal(failed.resultVisible, false);
   assert.equal(failed.workingCount, 0, '失败后「工作中」不能残留');
   assert.match(failed.liveText, /这次模型会失败/, '用户气泡应在失败重载后仍可见');
 
-  // 磁盘历史重载没有清 pendingPlans，原方案卡仍能确认开算。
-  const confirmed = steps[7].snapshot;
+  // 磁盘历史重载没有清 pendingPlans，原方案卡仍能通过定标确认直接开算。
+  const confirmed = steps[6].snapshot;
   assert.equal(confirmed.resultVisible, true, '失败后仍可用原方案卡开算');
-  assert.equal(steps[8].computeRequests.length, 1);
-  assert.equal(steps[8].computeRequests[0].index, 'ndvi');
+  assert.equal(steps[7].computeRequests.length, 1);
+  assert.equal(steps[7].computeRequests[0].index, 'ndvi');
 });
 
 test('隐藏窗：隔离重启后对话列表与真历史仍在', {

@@ -30,10 +30,43 @@
     return `伪彩色 · ${name}${label ? ` · ${label}` : ''}${range}`;
   }
 
-  function rampTickValues(stats, vmin, vmax) {
+  function rampColorbarSrc(ramp) {
+    if (ramp === 'water') {
+      return 'assets/water-colorbar.png';
+    }
+    if (ramp === 'heat') {
+      return 'assets/heat-colorbar.png';
+    }
+    return 'assets/ndvi-colorbar.png';
+  }
+
+  /** 从快视图的 stretch_limits 取实际拉伸区间；旧的单层数组也兼容。 */
+  function resolveStretchRange(stretchLimits) {
+    if (!Array.isArray(stretchLimits) || !stretchLimits.length) {
+      return null;
+    }
+    const first = stretchLimits[0];
+    const pair = Array.isArray(first) ? first : stretchLimits;
+    if (!Array.isArray(pair) || pair.length < 2) {
+      return null;
+    }
+    const low = Number(pair[0]);
+    const high = Number(pair[1]);
+    if (!Number.isFinite(low) || !Number.isFinite(high) || high <= low) {
+      return null;
+    }
+    return { low, high };
+  }
+
+  function rampTickValues(stats, vmin, vmax, stretchLimits) {
+    const stretch = resolveStretchRange(stretchLimits);
     const hasFixed = Number.isFinite(Number(vmin)) && Number.isFinite(Number(vmax));
-    const low = hasFixed ? Number(vmin) : Number(stats?.min);
-    const high = hasFixed ? Number(vmax) : Number(stats?.max);
+    const low = stretch
+      ? stretch.low
+      : (hasFixed ? Number(vmin) : Number(stats?.min));
+    const high = stretch
+      ? stretch.high
+      : (hasFixed ? Number(vmax) : Number(stats?.max));
     if (!Number.isFinite(low) || !Number.isFinite(high)) {
       return [];
     }
@@ -61,7 +94,14 @@
   const modelFormError = document.getElementById('modelFormError');
   const modelSubmit = document.getElementById('modelSubmit');
   const zoomLabel = document.getElementById('zoomLabel');
+  const hudResolution = document.getElementById('hudResolution');
   const previewFlag = document.getElementById('previewFlag');
+  const scaleReadout = document.getElementById('scaleReadout');
+  const scaleBar = document.getElementById('scaleBar');
+  const scaleText = document.getElementById('scaleText');
+  const overview = document.getElementById('overview');
+  const overviewBox = document.getElementById('overviewBox');
+  const instrLayerSource = document.getElementById('instrLayerSource');
   const scenePlan = document.getElementById('scenePlan');
   const sceneResult = document.getElementById('sceneResult');
   const splitBtn = document.getElementById('splitBtn');
@@ -78,7 +118,6 @@
   const swipeHandle = document.getElementById('swipeHandle');
   const swipeLabels = document.getElementById('swipeLabels');
   const liveLayerLabel = document.getElementById('liveLayerLabel');
-  const liveDisplayChip = document.getElementById('liveDisplayChip');
   const liveResultPaneName = document.getElementById('liveResultPaneName');
   const liveRamp = document.getElementById('liveRamp');
   const liveRampImg = document.getElementById('liveRampImg');
@@ -223,8 +262,13 @@
     label: zoomLabel,
     // 分割线命中区优先给滑动对比；对齐 Qt 的 _hit_split / HANDLE 语义。
     ignorePan: (event) => Boolean(event.target?.closest?.('[data-swipe-handle]')),
+    // 比例尺和鹰眼框都跟着当前画布缩放/平移实时更新。
+    onChange: (state) => updateCanvasOverlays(state),
   });
   const ZOOM_STEP = canvasViewApi.ZOOM_STEP;
+  scenePlan?.addEventListener('load', () => updateCanvasOverlays(canvasView.getState()));
+  sceneResult?.addEventListener('load', () => updateCanvasOverlays(canvasView.getState()));
+  window.addEventListener('resize', () => updateCanvasOverlays(canvasView.getState()));
 
   function readInitialState() {
     const query = new URLSearchParams(window.location.search);
@@ -1031,9 +1075,6 @@
       liveLayerLabel.hidden = false;
       liveLayerLabel.textContent = `影像对比 · ${leftName} ↔ ${rightName}`;
     }
-    if (liveDisplayChip) {
-      liveDisplayChip.hidden = true;
-    }
     if (liveRamp) {
       liveRamp.hidden = true;
     }
@@ -1045,6 +1086,9 @@
     }
     if (overviewSourceBox) {
       overviewSourceBox.hidden = false;
+    }
+    if (instrLayerSource) {
+      instrLayerSource.hidden = true;
     }
     const instr = document.getElementById('instrLayerSource');
     if (instr) {
@@ -1207,10 +1251,6 @@
       liveLayerLabel.hidden = true;
       liveLayerLabel.textContent = '';
     }
-    if (liveDisplayChip) {
-      liveDisplayChip.hidden = true;
-      liveDisplayChip.textContent = '';
-    }
     if (liveResultPaneName) {
       liveResultPaneName.hidden = true;
       liveResultPaneName.textContent = '';
@@ -1249,6 +1289,7 @@
     if (swipeLabels) {
       swipeLabels.hidden = true;
     }
+    updateCanvasOverlays(canvasView.getState());
   }
 
   function updateLiveResultChrome() {
@@ -1256,9 +1297,6 @@
     // liveResult 本身保留，退出对比后由 restoreAfterFolderCompare 恢复。
     if (folderCompareActive()) {
       document.body.classList.remove('has-live-result');
-      if (liveDisplayChip) {
-        liveDisplayChip.hidden = true;
-      }
       if (liveRamp) {
         liveRamp.hidden = true;
       }
@@ -1274,6 +1312,9 @@
       if (overviewSourceBox) {
         overviewSourceBox.hidden = false;
       }
+      if (instrLayerSource) {
+        instrLayerSource.hidden = true;
+      }
       syncCompareChrome();
       canvasView.refresh();
       return;
@@ -1284,9 +1325,6 @@
     if (!hasLiveResult) {
       if (liveLayerLabel) {
         liveLayerLabel.hidden = true;
-      }
-      if (liveDisplayChip) {
-        liveDisplayChip.hidden = true;
       }
       if (liveResultShelf) {
         liveResultShelf.hidden = true;
@@ -1308,6 +1346,9 @@
         if (overviewSourceBox) {
           overviewSourceBox.hidden = false;
         }
+        if (instrLayerSource) {
+          instrLayerSource.hidden = false;
+        }
       }
       syncCompareChrome();
       canvasView.refresh();
@@ -1315,6 +1356,10 @@
     }
 
     const name = liveResult.indexName;
+    // 结果图层有独立的标题时，不再把「快视图 · 源影像」叠在旁边。
+    if (instrLayerSource) {
+      instrLayerSource.hidden = true;
+    }
     if (sourcePane) {
       sourcePane.hidden = !liveCompare;
     }
@@ -1329,15 +1374,6 @@
       liveLayerLabel.textContent = liveCompare
         ? `结果 / 来源快照 · ${name}`
         : `${name} · 结果图层`;
-    }
-    if (liveDisplayChip) {
-      liveDisplayChip.hidden = false;
-      liveDisplayChip.textContent = resultRampChipText(
-        name,
-        liveResult.previewRamp,
-        liveResult.previewVmin,
-        liveResult.previewVmax,
-      );
     }
     if (liveResultPaneName) {
       liveResultPaneName.hidden = !liveCompare;
@@ -3144,9 +3180,31 @@
     });
   });
 
-  viewFolderBtn?.addEventListener('click', () => {
-    setRightPaneMode('folder');
-    showToast('已切到任务文件夹');
+  viewFolderBtn?.addEventListener('click', async () => {
+    const taskRoot = currentTask?.root || '';
+    if (!taskRoot) {
+      // 只切面板不够：没有任务时如实提示，不假装打开了一个目录。
+      setRightPaneMode('folder');
+      showToast('还没有当前任务；先新建任务或打开影像，再用系统文件管理器打开任务文件夹');
+      return;
+    }
+    if (!bridge?.openTaskFolder) {
+      setRightPaneMode('folder');
+      showToast('当前环境不能调用系统文件管理器；已切到任务文件夹');
+      return;
+    }
+    try {
+      const result = await bridge.openTaskFolder(taskRoot);
+      if (result?.ok) {
+        // 同步把右栏切到文件夹，保留原来的文件浏览入口。
+        setRightPaneMode('folder');
+        showToast(`已在系统文件管理器中打开任务文件夹：${taskRoot}`);
+      } else {
+        showToast(result?.message || '打开任务文件夹失败');
+      }
+    } catch (error) {
+      showToast(error?.message || '打开任务文件夹失败');
+    }
   });
 
   folderGroups?.addEventListener('click', async (event) => {
@@ -3250,6 +3308,234 @@
   function fitCanvas() {
     canvasView.fit();
     renderPreviewNotice();
+    updateCanvasOverlays(canvasView.getState());
+  }
+
+  function parseEpsgCode(value) {
+    const match = /(\d{4,6})/.exec(String(value || ''));
+    return match ? Number(match[1]) : null;
+  }
+
+  function rasterSceneMetadata(raster) {
+    const scene = raster?.scene || {};
+    const file = Array.isArray(scene.files) ? scene.files[0] : null;
+    const metadata = file?.metadata || scene.metadata;
+    if (metadata) {
+      return metadata;
+    }
+    if (Number.isFinite(Number(scene.width)) && Array.isArray(scene.transform)) {
+      return scene;
+    }
+    return null;
+  }
+
+  /** 当前画布正在展示的那张图，以及它对应的地理参考/预览尺寸。 */
+  function activeCanvasRaster() {
+    const hasLive = Boolean(liveResult) && isOpenedView() && !previewOnly;
+    if (hasLive) {
+      return {
+        image: sceneResult,
+        preview: liveResult,
+        metadata: rasterSceneMetadata(viewingRaster) || rasterSceneMetadata(openedRaster),
+      };
+    }
+    if (viewingRaster) {
+      return {
+        image: scenePlan,
+        preview: viewingRaster.preview || {},
+        metadata: rasterSceneMetadata(viewingRaster),
+      };
+    }
+    if (currentState === 'result' || currentState === 'compare') {
+      return { image: sceneResult, preview: {}, metadata: null };
+    }
+    return { image: scenePlan, preview: {}, metadata: null };
+  }
+
+  /**
+   * 每个源像元的地面米数。投影坐标系直接取像元大小；经纬度坐标系按
+   * 影像中心纬度把度换算成米，避免把 0.0001° 当成 0.0001 m。
+   */
+  function groundMetersPerSourcePixel(metadata) {
+    if (!metadata) {
+      return null;
+    }
+    const resolution = Array.isArray(metadata.resolution) ? metadata.resolution : [];
+    const transform = Array.isArray(metadata.transform) ? metadata.transform : [];
+    const rawX = Math.abs(Number(resolution[0] ?? transform[0]));
+    if (!Number.isFinite(rawX) || rawX <= 0) {
+      return null;
+    }
+    const epsg = Number(metadata.crs_epsg) || parseEpsgCode(metadata.crs);
+    const crsText = String(metadata.crs || metadata.crs_wkt || '');
+    const geographic = epsg === 4326
+      || /geogcs|geographic|\b4326\b/i.test(crsText);
+    if (!geographic) {
+      return epsg ? rawX : null;
+    }
+    const width = Number(metadata.width);
+    const height = Number(metadata.height);
+    if (!Number.isFinite(width) || !Number.isFinite(height) || transform.length < 6) {
+      return null;
+    }
+    const latitude = Number(transform[3]) * (width / 2)
+      + Number(transform[4]) * (height / 2)
+      + Number(transform[5]);
+    if (!Number.isFinite(latitude)) {
+      return null;
+    }
+    const metersPerDegree = 111320 * Math.max(0.05, Math.cos((latitude * Math.PI) / 180));
+    return rawX * metersPerDegree;
+  }
+
+  function geoResolutionText(metadata) {
+    if (!metadata) {
+      return '无地理参考';
+    }
+    const resolution = Array.isArray(metadata.resolution) ? metadata.resolution : [];
+    const transform = Array.isArray(metadata.transform) ? metadata.transform : [];
+    const rawX = Math.abs(Number(resolution[0] ?? transform[0]));
+    const rawY = Math.abs(Number(resolution[1] ?? transform[4]));
+    if (!Number.isFinite(rawX) || rawX <= 0 || !Number.isFinite(rawY) || rawY <= 0) {
+      return '无地理参考';
+    }
+    const epsg = Number(metadata.crs_epsg) || parseEpsgCode(metadata.crs);
+    const crsText = String(metadata.crs || metadata.crs_wkt || '');
+    const geographic = epsg === 4326 || /geogcs|geographic|\b4326\b/i.test(crsText);
+    if (geographic) {
+      return `${Number(rawX.toPrecision(4))}° × ${Number(rawY.toPrecision(4))}°`;
+    }
+    if (!epsg) {
+      return '无地理参考';
+    }
+    return `${Number(rawX.toPrecision(4))} × ${Number(rawY.toPrecision(4))} m`;
+  }
+
+  function niceScaleDistance(rawMeters) {
+    if (!Number.isFinite(rawMeters) || rawMeters <= 0) {
+      return null;
+    }
+    const exponent = Math.floor(Math.log10(rawMeters));
+    const base = 10 ** exponent;
+    const fraction = rawMeters / base;
+    const multiplier = fraction < 1.5 ? 1 : fraction < 3.5 ? 2 : fraction < 7.5 ? 5 : 10;
+    return multiplier * base;
+  }
+
+  function formatScaleDistance(meters) {
+    if (!Number.isFinite(meters) || meters <= 0) {
+      return '';
+    }
+    if (meters >= 1000) {
+      const km = meters / 1000;
+      return `${Number(km.toFixed(km < 10 ? 2 : 1))} km`;
+    }
+    if (meters >= 1) {
+      return `${Number(meters.toFixed(meters < 10 ? 1 : 0))} m`;
+    }
+    return `${Number((meters * 100).toFixed(0))} cm`;
+  }
+
+  /**
+   * 比例尺随缩放变化；鹰眼框表示当前视口在整幅影像中的位置和大小。
+   * 两者都只读画布状态和真实地理参考，没有地理参考时比例尺明确写「无地理参考」。
+   */
+  function updateCanvasOverlays(state) {
+    const zoom = Number(state?.zoom);
+    const panX = Number(state?.panX) || 0;
+    const panY = Number(state?.panY) || 0;
+    const active = activeCanvasRaster();
+    const image = active.image;
+    const hold = image?.closest?.('.raster-hold');
+    if (hudResolution) {
+      hudResolution.textContent = geoResolutionText(active.metadata);
+    }
+    if (!image || !hold || !image.getAttribute('src')) {
+      if (overviewBox) {
+        overviewBox.hidden = true;
+      }
+      if (scaleText) {
+        scaleText.textContent = '无地理参考';
+      }
+      if (scaleBar) {
+        scaleBar.style.width = '0px';
+      }
+      scaleReadout?.setAttribute('data-georef', 'false');
+      return;
+    }
+
+    const preview = active.preview || {};
+    const naturalWidth = Number(image.naturalWidth)
+      || Number(preview.previewWidth)
+      || Number(preview.previewSourceWidth)
+      || Number(preview.width)
+      || Number(preview.sourceWidth);
+    const naturalHeight = Number(image.naturalHeight)
+      || Number(preview.previewHeight)
+      || Number(preview.previewSourceHeight)
+      || Number(preview.height)
+      || Number(preview.sourceHeight);
+    const baseWidth = Number(hold.clientWidth);
+    const baseHeight = Number(hold.clientHeight);
+    const ratio = Math.max(1e-9, zoom || 1);
+    if (!(naturalWidth > 0) || !(naturalHeight > 0) || !(baseWidth > 0) || !(baseHeight > 0)) {
+      if (overviewBox) {
+        overviewBox.hidden = true;
+      }
+      return;
+    }
+
+    const aspect = naturalWidth / naturalHeight;
+    const contentWidth = baseWidth / baseHeight > aspect ? baseHeight * aspect : baseWidth;
+    const contentHeight = baseWidth / baseHeight > aspect ? baseHeight : baseWidth / aspect;
+    const screenWidth = contentWidth * ratio;
+    const screenHeight = contentHeight * ratio;
+    const imageLeft = baseWidth / 2 + panX - screenWidth / 2;
+    const imageTop = baseHeight / 2 + panY - screenHeight / 2;
+    const visibleLeft = clamp(imageLeft, 0, baseWidth);
+    const visibleRight = clamp(imageLeft + screenWidth, 0, baseWidth);
+    const visibleTop = clamp(imageTop, 0, baseHeight);
+    const visibleBottom = clamp(imageTop + screenHeight, 0, baseHeight);
+    const visibleWidth = visibleRight - visibleLeft;
+    const visibleHeight = visibleBottom - visibleTop;
+    if (overviewBox) {
+      if (visibleWidth <= 0 || visibleHeight <= 0) {
+        overviewBox.hidden = true;
+      } else {
+        overviewBox.hidden = false;
+        overviewBox.style.left = `${((visibleLeft - imageLeft) / screenWidth) * 100}%`;
+        overviewBox.style.top = `${((visibleTop - imageTop) / screenHeight) * 100}%`;
+        overviewBox.style.width = `${(visibleWidth / screenWidth) * 100}%`;
+        overviewBox.style.height = `${(visibleHeight / screenHeight) * 100}%`;
+      }
+    }
+
+    if (!scaleText || !scaleBar) {
+      return;
+    }
+    const metersPerSourcePixel = groundMetersPerSourcePixel(active.metadata);
+    const sourceWidth = Number(active.metadata?.width)
+      || Number(preview.previewSourceWidth)
+      || Number(preview.sourceWidth)
+      || naturalWidth;
+    if (!metersPerSourcePixel || !Number.isFinite(sourceWidth) || sourceWidth <= 0) {
+      scaleReadout?.setAttribute('data-georef', 'false');
+      scaleText.textContent = '无地理参考';
+      scaleBar.style.width = '0px';
+      return;
+    }
+    const metersPerScreenPixel = (metersPerSourcePixel * sourceWidth) / screenWidth;
+    const distance = niceScaleDistance(metersPerScreenPixel * 80);
+    if (!distance) {
+      scaleReadout?.setAttribute('data-georef', 'false');
+      scaleText.textContent = '无地理参考';
+      scaleBar.style.width = '0px';
+      return;
+    }
+    const widthPx = clamp(distance / metersPerScreenPixel, 12, 180);
+    scaleReadout?.setAttribute('data-georef', 'true');
+    scaleText.textContent = formatScaleDistance(distance);
+    scaleBar.style.width = `${widthPx.toFixed(1)}px`;
   }
 
   function closeMenus() {
@@ -3365,6 +3651,7 @@
       resolution,
       sizeText,
       bandText,
+      isResult: Boolean(result?.resultInfo?.isResult) || isPseudocolor,
       layerDesc: `${bandText.replace(' · ', '，')}快视图，${sizeText}${stretchNote}`,
     };
   }
@@ -3732,6 +4019,11 @@
       previewRamp: card?.previewRamp || '',
       previewVmin: card?.previewVmin ?? null,
       previewVmax: card?.previewVmax ?? null,
+      previewStretchLimits: card?.previewStretchLimits || null,
+      previewWidth: card?.previewWidth ?? null,
+      previewHeight: card?.previewHeight ?? null,
+      previewSourceWidth: card?.previewSourceWidth ?? null,
+      previewSourceHeight: card?.previewSourceHeight ?? null,
       previewDataUrl: resultDataUrl,
       sourceLayerId: card?.sourceLayerId || '',
       sourceName: card?.sourceName || '',
@@ -3776,7 +4068,15 @@
       liveResultDesc.textContent = `${indexName}，Float32，NoData = −9999`;
     }
     const stats = card?.statistics || {};
-    const tickValues = rampTickValues(stats, card?.previewVmin, card?.previewVmax);
+    const tickValues = rampTickValues(
+      stats,
+      card?.previewVmin,
+      card?.previewVmax,
+      card?.previewStretchLimits,
+    );
+    if (liveRampImg) {
+      liveRampImg.src = rampColorbarSrc(card?.previewRamp || '');
+    }
     if (liveRampTicks && tickValues.length) {
       liveRampTicks.textContent = '';
       for (const value of tickValues) {
@@ -3788,6 +4088,7 @@
     updateStatusLine();
     setRightPaneMode('canvas', { refresh: false });
     canvasView.refresh();
+    updateCanvasOverlays(canvasView.getState());
   }
 
   /**
@@ -4011,6 +4312,7 @@
     }
     updateLiveResultChrome();
     applyStateVisibility();
+    updateCanvasOverlays(canvasView.getState());
     return true;
   }
 
@@ -4218,6 +4520,43 @@
     const calibration = evaluatePlanCalibration(plan);
     return calibration.state === 'consistent'
       || (calibration.state === 'needs_confirm' && calibration.confirmed === true);
+  }
+
+  /**
+   * 角色和来源都确定后直接开算，不再问「可以开始吗」。
+   *
+   * 只有 planIsReady 为真才触发；缺角色、多景指数歧义、机器猜出的角色
+   * 「待确认」、定标/网格门禁未通过都不会自动开算。用户改选波段或勾选
+   * 门禁确认后重新走到 syncPlanConfirm，也会立即开算。
+   */
+  function runPlanImmediately(plan) {
+    if (!plan || plan.confirmed || plan.computing || plan.resultWritten) {
+      return null;
+    }
+    if (!planIsReady(plan)) {
+      return null;
+    }
+    return confirmPlan(plan.id);
+  }
+
+  function schedulePlanImmediately(plan) {
+    if (!plan?.autoArmed || plan.confirmed || plan.computing
+      || plan.resultWritten || plan.autoPromise) {
+      return null;
+    }
+    if (!planIsReady(plan)) {
+      return null;
+    }
+    const promise = Promise.resolve()
+      .then(() => runPlanImmediately(plan))
+      .finally(() => {
+        if (plan.autoPromise === promise) {
+          plan.autoPromise = null;
+        }
+      });
+    plan.autoPromise = promise;
+    liveActionPromise = promise;
+    return promise;
   }
 
   function planRoleFileLabel(plan, role) {
@@ -4880,6 +5219,9 @@
       }
     }
     plan.confirmButton = button;
+    // 用户确认门禁或改好波段后，syncPlanConfirm 会再次走到这里；
+    // autoArmed 的活方案卡在 ready 时直接开算，不再要求二次点击。
+    schedulePlanImmediately(plan);
   }
 
   function syncPlanAsk(plan) {
@@ -4901,11 +5243,24 @@
     } else if (calibration.state === 'loading') {
       ask.textContent = '正在读取所选波段的定标信息…';
     } else if (calibration.state === 'needs_confirm' && calibration.confirmed !== true) {
-      ask.textContent = `所选波段是整数 DN 或缺少可靠 scale/offset；确认定标方式后才能按 ${name} 开算。`;
+      ask.textContent = `所选波段是整数 DN 或缺少可靠 scale/offset；确认定标方式后才会按 ${name} 开算。`;
+    } else if (plan.confirmed) {
+      ask.textContent = `已按 ${name} 开算，结果卡在下方。`;
     } else if (planIsReady(plan)) {
-      ask.textContent = `可以先按 ${name} 开始吗？`;
+      ask.textContent = `角色和来源已确定，将直接按 ${name} 开算，不再二次确认。`;
+    } else if (plan.rolesInferred) {
+      const uncertain = plan.definition.roles
+        .filter((role) => plan.bands?.[role]?.inferred === true)
+        .map((role) => intentApi.ROLE_INFO[role]?.label || role)
+        .join('、');
+      ask.textContent = `无法确认${uncertain || '波段'}对应哪一条波段，请在角色行补选后直接开算。`;
     } else {
-      ask.textContent = `补齐每个角色的影像和波段后，即可按 ${name} 开算。`;
+      const missing = (plan.missing || [])
+        .map((role) => intentApi.ROLE_INFO[role]?.label || role)
+        .join('、');
+      ask.textContent = missing
+        ? `缺少${missing}，请在角色行补选影像和波段后直接开算。`
+        : '补齐每个角色的影像和波段后直接开算。';
     }
   }
 
@@ -5060,12 +5415,12 @@
     const sourceName = plan.sourceName || openedRaster?.fileName || baseName(plan.sourcePath);
     const hasSource = Boolean(plan.sourcePath);
     if (plan.ambiguous?.length && !plan.indexChosen) {
-      return '这句话同时像植被（NDVI）和水体（NDWI）。先在卡上选一种指数，再为每个角色指定影像和波段，确认后再在本地开算。';
+      return '这句话同时像植被（NDVI）和水体（NDWI）。先在卡上选一种指数；角色和来源确定后直接开算，不再二次确认。';
     }
     if (hasSource) {
-      return `将按当前对话里指定的 ${sourceName} 处理。${plan.definition.summary} 先按 ${name} 给出方案，确认后再在本地开算。`;
+      return `将按当前对话里指定的 ${sourceName} 处理。${plan.definition.summary} 角色和来源已确定时直接按 ${name} 开算；只有波段角色定不下来才停在本卡补选。`;
     }
-    return `已识别 ${name} 意图。${plan.definition.summary} 现在按 ${name} 给出方案；选好来源与波段后再在本地开算。`;
+    return `已识别 ${name} 意图。${plan.definition.summary} 选好来源与波段后直接按 ${name} 开算；只有角色定不下来时才停在本卡补选。`;
   }
 
   function addPlanImageCandidate(plan, filePath, name) {
@@ -5493,6 +5848,11 @@
       previewRamp: response.preview?.ramp || '',
       previewVmin: response.preview?.vmin ?? null,
       previewVmax: response.preview?.vmax ?? null,
+      previewStretchLimits: response.preview?.stretchLimits || null,
+      previewWidth: response.preview?.width ?? null,
+      previewHeight: response.preview?.height ?? null,
+      previewSourceWidth: response.preview?.sourceWidth ?? null,
+      previewSourceHeight: response.preview?.sourceHeight ?? null,
       statistics: response.statistics || null,
       // 结果文件标签里已经有 CLOUD_MASK；落进结果卡，切换/重启后结果说明仍能读到。
       cloudMask: response.result?.cloud_mask || '',
@@ -5541,7 +5901,11 @@
     const validText = stats.valid_pixels === undefined
       ? '—'
       : `${formatCount(stats.valid_pixels)}（${formatNumber((stats.valid_ratio || 0) * 100, 1)}%）`;
+    const sizeText = Number.isFinite(Number(data.width)) && Number.isFinite(Number(data.height))
+      ? `${formatCount(data.width)} × ${formatCount(data.height)}`
+      : '—';
     const statRows = [
+      ['尺寸', sizeText],
       ['有效像元', validText],
       ['最小 / 最大', `${formatNumber(stats.min)} / ${formatNumber(stats.max)}`],
       ['均值', formatNumber(stats.mean)],
@@ -5663,6 +6027,11 @@
       previewRamp: response.preview?.ramp || '',
       previewVmin: response.preview?.vmin ?? null,
       previewVmax: response.preview?.vmax ?? null,
+      previewStretchLimits: response.preview?.stretchLimits || null,
+      previewWidth: response.preview?.width ?? null,
+      previewHeight: response.preview?.height ?? null,
+      previewSourceWidth: response.preview?.sourceWidth ?? null,
+      previewSourceHeight: response.preview?.sourceHeight ?? null,
       previewDataUrl: response.previewDataUrl || '',
       // A+B 快照：对比来源只读这一份，不读当前 openedRaster / viewingRaster。
       sourceLayerId: sourceSnapshot.sourceLayerId,
@@ -5713,7 +6082,15 @@
       liveResultDesc.textContent = `${name}，Float32，NoData = −9999`;
     }
     const stats = response.statistics || {};
-    const tickValues = rampTickValues(stats, response.preview?.vmin, response.preview?.vmax);
+    const tickValues = rampTickValues(
+      stats,
+      response.preview?.vmin,
+      response.preview?.vmax,
+      response.preview?.stretchLimits,
+    );
+    if (liveRampImg) {
+      liveRampImg.src = rampColorbarSrc(response.preview?.ramp || '');
+    }
     if (liveRampTicks && tickValues.length) {
       liveRampTicks.textContent = '';
       for (const value of tickValues) {
@@ -5841,12 +6218,15 @@
     userTurn.appendChild(makeNode('p', 'who', '你'));
     userTurn.appendChild(makeNode('div', 'bubble', raw));
     const card = appendPlanCard(plan);
+    const autoReady = planIsReady(plan);
     if (options.persist) {
       // 方案卡固定先于模型；这里只把可见输入和方案摘要写入发起任务的真实历史。
       await appendHistoryMessage('user', raw, { scope });
       await appendHistoryMessage(
         'assistant',
-        `已给出 ${plan.definition.name} 方案卡（来源：${plan.sourceName || '尚未选择影像'}），等待你在本地确认后开算。`,
+        autoReady
+          ? `已识别 ${plan.definition.name} 意图（来源：${plan.sourceName || '当前影像'}），角色和来源已确定，直接开算。`
+          : `已给出 ${plan.definition.name} 方案卡（来源：${plan.sourceName || '尚未选择影像'}），等待你在本地确认后开算。`,
         { scope },
       );
     }
@@ -5854,6 +6234,10 @@
       // 方案卡本身也要能跨整窗重启恢复，而不只是纯文本摘要。
       await persistConversationCards({ scope });
     }
+    // 与 openrs 指数对话框一致：角色和来源都确定时直接计算；方案卡只作为
+    // 公式与波段记录，不再用「可以开始吗」二次确认挡住开算。
+    plan.autoArmed = true;
+    await schedulePlanImmediately(plan);
     return card;
   }
 
@@ -5862,7 +6246,7 @@
     if (!plan) {
       return probeSnapshot();
     }
-    if (plan.confirmed) {
+    if (plan.confirmed || plan.computing || plan.resultWritten) {
       return probeSnapshot();
     }
     const scope = taskScope();
@@ -5967,6 +6351,8 @@
         if (button) {
           button.textContent = `已按 ${name} 开算`;
         }
+        syncPlanConfirm(plan);
+        syncPlanAsk(plan);
         const resultTurn = appendResultCard(response, plan);
         await applyLiveResult(response, plan);
         // 来源快照在 applyLiveResult 里才冻结；补进结果卡后立刻落盘。
@@ -5986,6 +6372,10 @@
         await persistConversationCards({ scope });
       } else {
         appendNeedsCard(response || {}, plan);
+        // 结果已经落盘但快视图失败时，不能因为再点一次确认又写第二份结果。
+        if (response?.outputPath || response?.output_path) {
+          plan.resultWritten = true;
+        }
         // 快视图失败但结果已写出时，刷新右栏让它仍能看到 results/ 里的新文件。
         if (response?.reason === 'preview_failed'
           && (response.outputPath || response.output_path)) {
@@ -6168,6 +6558,8 @@
       resultIndex: result?.dataset.index || '',
       resultText: result?.textContent || '',
       resultStatsText: result?.querySelector('[data-live-stats]')?.textContent || '',
+      resultStatsLabels: [...(result?.querySelectorAll('[data-live-stats] dt') || [])]
+        .map((node) => node.textContent || ''),
       resultOutputPath: result?.dataset.outputPath || '',
       // 同一对话允许追加多张结果卡；result* 仍表示最新一张，这里另外暴露全部可见卡。
       resultCount: results.length,
@@ -6184,7 +6576,9 @@
       resultPreviewRamp: liveResult?.previewRamp || '',
       resultPreviewVmin: liveResult?.previewVmin ?? null,
       resultPreviewVmax: liveResult?.previewVmax ?? null,
-      liveDisplayChip: liveDisplayChip?.textContent || '',
+      resultPreviewStretchLimits: liveResult?.previewStretchLimits || null,
+      resultPreviewWidth: liveResult?.previewWidth ?? null,
+      resultPreviewSourceWidth: liveResult?.previewSourceWidth ?? null,
       needsVisible: Boolean(need),
       needsReason: need?.dataset.reason || '',
       needsText: need?.textContent || '',
@@ -6254,6 +6648,28 @@
         : null,
       canvas: canvasView.getState(),
       zoomLabel: zoomLabel?.textContent || '',
+      scaleText: scaleText?.textContent || '',
+      scaleGeoref: scaleReadout?.dataset.georef || '',
+      scaleBarWidth: scaleBar
+        ? Math.round(scaleBar.getBoundingClientRect().width * 100) / 100
+        : 0,
+      overviewBox: overviewBox
+        ? {
+          hidden: Boolean(overviewBox.hidden),
+          left: overviewBox.style.left || '',
+          top: overviewBox.style.top || '',
+          width: overviewBox.style.width || '',
+          height: overviewBox.style.height || '',
+          rect: paneRect(overviewBox),
+        }
+        : null,
+      compareBtnVisible: visible(compareBtn),
+      compareBtnRect: paneRect(compareBtn),
+      toolbarRect: paneRect(document.getElementById('canvasToolbar')),
+      instrLayerSourceVisible: visible(instrLayerSource),
+      instrLayerSourceText: instrLayerSource?.textContent || '',
+      displayChipText: document.getElementById('displayChip')?.textContent || '',
+      sourceLayerDescText: document.getElementById('sourceLayerDesc')?.textContent || '',
       previewNoticeVisible: Boolean(previewFlag && !previewFlag.hidden),
       previewNoticeText: previewFlag?.textContent || '',
       previewNoticeTitle: previewFlag?.getAttribute('title') || '',
@@ -6379,7 +6795,7 @@
     }
     const instr = document.getElementById('instrLayerSource');
     if (instr) {
-      instr.textContent = '快视图 · 源影像';
+      instr.textContent = details.isResult ? '结果 · 结果图层' : '快视图 · 源影像';
     }
     const chip = document.getElementById('displayChip');
     if (chip) {
@@ -6449,24 +6865,21 @@
     if (canvasResultInfo) {
       canvasResultInfo.hidden = false;
     }
-    // 结果预览沿用开算时的色带和固定值域；来源单波段保持灰度、不显示色带。
+    // 结果预览沿用开算时的色带与 2%–98% 拉伸；来源单波段保持灰度、不显示色带。
     const preview = result?.preview || {};
     const ramp = preview.ramp || '';
-    if (ramp && liveDisplayChip) {
-      liveDisplayChip.hidden = false;
-      liveDisplayChip.textContent = resultRampChipText(
-        info.indexName || info.indexKey || '结果',
-        ramp,
-        preview.vmin,
-        preview.vmax,
-      );
-    }
     if (ramp && liveRamp) {
       liveRamp.hidden = false;
       if (liveRampImg) {
+        liveRampImg.src = rampColorbarSrc(ramp);
         liveRampImg.alt = `${info.indexName || info.indexKey || '指数'} 色带`;
       }
-      const tickValues = rampTickValues(stats, preview.vmin, preview.vmax);
+      const tickValues = rampTickValues(
+        stats,
+        preview.vmin,
+        preview.vmax,
+        preview.stretchLimits,
+      );
       if (liveRampTicks && tickValues.length) {
         liveRampTicks.textContent = '';
         for (const value of tickValues) {
@@ -7377,6 +7790,9 @@
       syncPlanConfirm(plan);
       syncPlanAsk(plan);
       await persistConversationCards();
+      if (options.awaitAuto !== false && plan.autoPromise) {
+        await plan.autoPromise;
+      }
       return probeSnapshot();
     },
     async setPlanCalibration(options = {}) {
@@ -7428,6 +7844,9 @@
       syncPlanConfirm(plan);
       syncPlanAsk(plan);
       await persistConversationCards();
+      if (options.awaitAuto !== false && plan.autoPromise) {
+        await plan.autoPromise;
+      }
       return probeSnapshot();
     },
     async computeDirect(request) {

@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { app, BrowserWindow, Menu, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require('electron');
 const { createSidecar } = require('./sidecar');
 const { postJson } = require('./sidecar-client');
 const { defaultWorkspaceRoot } = require('./workspace');
@@ -63,6 +63,9 @@ let restoreTaskPromise = null;
 const computeRequests = [];
 // 验收钩子用：记录每次真正发往 sidecar /agent/chat 的请求，便于断言方案卡没有先打模型。
 const chatRequests = [];
+// 验收钩子用：记录已交给系统文件管理器打开的任务目录。测试可用
+// RS_AGENT_MOCK_OPEN_PATH=1 只记录路径，不真的弹出文件管理器。
+const openedFolderPaths = [];
 
 function readArgValue(prefix) {
   const inline = process.argv.find((arg) => arg.startsWith(`${prefix}=`));
@@ -674,7 +677,7 @@ async function buildRasterPreview(absolute) {
   }
 
   // 结果 tif（layers.json result / 波段描述 / 文件名）必须和刚算完时一样
-  // 用指数色带与固定物理值域显示；来源单波段仍保持灰度。
+  // 用指数色带与 2%–98% 分位拉伸显示；来源单波段仍保持灰度。
   const resultIndex = resultIndexForPath(currentTask?.root, absolute, sceneResponse.body?.scene);
   const previewRequest = {
     source_path: absolute,
@@ -1306,7 +1309,8 @@ async function handleComputeIndex(request = {}) {
           results_dir: previewDir,
           max_size: PREVIEW_MAX_SIZE,
           png: true,
-          // 结果快视图按指数上伪彩：NDVI/EVI/SAVI 用固定值域 RdYlGn，NDWI 用水体色带。
+          // 结果快视图按指数上伪彩：NDVI/EVI/SAVI 用 Vegetation，NDWI 用 Water；
+          // 颜色拉伸沿用快视图默认的 2%–98% 分位。
           ramp: previewRamp,
           index_key: indexKey,
           ...(previewRange || {}),
@@ -1564,6 +1568,29 @@ function registerIpc() {
     const name = typeof request.name === 'string' ? request.name.trim() : '';
     try {
       return await createTaskOnDisk(name || '未命名任务', { taskId: request.taskId });
+    } catch (error) {
+      return { ok: false, message: describeFailure(error) };
+    }
+  });
+  ipcMain.handle('task:open-folder', async (_event, taskRoot) => {
+    try {
+      if (typeof taskRoot !== 'string' || !taskRoot.trim()) {
+        return { ok: false, message: '还没有当前任务文件夹' };
+      }
+      const root = path.resolve(taskRoot);
+      const stat = fs.statSync(root);
+      if (!stat.isDirectory()) {
+        return { ok: false, path: root, message: '当前任务路径不是文件夹' };
+      }
+      openedFolderPaths.push(root);
+      if (process.env.RS_AGENT_MOCK_OPEN_PATH === '1') {
+        return { ok: true, path: root, mocked: true };
+      }
+      const error = await shell.openPath(root);
+      if (error) {
+        return { ok: false, path: root, message: error };
+      }
+      return { ok: true, path: root };
     } catch (error) {
       return { ok: false, message: describeFailure(error) };
     }
@@ -1921,7 +1948,6 @@ const PROBE_SNAPSHOT_JS = `(() => {
     modelConfigPath: document.getElementById('modelConfigPath')?.textContent || '',
     liveLayerLabel: document.getElementById('liveLayerLabel')?.textContent || '',
     liveLayerVisible: visible(document.getElementById('liveLayerLabel')),
-    liveDisplayChip: document.getElementById('liveDisplayChip')?.textContent || '',
     liveShelfVisible: visible(document.getElementById('liveResultShelf')),
     liveShelfName: document.getElementById('liveResultName')?.textContent || '',
     liveOverviewVisible: visible(document.getElementById('liveOverviewResult')),
@@ -1935,6 +1961,25 @@ const PROBE_SNAPSHOT_JS = `(() => {
     toastText: document.getElementById('toast')?.textContent || '',
     canvas: window.rsAgentProbe?.canvasState?.() || null,
     zoomLabel: document.getElementById('zoomLabel')?.textContent || '',
+    scaleText: document.getElementById('scaleText')?.textContent || '',
+    scaleBarWidth: (() => {
+      const node = document.getElementById('scaleBar');
+      return node ? Math.round(node.getBoundingClientRect().width * 100) / 100 : 0;
+    })(),
+    overviewBox: (() => {
+      const node = document.getElementById('overviewBox');
+      if (!node) return null;
+      return {
+        hidden: Boolean(node.hidden),
+        left: node.style.left || '',
+        top: node.style.top || '',
+        width: node.style.width || '',
+        height: node.style.height || '',
+      };
+    })(),
+    compareBtnVisible: visible(document.getElementById('compareBtn')),
+    instrLayerSourceVisible: visible(document.getElementById('instrLayerSource')),
+    instrLayerSourceText: document.getElementById('instrLayerSource')?.textContent || '',
     previewNoticeVisible: Boolean(document.getElementById('previewFlag')
       && !document.getElementById('previewFlag').hidden),
     previewNoticeText: document.getElementById('previewFlag')?.textContent || '',
@@ -2298,6 +2343,26 @@ async function probeStep(step) {
       ),
     };
   }
+  if (step.type === 'viewFolder') {
+    await js.executeJavaScript(
+      `(() => {
+        document.getElementById('viewFolderBtn')?.click();
+        return true;
+      })()`,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    return {
+      snapshot: await js.executeJavaScript('window.rsAgentProbe.snapshot()'),
+      openedFolderPaths: openedFolderPaths.slice(),
+    };
+  }
+  if (step.type === 'screenshot') {
+    const image = await mainWindow.webContents.capturePage();
+    const target = path.resolve(String(step.path || ''));
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, image.toPNG());
+    return { path: target, bytes: fs.statSync(target).size };
+  }
   if (step.type === 'preview') {
     return js.executeJavaScript(
       `window.rsAgentProbe.previewRaster(${JSON.stringify(step.path || '')})`,
@@ -2363,6 +2428,7 @@ async function runWorkspaceProbe() {
       steps: results,
       computeRequests,
       chatRequests,
+      openedFolderPaths: openedFolderPaths.slice(),
       currentTaskId: currentTask?.task_id || '',
       currentTaskName: currentTask?.name || '',
       openedRasterPath: openedRaster?.sourcePath || '',
@@ -2372,6 +2438,7 @@ async function runWorkspaceProbe() {
       error: describeFailure(error),
       computeRequests,
       chatRequests,
+      openedFolderPaths: openedFolderPaths.slice(),
       currentTaskId: currentTask?.task_id || '',
       currentTaskName: currentTask?.name || '',
       openedRasterPath: openedRaster?.sourcePath || '',

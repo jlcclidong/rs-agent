@@ -93,11 +93,11 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
     // 拉长计算 IPC，稳定观察对话里的「工作中 · 计算中」。
     { type: 'setDelay', compute: 250 },
     { type: 'submitComposer', text: '看看植被情况' },
-    { type: 'planCalibrationConfirm', options: { confirmed: true } },
+    { type: 'planCalibrationConfirm', options: { confirmed: true, awaitAuto: false } },
     { type: 'confirmStart' },
     { type: 'actionFinish' },
     { type: 'submitComposer', text: '看看水体' },
-    { type: 'planCalibrationConfirm', options: { confirmed: true } },
+    { type: 'planCalibrationConfirm', options: { confirmed: true, awaitAuto: false } },
     { type: 'confirmStart' },
     { type: 'actionFinish' },
     { type: 'command', command: 'compare-source' },
@@ -162,13 +162,15 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
     'pseudocolor',
     'NDVI 结果快视图必须是伪彩色像素，不是灰度图',
   );
-  assert.equal(ndviResult.resultPreviewRamp, 'rdylgn', 'NDVI 应使用 RdYlGn 色带');
-  assert.equal(ndviResult.resultPreviewVmin, -0.2, 'NDVI 固定值域下限');
-  assert.equal(ndviResult.resultPreviewVmax, 0.8, 'NDVI 固定值域上限');
-  assert.match(ndviResult.liveDisplayChip, /伪彩色 · NDVI/);
-  assert.match(ndviResult.liveDisplayChip, /RdYlGn/);
-  assert.match(ndviResult.liveDisplayChip, /\[-0\.2,0\.8\]/);
-  assert.doesNotMatch(ndviResult.liveDisplayChip, /灰度/, '芯片文案不能与真实伪彩模式矛盾');
+  assert.equal(ndviResult.resultPreviewRamp, 'vegetation', 'NDVI 应使用 Vegetation 色带');
+  assert.equal(ndviResult.resultPreviewVmin, null, '植被结果不再写死物理值域下限');
+  assert.equal(ndviResult.resultPreviewVmax, null, '植被结果不再写死物理值域上限');
+  const ndviLimits = ndviResult.resultPreviewStretchLimits;
+  assert.ok(Array.isArray(ndviLimits) && ndviLimits.length === 1);
+  assert.ok(ndviLimits[0][0] < ndviLimits[0][1], '快视图必须带回 2%–98% 实际拉伸区间');
+  assert.ok(!('liveDisplayChip' in ndviResult), '工具栏不再放伪彩色说明芯片');
+  assert.equal(ndviResult.compareBtnVisible, true, '去掉芯片后「对比」按钮仍需可见');
+  assert.ok(ndviResult.resultStatsLabels.includes('尺寸'), '结果卡卡面应显示尺寸');
   assert.equal(ndviResult.rightPaneMode, 'canvas', '真实结果写出后右栏应自动切到核对画布');
   assert.equal(ndviResult.workingCount, 0, '计算结束后「工作中」必须被结果卡替换');
   assert.doesNotMatch(ndviResult.liveText, /工作中 · 计算中/, '不能残留永久「正在计算」');
@@ -194,8 +196,9 @@ test('隐藏窗：真实多波段夹具先出方案卡，确认后才真算 NDVI
   assert.equal(ndwiResult.resultSrcIsSample, false);
   assert.equal(ndwiResult.resultPreviewMode, 'pseudocolor');
   assert.equal(ndwiResult.resultPreviewRamp, 'water', 'NDWI 应使用水体色带');
-  assert.match(ndwiResult.liveDisplayChip, /伪彩色 · NDWI/);
-  assert.doesNotMatch(ndwiResult.liveDisplayChip, /灰度/);
+  assert.equal(ndwiResult.resultPreviewVmin, null, 'NDWI 拉伸也对齐菜单默认，不写死值域');
+  assert.equal(ndwiResult.resultPreviewVmax, null);
+  assert.ok(Array.isArray(ndwiResult.resultPreviewStretchLimits));
   assert.equal(ndwiResult.workingCount, 0);
   assert.equal(ndwiResult.resultCount, 2, '第二次开算应追加结果卡，不能顶替第一张');
   assert.deepEqual(
@@ -368,15 +371,16 @@ test('隐藏窗：没打开影像也说算 NDVI 时出角色全空的活卡，�
   assert.equal(compareDemo.resultPaneVisible, true);
 });
 
-test('指数结果快视图 ramp 映射：植被类用 RdYlGn 固定值域，NDWI 用水体，未知默认 heat', () => {
+test('指数结果快视图 ramp 映射：植被类用 Vegetation + 分位拉伸，NDWI 用水体，未知默认 heat', () => {
   const { resultPreviewRamp, resultPreviewRampRange } = require('../src/result-preview-ramp');
-  assert.equal(resultPreviewRamp('ndvi'), 'rdylgn');
-  assert.equal(resultPreviewRamp('EVI'), 'rdylgn');
-  assert.equal(resultPreviewRamp('savi'), 'rdylgn');
+  assert.equal(resultPreviewRamp('ndvi'), 'vegetation');
+  assert.equal(resultPreviewRamp('EVI'), 'vegetation');
+  assert.equal(resultPreviewRamp('savi'), 'vegetation');
   assert.equal(resultPreviewRamp('ndwi'), 'water');
-  assert.deepEqual(resultPreviewRampRange('ndvi'), { vmin: -0.2, vmax: 0.8 });
-  assert.deepEqual(resultPreviewRampRange('SAVI'), { vmin: -0.2, vmax: 0.8 });
-  assert.deepEqual(resultPreviewRampRange('evi'), { vmin: -0.2, vmax: 0.9 });
+  // 与 openrs 结果查看器默认一致：2%–98% 分位拉伸，不再按指数写死物理值域。
+  assert.equal(resultPreviewRampRange('ndvi'), null);
+  assert.equal(resultPreviewRampRange('SAVI'), null);
+  assert.equal(resultPreviewRampRange('evi'), null);
   assert.equal(resultPreviewRampRange('ndwi'), null);
   assert.equal(resultPreviewRamp('custom-index'), 'heat', '未知指数不能悄悄退回灰度或伪装成植被');
   assert.equal(resultPreviewRamp(''), 'heat');
