@@ -131,6 +131,7 @@
   const liveResultDesc = document.getElementById('liveResultDesc');
   const canvasResultInfo = document.getElementById('canvasResultInfo');
   const canvasResultInfoTable = document.getElementById('canvasResultInfoTable');
+  const canvasFoot = document.getElementById('canvasFoot');
   const folderPane = document.getElementById('folderPane');
   const canvasPane = document.getElementById('canvasPane');
   const folderTab = document.getElementById('folderTab');
@@ -355,6 +356,10 @@
     if (emptyNode) {
       emptyNode.hidden = comparingFolder || showFailure || isOpenedView() || currentState !== 'empty';
     }
+    // 底部图层条只在真实影像或评审示意态显示；产品空态不保留打包的长春图层。
+    if (canvasFoot) {
+      canvasFoot.hidden = currentState === 'empty' && !hasCanvasRaster() && !comparingFolder;
+    }
     updateLiveResultChrome();
     // 两景对比时结果侧在 opened 外壳下默认隐藏，必须显式恢复左右两栏与名称。
     if (comparingFolder) {
@@ -446,6 +451,47 @@
     if (sourcePaneName && !liveCompare) {
       sourcePaneName.textContent = '真彩';
     }
+  }
+
+  /**
+   * 结果卡上的「与来源对比」从文件夹预览回到本次结果：
+   * 清掉 previewOnly，把来源侧恢复成开算时冻结的那份快照，不用刚点开的另一景。
+   */
+  function resumeLiveResultCanvas() {
+    if (!liveResult) {
+      return false;
+    }
+    previewOnly = false;
+    body.dataset.previewOnly = '';
+    clearPreviewResultInfo();
+    const sourcePath = liveResult.sourceLayerId || '';
+    if (sourcePath
+      && openedRaster
+      && mentionPathKey(openedRaster.sourcePath) === mentionPathKey(sourcePath)) {
+      viewingRaster = openedRaster;
+    } else if (sourcePath) {
+      viewingRaster = {
+        sourcePath,
+        fileName: liveResult.sourceName || baseName(sourcePath),
+        previewDataUrl: liveResult.sourcePreviewDataUrl || '',
+        scene: planSceneFor(liveResult.plan, sourcePath) || liveResult.plan?.scene || null,
+      };
+    } else if (openedRaster) {
+      viewingRaster = openedRaster;
+    }
+    if (viewingRaster) {
+      body.classList.add('has-opened-raster');
+      body.dataset.openState = 'opened';
+      body.dataset.viewingSourcePath = viewingRaster.sourcePath || '';
+    }
+    if (viewingRaster?.previewDataUrl) {
+      applyCanvasRaster(viewingRaster);
+    }
+    updateLiveResultChrome();
+    applyStateVisibility();
+    updateStatusLine();
+    setRightPaneMode('canvas', { refresh: false });
+    return true;
   }
 
   function updateCompareButtons() {
@@ -541,6 +587,10 @@
       exitFolderCompare({ silent: true });
     }
     compareMode = mode === 'swipe' ? 'swipe' : 'split';
+    // 文件夹点选预览把 previewOnly 置真时，结果卡入口先回到本次结果再对比。
+    if (liveResult && previewOnly) {
+      resumeLiveResultCanvas();
+    }
     if (liveCompareAvailable()) {
       if (!liveResult.sourcePreviewDataUrl) {
         showToast('本次结果没有可用的来源快视图，暂时不能对比');
@@ -977,6 +1027,8 @@
     const current = viewingRaster || openedRaster;
     if (current?.previewDataUrl) {
       applyCanvasRaster(current);
+    } else if (currentState === 'empty') {
+      clearCanvasForEmpty();
     } else {
       restoreSampleAssets();
     }
@@ -1635,6 +1687,7 @@
       folderComparePending = null;
       body.classList.remove('folder-compare-active');
     }
+    const normalizedState = stateApi.normalizeState(next);
     if (!options.keepOpened) {
       openedRaster = null;
       viewingRaster = null;
@@ -1647,9 +1700,14 @@
       body.dataset.openState = '';
       body.dataset.openSourcePath = '';
       body.dataset.viewingSourcePath = '';
-      restoreSampleAssets();
+      // 产品空态不再用打包的长春示意填充画布；评审示意态仍保留效果图对照。
+      if (normalizedState === 'empty') {
+        clearCanvasForEmpty();
+      } else {
+        restoreSampleAssets();
+      }
     }
-    currentState = stateApi.normalizeState(next);
+    currentState = normalizedState;
     for (const state of STATES) {
       body.classList.toggle(`state-${state}`, state === currentState);
     }
@@ -3614,9 +3672,19 @@
       return;
     }
     const widthPx = clamp(distance / metersPerScreenPixel, 12, 180);
+    const widthText = `${widthPx.toFixed(1)}px`;
+    const firstReveal = !scaleBar.style.width || scaleBar.style.width === '0px';
     scaleReadout?.setAttribute('data-georef', 'true');
     scaleText.textContent = formatScaleDistance(distance);
-    scaleBar.style.width = `${widthPx.toFixed(1)}px`;
+    if (firstReveal) {
+      // 空态首次恢复真实比例尺时直接给出宽度，避免从 0 开始的过渡卡住量测。
+      scaleBar.style.transition = 'none';
+      scaleBar.style.width = widthText;
+      void scaleBar.offsetWidth;
+      scaleBar.style.transition = '';
+    } else {
+      scaleBar.style.width = widthText;
+    }
   }
 
   function closeMenus() {
@@ -3649,6 +3717,53 @@
 
   function closeAbout() {
     aboutModal.hidden = true;
+  }
+
+  /** 产品空态：清掉打包示意、鹰眼和底部图层名，只留画布里的空态提示。 */
+  function clearCanvasForEmpty() {
+    scenePlan.removeAttribute('src');
+    scenePlan.alt = '尚未打开影像';
+    scenePlan.dataset.compareSource = '';
+    sceneResult.removeAttribute('src');
+    sceneResult.alt = '尚未计算结果';
+    const overviewSource = document.getElementById('overviewSourceImg');
+    if (overviewSource) {
+      overviewSource.removeAttribute('src');
+      overviewSource.alt = '尚未打开影像';
+    }
+    const thumb = document.getElementById('sourceLayerThumb');
+    if (thumb) {
+      thumb.removeAttribute('src');
+    }
+    const name = document.getElementById('sourceLayerName');
+    if (name) {
+      name.textContent = '';
+    }
+    const desc = document.getElementById('sourceLayerDesc');
+    if (desc) {
+      desc.textContent = '';
+    }
+    const instr = document.getElementById('instrLayerSource');
+    if (instr) {
+      instr.textContent = '真彩 · 源影像';
+    }
+    const crs = document.getElementById('statusCrs');
+    if (crs) {
+      crs.textContent = '—';
+    }
+    const resolution = document.getElementById('statusResolution');
+    if (resolution) {
+      resolution.textContent = '—';
+    }
+    const size = document.getElementById('statusSize');
+    if (size) {
+      size.textContent = '—';
+    }
+    const chip = document.getElementById('displayChip');
+    if (chip) {
+      chip.textContent = '真彩 · (R,G,B)=B4/B3/B2';
+    }
+    updatePreviewNotice(null);
   }
 
   function restoreSampleAssets() {
@@ -6340,7 +6455,10 @@
       instrLayerSourceVisible: visible(instrLayerSource),
       instrLayerSourceText: instrLayerSource?.textContent || '',
       displayChipText: document.getElementById('displayChip')?.textContent || '',
+      sourceLayerNameText: document.getElementById('sourceLayerName')?.textContent || '',
       sourceLayerDescText: document.getElementById('sourceLayerDesc')?.textContent || '',
+      canvasFootVisible: visible(canvasFoot),
+      canvasFootText: canvasFoot?.textContent || '',
       previewNoticeVisible: Boolean(previewFlag && !previewFlag.hidden),
       previewNoticeText: previewFlag?.textContent || '',
       previewNoticeTitle: previewFlag?.getAttribute('title') || '',
@@ -6727,7 +6845,7 @@
         break;
       case 'compare-source':
       case 'compare':
-        if (liveCompareAvailable()) {
+        if (liveCompareAvailable() || (liveResult && previewOnly)) {
           toggleCompare(compareMode);
           break;
         }
