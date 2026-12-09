@@ -2586,7 +2586,8 @@
       showToast(response?.message || '读取对话失败');
       // 读取失败时把旧对话对象和 DOM 一起挂回去，保证身份与对话区一致。
       currentConversation = previousConversation;
-      if (!restoreLiveConversation(previousConversationId) && previousConversation) {
+      if (!restoreLiveConversation(previousConversationId, previousConversation)
+        && previousConversation) {
         // 旧对话恰好仍在 hydrate（半截 DOM 已丢弃）时缓存恢复会返回 false，
         // 至少按已知消息重绘，不能只留下空对话区。
         renderConversation(previousConversation);
@@ -2595,7 +2596,7 @@
     }
     currentConversation = response.conversation;
     expandedTaskIds.add(scope.taskId);
-    if (!restoreLiveConversation(conversationId)) {
+    if (!restoreLiveConversation(conversationId, response.conversation)) {
       renderConversation(response.conversation);
       // 内存里没有活卡缓存（例如整窗重启）：按会话 JSON 里的 cards 重建 DOM。
       await hydrateConversationCards(response.conversation);
@@ -2794,6 +2795,43 @@
     return updateConversationSummary(response.conversation);
   }
 
+  /**
+   * 把一条消息写进指定对话。
+   *
+   * 计算完成消息必须落在「发起计算的那段对话」，而不是等待期间用户切到的
+   * 另一段；只有当前对话仍是它时才同步摘要，避免把旧对话顶到界面上。
+   */
+  async function appendMessageToConversation(scope, conversationId, role, content) {
+    if (!bridge || !scope?.taskRoot || !conversationId) {
+      return null;
+    }
+    try {
+      // 始终写发起任务的 conversations/；切换任务后再返回也不会写进新任务。
+      const response = await bridge.appendMessage(
+        scope.taskRoot,
+        conversationId,
+        role,
+        content,
+      );
+      if (!response?.ok) {
+        if (scopeIsCurrent(scope)) {
+          showToast(response?.message || '写入对话历史失败');
+        }
+        return null;
+      }
+      if (scopeIsCurrent(scope)
+        && currentConversation?.conversation_id === conversationId) {
+        updateConversationSummary(response.conversation);
+      }
+      return response.conversation;
+    } catch (error) {
+      if (scopeIsCurrent(scope)) {
+        showToast(error?.message || '写入对话历史失败');
+      }
+      return null;
+    }
+  }
+
   async function appendHistoryMessage(role, content, options = {}) {
     const scope = options.scope || taskScope();
     if (!scope?.taskRoot) {
@@ -2804,30 +2842,12 @@
     if (!conversation?.conversation_id) {
       return null;
     }
-    try {
-      // 始终写发起任务的 conversations/；切换任务后再返回也不会写进新任务。
-      const response = await bridge.appendMessage(
-        scope.taskRoot,
-        conversation.conversation_id,
-        role,
-        content,
-      );
-      if (!response?.ok) {
-        if (scopeIsCurrent(scope)) {
-          showToast(response?.message || '写入对话历史失败');
-        }
-        return null;
-      }
-      if (scopeIsCurrent(scope)) {
-        updateConversationSummary(response.conversation);
-      }
-      return response.conversation;
-    } catch (error) {
-      if (scopeIsCurrent(scope)) {
-        showToast(error?.message || '写入对话历史失败');
-      }
-      return null;
-    }
+    return appendMessageToConversation(
+      scope,
+      conversation.conversation_id,
+      role,
+      content,
+    );
   }
 
   /**
@@ -3738,7 +3758,7 @@
    * 切回已缓存对话时，把暂存的 DOM 与 pendingPlans 原样恢复。
    * 返回 false 表示没有缓存，调用方应退回 renderConversation 重绘纯文本历史。
    */
-  function restoreLiveConversation(conversationId) {
+  function restoreLiveConversation(conversationId, diskConversation = null) {
     const cached = conversationId ? conversationLiveCache.get(conversationId) : null;
     if (!cached) {
       return false;
@@ -3764,17 +3784,26 @@
       pendingPlans.set(planId, plan);
     }
     planCounter = cached.planCounter;
+    // 文件夹点选预览会把 previewOnly 置为 true；切回对话后画布属于该对话的
+    // 结果，必须清掉，否则 liveCompareAvailable() 永远为 false。
+    previewOnly = false;
+    body.dataset.previewOnly = '';
     // 切回要用自己的 liveResult，避免与另一段对话的对比串话。
     const restoredResult = persistCardsApi?.reattachLiveResult
       ? persistCardsApi.reattachLiveResult(cached.liveResult, pendingPlans)
       : null;
+    const diskHasResult = Array.isArray(diskConversation?.cards)
+      && diskConversation.cards.some((card) => card?.type === 'result');
     liveResult = restoredResult;
     liveCompare = false;
     compareMode = 'split';
     if (!restoredResult) {
       // 切走时本来就没有结果：明确清空，不能沿用 B 的全局结果。
       body.dataset.liveResultRetained = '';
-      return true;
+      // 磁盘 cards 有结果卡、缓存却没有 liveResult（例如缓存里只留下了
+      // 半截结果 DOM，或先前只在磁盘落盘）：不能把缓存当成成功，必须
+      // 返回 false 让调用方走 hydrateConversationCards 从结果卡恢复。
+      return !diskHasResult;
     }
     body.dataset.liveResultRetained = 'true';
     // 恢复该对话自己的结果画布与来源侧，避免 B 的图留在 A 上。
@@ -5660,6 +5689,8 @@
       return probeSnapshot();
     }
     const scope = taskScope();
+    // 计算可能持续很久；先记住发起对话，完成消息只写这一段真实历史。
+    const conversationId = currentConversation?.conversation_id || '';
     const card = plan.card;
     const button = card?.querySelector('[data-live-confirm]');
     const name = plan.definition.name;
@@ -5763,6 +5794,15 @@
         await applyLiveResult(response, plan);
         // 来源快照在 applyLiveResult 里才冻结；补进结果卡后立刻落盘。
         updateResultCardSnapshotData(resultTurn, liveResult);
+        // 追加一条完成消息，让这段对话即使切走再切回也不像「还没开算」。
+        // 只追加，不改写旧的「等待你在本地确认后开算」。
+        const outputName = baseName(response.outputPath) || '结果文件';
+        await appendMessageToConversation(
+          scope,
+          conversationId,
+          'assistant',
+          `已完成本地 ${name} 计算：${outputName}`,
+        );
         // 真结果写进任务 results/ 后刷新文件夹，使右栏「结果」分组立刻列出新文件；
         // 右栏仍停在刚切过去的核对画布。
         await refreshFolderListing();
