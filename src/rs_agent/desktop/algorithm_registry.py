@@ -281,231 +281,6 @@ ALGORITHMS: dict[str, AlgorithmSpec] = {
         result_type=RESULT_RASTER,
         tools=("compute_savi",),
     ),
-    "ortho": AlgorithmSpec(
-        algorithm_id="ortho",
-        name="RPC 正射校正",
-        summary="用 RPC 与 DEM 消除地形和传感器姿态引起的几何变形，输出正射栅格。",
-        roles=(
-            _role("input", "待校正影像", "带 RPC 的原始影像。", band_required=False),
-            _role("dem", "DEM", "用于地形改正的高程栅格。"),
-            _role(
-                "reference",
-                "参考影像（可选）",
-                "只提供输出坐标系与分辨率，不参与自动匹配。",
-                optional=True,
-            ),
-        ),
-        category=CATEGORY_ORTHO,
-        grid_requirement=GRID_PROVIDER_HANDLES,
-        result_type=RESULT_RASTER,
-        tools=("orthorectify", "orthorectify_and_register"),
-    ),
-    "registration": AlgorithmSpec(
-        algorithm_id="registration",
-        name="自动配准与地理参考精化",
-        summary="在基准影像与参考影像之间匹配同名点；提供 GCP 或 DEM 时可进一步精化或正射后配准。",
-        roles=(
-            _role("baseline", "基准 / 待配准影像", "第一阶段正射结果或待精化的基准影像。"),
-            _role("reference", "参考影像", "提供稳定纹理与目标地理参考的影像。"),
-            _role("dem", "DEM（可选）", "提供时执行正射后自动配准。", optional=True),
-            _role(
-                "gcp_csv",
-                "控制点 CSV（可选）",
-                "提供时按平移、相似或仿射模型精化地理参考。",
-                kind=ROLE_KIND_FILE,
-                optional=True,
-            ),
-        ),
-        category=CATEGORY_REGISTRATION,
-        grid_requirement=GRID_PROVIDER_HANDLES,
-        result_type=RESULT_RASTER,
-        tools=("match_reference_image", "refine_with_gcps", "orthorectify_and_register"),
-    ),
-    "atmospheric_landsat8": AlgorithmSpec(
-        algorithm_id="atmospheric_landsat8",
-        name="Landsat-8 大气校正",
-        summary="解析 Landsat-8 产品目录与 MTL，运行 6S 并输出各波段地表反射率。",
-        roles=(
-            _role(
-                "product_dir",
-                "Landsat-8 产品目录",
-                "包含 MTL.txt 与 _B1.TIF 至 _B7.TIF 的产品文件夹。",
-                kind=ROLE_KIND_DIRECTORY,
-            ),
-            _role(
-                "executable",
-                "自备 6S 程序（可选）",
-                "仅在当前平台没有捆绑 6S 时需要。",
-                kind=ROLE_KIND_FILE,
-                optional=True,
-            ),
-        ),
-        category=CATEGORY_ATMOSPHERE,
-        grid_requirement=GRID_PROVIDER_HANDLES,
-        result_type=RESULT_RASTER,
-        requires_sixs=True,
-        tools=("atmospheric_correction_landsat8", "run_sixs_landsat8"),
-    ),
-    "atmospheric_sentinel2": AlgorithmSpec(
-        algorithm_id="atmospheric_sentinel2",
-        name="哨兵-2 大气校正",
-        summary="读取哨兵-2 瓦片与元数据 XML，运行 6S 并输出地表反射率波段。",
-        roles=(
-            _role(
-                "tile_dir",
-                "哨兵-2 瓦片目录",
-                "包含 IMG_DATA 与各 JP2 波段的瓦片目录。",
-                kind=ROLE_KIND_DIRECTORY,
-            ),
-            _role("xml", "元数据 XML", "哨兵-2 的 MTD_MSIL1C 或对应元数据文件。", kind=ROLE_KIND_FILE),
-            _role(
-                "executable",
-                "自备 6S 程序（可选）",
-                "仅在当前平台没有捆绑 6S 时需要。",
-                kind=ROLE_KIND_FILE,
-                optional=True,
-            ),
-        ),
-        category=CATEGORY_ATMOSPHERE,
-        grid_requirement=GRID_PROVIDER_HANDLES,
-        result_type=RESULT_RASTER,
-        requires_sixs=True,
-        tools=("atmospheric_correction_sentinel2", "run_sixs"),
-    ),
-    "atmospheric_gf": AlgorithmSpec(
-        algorithm_id="atmospheric_gf",
-        name="高分影像大气校正",
-        summary="读取高分 TIFF 与 XML 辐射参数，运行 6S 并输出地表反射率。",
-        roles=(
-            _role("tiff", "高分影像", "待校正的高分 GeoTIFF。"),
-            _role("xml", "配套 XML", "包含成像参数的高分元数据 XML。", kind=ROLE_KIND_FILE),
-            _role(
-                "config",
-                "辐射参数 JSON（可选）",
-                "覆盖仓库默认 RadiometricCorrectionParameter.json。",
-                kind=ROLE_KIND_FILE,
-                optional=True,
-            ),
-            _role(
-                "executable",
-                "自备 6S 程序（可选）",
-                "仅在当前平台没有捆绑 6S 时需要。",
-                kind=ROLE_KIND_FILE,
-                optional=True,
-            ),
-        ),
-        category=CATEGORY_ATMOSPHERE,
-        grid_requirement=GRID_PROVIDER_HANDLES,
-        result_type=RESULT_RASTER,
-        requires_sixs=True,
-        tools=("atmospheric_correction_gf", "run_sixs"),
-    ),
-    "sixs": AlgorithmSpec(
-        algorithm_id="sixs",
-        name="6S 大气系数计算",
-        summary="运行 6SV 并读取 xa、xb、xc；只返回系数，不伪造地表反射率。",
-        roles=(
-            _role("input_text", "6S 输入文本", "完整 6S 输入文本。", kind=ROLE_KIND_TEXT),
-            _role(
-                "executable",
-                "自备 6S 程序（可选）",
-                "仅在当前平台没有捆绑 6S 时需要。",
-                kind=ROLE_KIND_FILE,
-                optional=True,
-            ),
-        ),
-        category=CATEGORY_ATMOSPHERE,
-        grid_requirement=GRID_NOT_APPLICABLE,
-        result_type=RESULT_REPORT,
-        requires_sixs=True,
-        tools=("run_sixs",),
-    ),
-    "radiometric_calibration": AlgorithmSpec(
-        algorithm_id="radiometric_calibration",
-        name="辐射定标",
-        summary="把整数 DN 按 value × gain + offset 转成 float32 反射率或辐射亮度。",
-        roles=(
-            _role("input", "输入影像", "待定标的单波段或多波段栅格。"),
-            _role("gain_offset", "增益与偏移", "以 gain,offset 形式给出定标系数。", kind=ROLE_KIND_TEXT),
-        ),
-        category=CATEGORY_OTHER,
-        grid_requirement=GRID_NOT_APPLICABLE,
-        result_type=RESULT_RASTER,
-        tools=("radiometric_calibration",),
-    ),
-    "band_math": AlgorithmSpec(
-        algorithm_id="band_math",
-        name="波段运算",
-        summary="按表达式对多波段栅格逐像元计算，B1 表示第 1 波段，输出新栅格。",
-        roles=(
-            _role("input", "输入影像", "多波段输入栅格。"),
-            _role("expression", "波段表达式", "例如 (B4-B3)/(B4+B3)。", kind=ROLE_KIND_TEXT),
-        ),
-        category=CATEGORY_OTHER,
-        grid_requirement=GRID_NOT_APPLICABLE,
-        result_type=RESULT_RASTER,
-        tools=("band_math",),
-    ),
-    "clip": AlgorithmSpec(
-        algorithm_id="clip",
-        name="栅格裁剪",
-        summary="按像元窗口裁剪栅格，保持地理参考并输出新文件。",
-        roles=(
-            _role("input", "输入影像", "待裁剪的栅格。"),
-            _role("window", "像元窗口", "以 x, y, width, height 形式给出窗口。", kind=ROLE_KIND_TEXT),
-        ),
-        category=CATEGORY_OTHER,
-        grid_requirement=GRID_NOT_APPLICABLE,
-        result_type=RESULT_RASTER,
-        tools=("clip_raster",),
-    ),
-    "mosaic": AlgorithmSpec(
-        algorithm_id="mosaic",
-        name="栅格镶嵌",
-        summary="把同一网格上的多幅栅格按顺序拼接，并可选择羽化过渡。",
-        roles=(
-            _role(
-                "input_dir",
-                "待镶嵌影像目录",
-                "目录中放同一网格的 GeoTIFF。",
-                kind=ROLE_KIND_DIRECTORY,
-            ),
-        ),
-        category=CATEGORY_OTHER,
-        grid_requirement=GRID_MUST_MATCH,
-        result_type=RESULT_RASTER,
-        tools=("mosaic_rasters", "feather_rasters"),
-    ),
-    "stats": AlgorithmSpec(
-        algorithm_id="stats",
-        name="栅格统计",
-        summary="统计均值、标准差、分位数与直方图，不写新栅格。",
-        roles=(_role("input", "输入影像", "需要统计的栅格。"),),
-        category=CATEGORY_OTHER,
-        grid_requirement=GRID_NOT_APPLICABLE,
-        result_type=RESULT_REPORT,
-        tools=("raster_stats", "raster_percentile", "raster_histogram"),
-    ),
-    "classification": AlgorithmSpec(
-        algorithm_id="classification",
-        name="遥感影像分类",
-        summary="用最大似然、SVM、K 均值或 ISODATA 生成分类栅格，并可做后处理。",
-        roles=(_role("input", "输入影像", "用于分类的多波段栅格。"),),
-        category=CATEGORY_OTHER,
-        grid_requirement=GRID_NOT_APPLICABLE,
-        result_type=RESULT_RASTER,
-        tools=("mlc_train", "mlc_predict", "kmeans_classify", "isodata_classify"),
-    ),
-    "color_stretch": AlgorithmSpec(
-        algorithm_id="color_stretch",
-        name="彩色拉伸",
-        summary="按分位区间把多波段栅格拉伸成更适合显示的彩色结果。",
-        roles=(_role("input", "输入影像", "用于拉伸的多波段栅格。"),),
-        category=CATEGORY_OTHER,
-        grid_requirement=GRID_NOT_APPLICABLE,
-        result_type=RESULT_RASTER,
-        tools=("color_stretch",),
-    ),
 }
 
 # 供不同调用方使用的稳定别名。
@@ -514,22 +289,9 @@ ALGORITHM_REGISTRY = ALGORITHMS
 Algorithm = AlgorithmSpec
 AlgorithmInput = AlgorithmRole
 INDEX_ALGORITHM_IDS = ("ndvi", "ndwi", "evi", "savi")
-ATMOSPHERE_ALGORITHM_IDS = (
-    "atmospheric_landsat8",
-    "atmospheric_sentinel2",
-    "atmospheric_gf",
-)
-CORE_CAPABILITY_IDS = (
-    "ndvi",
-    "ndwi",
-    "evi",
-    "savi",
-    "ortho",
-    "registration",
-    "atmospheric_landsat8",
-    "atmospheric_sentinel2",
-    "atmospheric_gf",
-)
+# 旧的大气校正、正射、配准入口已删除，保留空元组只为兼容旧调用方导入。
+ATMOSPHERE_ALGORITHM_IDS: tuple[str, ...] = ()
+CORE_CAPABILITY_IDS = INDEX_ALGORITHM_IDS
 
 
 def get_algorithm(algorithm_id: str) -> AlgorithmSpec:
@@ -604,13 +366,13 @@ def capability_text(
     ]
     text = (
         prefix
-        + "指数与其它处理会先做网格预检，整数影像先引导辐射定标。"
+        + "指数计算会先做网格预检，整数影像先引导辐射定标。"
         + "可用处理："
         + "；".join(core_entries)
-        + "。其它已登记能力："
-        + "、".join(other_entries)
         + "。"
     )
+    if other_entries:
+        text += "其它已登记能力：" + "、".join(other_entries) + "。"
     if tool_names:
         text += "可调用工具：" + "、".join(str(name) for name in tool_names) + "。"
     return text

@@ -109,17 +109,19 @@ def mock_openai(monkeypatch: pytest.MonkeyPatch):
 
 
 def test_chat_whitelist_excludes_index_and_scene_tools() -> None:
-    """指数计算工具不得进入对话白名单；正射等整景能力也不宣传。"""
+    """指数计算工具不得进入对话白名单；旧整景算法已从产品移除。"""
     for name in ("compute_ndvi", "compute_ndwi", "compute_evi", "compute_savi"):
         assert name not in CHAT_TOOL_NAMES
+    registered = set(tool_names(create_agent()))
     for name in (
         "orthorectify",
-        "orthorectify_and_register",
         "match_reference_image",
-        "refine_with_gcps",
+        "run_sixs",
+        "band_math",
+        "raster_stats",
     ):
         assert name not in CHAT_TOOL_NAMES
-    registered = set(tool_names(create_agent()))
+        assert name not in registered
     assert set(CHAT_TOOL_NAMES) <= registered
     assert set(tool_names(create_chat_agent())) == set(CHAT_TOOL_NAMES)
 
@@ -131,7 +133,7 @@ def test_restricted_context_does_not_advertise_excluded_capabilities(tmp_path: P
     assert "compute_ndvi" not in context
     assert "orthorectify" not in context
     assert "正射、配准与大气校正" not in context
-    assert "raster_stats" in context
+    assert "radiometric_calibration" in context
 
 
 def test_mock_chat_is_sent_and_history_persisted(

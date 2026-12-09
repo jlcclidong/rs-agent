@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from rs_agent.io.raster import DEFAULT_NODATA, read_band, write_raster
-from rs_algorithms import call
+from rs_algorithms.radiometry import calibrate_band
 
 
 def radiometric_calibration(
@@ -35,11 +35,10 @@ def radiometric_calibration(
     """
     source = read_band(input_path, band)
     sentinel = source.nodata if input_nodata is None else float(input_nodata)
-    calibrated = call(
-        "radiometric_calibration",
-        samples=source.flat_floats(),
-        gain=gain,
-        offset=offset,
+    calibrated = calibrate_band(
+        source.flat_floats(),
+        gain,
+        offset,
         input_nodata=sentinel,
         output_nodata=DEFAULT_NODATA,
     )

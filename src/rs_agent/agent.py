@@ -18,8 +18,9 @@ INSTRUCTIONS = """\
 工具按文件路径读写 GeoTIFF，不使用 scene_id，也不要假设本机有 GeoDa 或 geoda_index_cli。
 计算 NDVI、NDWI、EVI、SAVI 时，若输入是整数影像，必须先确认辐射定标：
 先调用 radiometric_calibration，或在指数工具中传入 calibration_confirmed=true 以及 scale 和 offset。
-整景大气校正、RPC 正射和自动配准也必须调用已注册工具，不要假装黑边已经被裁掉。
-如果工具报告尚未实现、暂未接入或抛出错误，原样说明这一事实，不要补造计算结果。
+当前产品只保留 NDVI、NDWI、EVI、SAVI 四项指数算法；正射、配准、
+大气校正、波段运算、镶嵌、分类等旧功能已经移除。不要声称可以运行它们，
+也不要补造计算结果。如果工具报告错误，原样说明这一事实。
 """
 
 

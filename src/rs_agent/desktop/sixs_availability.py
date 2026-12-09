@@ -12,7 +12,13 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from rs_algorithms.sixs import _VENDOR as _SIXS_VENDOR
+_SIXS_VENDOR = (
+    Path(__file__).resolve().parents[1]
+    / "rs_algorithms"
+    / "vendor"
+    / "sixs"
+    / "linux-x86_64"
+)
 
 UNAVAILABLE_PHRASE = "当前平台不可用 / 需自备 6S"
 UNAVAILABLE_MESSAGE = (
@@ -70,7 +76,7 @@ class SixsAvailability:
 
 
 def default_bundled_path() -> Path:
-    """复用 ``rs_algorithms.sixs`` 的定位结果，返回仓库内捆绑 6S 默认路径。"""
+    """返回仓库内捆绑 6S 的默认路径（只做路径定位，不运行 6S）。"""
     return _SIXS_VENDOR / "sixs"
 
 

@@ -1,7 +1,7 @@
 """rs-agent 桌面影像工作站主窗口（第四阶段）。
 
-窗口负责影像、任务、图层、元数据与快视图浏览；「处理」菜单按统一算法
-登记表启动指数、正射、配准、大气校正和报告。右侧「对话 / 历史」在配置了
+窗口负责影像、任务、图层、元数据与快视图浏览；「处理」菜单只启动
+NDVI、NDWI、EVI、SAVI 指数和报告。右侧「对话 / 历史」在配置了
 ``MODEL`` 时可用，并把任务内文件和本轮 ``@`` 选入的文件注入后台智能体线程。
 没有模型时窗口仍可正常启动，处理流程与报告仍可用，只禁用对话输入。模型请求只在
 :mod:`rs_agent.desktop.agent_worker` 的线程里发起，主线程只负责发任务和接收信号。
@@ -46,8 +46,6 @@ from rs_agent.desktop.agent_worker import (
 )
 from rs_agent.desktop.algorithm_dialog import AlgorithmWizard
 from rs_agent.desktop.algorithm_registry import (
-    ATMOSPHERE_ALGORITHM_IDS,
-    all_algorithms,
     get_algorithm,
     index_algorithms,
 )
@@ -754,30 +752,9 @@ class MainWindow(QMainWindow):
                 lambda _checked=False, chosen=spec.algorithm_id: self.open_index_algorithm(chosen),
             )
             action.setToolTip(spec.summary)
-        atmosphere_menu = process_menu.addMenu("大气校正")
-        for algorithm_id in ATMOSPHERE_ALGORITHM_IDS:
-            spec = get_algorithm(algorithm_id)
-            action = self._add_action(
-                atmosphere_menu,
-                spec.name,
-                lambda _checked=False, chosen=algorithm_id: self._open_algorithm_dialog(chosen),
-            )
-            action.setToolTip(spec.summary)
-        self._add_action(
-            process_menu,
-            "正射…",
-            lambda _checked=False: self._open_algorithm_dialog("ortho"),
-        )
-        self._add_action(
-            process_menu,
-            "配准…",
-            lambda _checked=False: self._open_algorithm_dialog("registration"),
-        )
         process_menu.addSeparator()
         self._add_action(process_menu, "生成报告…", self._generate_report_action)
         self._add_action(process_menu, "打开报告…", self._open_report_action)
-        process_menu.addSeparator()
-        self._add_action(process_menu, "其它算法…", self._open_algorithm_chooser)
 
         window_menu = self.menu_bar.addMenu("窗口")
         self._add_action(window_menu, "最小化", self.showMinimized)
@@ -1074,7 +1051,7 @@ class MainWindow(QMainWindow):
 
     def _model_unavailable_reason(self) -> str:
         return (
-            "未配置 MODEL，对话已禁用；指数、正射、配准、大气校正、报告、"
+            "未配置 MODEL，对话已禁用；NDVI、NDWI、EVI、SAVI、报告、"
             "影像、任务、预览与导出仍可使用。"
         )
 
@@ -2154,29 +2131,6 @@ class MainWindow(QMainWindow):
         wizard.runCompleted.connect(self._on_algorithm_completed)
         wizard.exec()
 
-    def _open_algorithm_chooser(self) -> None:
-        """从统一登记表启动其它算法；未接入的向导会说明原因。"""
-        specs = list(all_algorithms())
-        names = [f"{spec.name} · {spec.result_text}" for spec in specs]
-        chosen, accepted = QInputDialog.getItem(
-            self,
-            "算法目录",
-            "选择已登记算法：",
-            names,
-            0,
-            False,
-        )
-        if not accepted:
-            return
-        try:
-            algorithm_id = specs[names.index(chosen)].algorithm_id
-        except (ValueError, IndexError):
-            return
-        if algorithm_id in {"ndvi", "ndwi", "evi", "savi"}:
-            self.open_index_algorithm(algorithm_id)
-        else:
-            self._open_algorithm_dialog(algorithm_id)
-
     def _on_algorithm_completed(self, result: object) -> None:
         """登记通用算法结果；报告型结果直接打开内嵌预览。"""
         if self._closing or self._task is None:
@@ -2466,9 +2420,8 @@ class MainWindow(QMainWindow):
             "3. 「处理 → 计算指数 / NDVI…」可选 NDVI、NDWI、EVI、SAVI；为图层指定角色或 "
             "在多波段文件里选波段。系统先按文件头预检网格，不一致时询问重采样方向，"
             "整数影像先引导辐射定标。\n"
-            "4. 「处理 → 大气校正 / 正射 / 配准」使用统一算法登记表，并在后台线程调用已有工具；"
-            "6S 在当前平台不可用时会明确提示「当前平台不可用 / 需自备 6S」。\n"
-            "5. 指数、定标、对齐与整景结果都写入任务 results/，不覆盖原图；结果会登记为新图层。\n"
+            "4. 当前产品只保留 NDVI、NDWI、EVI、SAVI；旧的正射、配准、大气校正入口已移除。\n"
+            "5. 指数、定标与对齐结果都写入任务 results/，不覆盖原图；结果会登记为新图层。\n"
             "6. 工具栏「对比」可在结果与来源之间切换分屏或滑动模式；处理完成后，"
             "对应结果消息下方可展开「这次用了什么」查看角色、网格、定标与输出路径。\n"
             "7. 「处理 → 生成报告…」把报告写入任务 reports/，可在内嵌预览或本机默认应用中打开。\n"
@@ -2481,11 +2434,9 @@ class MainWindow(QMainWindow):
         self._show_info(
             "关于 rs-agent",
             "rs-agent 桌面影像工作站 · 第四阶段\n"
-            "任务、图层、元数据、快视图、统一算法登记、任务报告与对话操作层。\n"
-            "指数支持 NDVI、NDWI、EVI、SAVI；正射、配准、大气校正复用已有工具，"
-            "计算在后台线程执行。\n"
-            "报告写入任务 reports/，可在内嵌预览或本机默认应用中打开；"
-            "6S 不可用时会明确提示，不伪造系数。\n"
+            "任务、图层、元数据、快视图、指数计算、任务报告与对话操作层。\n"
+            "只保留 NDVI、NDWI、EVI、SAVI 四项指数，计算在后台线程执行。\n"
+            "报告写入任务 reports/，可在内嵌预览或本机默认应用中打开。\n"
             "对话只在配置 MODEL 后启用，并只从环境读取密钥；"
             "没有模型时处理、报告与其它浏览功能仍可使用。",
         )
