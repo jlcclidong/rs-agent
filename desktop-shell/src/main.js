@@ -673,16 +673,29 @@ async function buildRasterPreview(absolute) {
     throw new Error(sceneResponse.body?.message || '打开影像失败');
   }
 
-  const resultsDir = createResultsDir();
+  // 结果 tif（layers.json result / 波段描述 / 文件名）必须和刚算完时一样
+  // 用指数色带与固定物理值域显示；来源单波段仍保持灰度。
+  const resultIndex = resultIndexForPath(currentTask?.root, absolute, sceneResponse.body?.scene);
+  const previewRequest = {
+    source_path: absolute,
+    results_dir: createResultsDir(),
+    max_size: PREVIEW_MAX_SIZE,
+    png: true,
+  };
+  if (resultIndex) {
+    previewRequest.ramp = resultPreviewRamp(resultIndex);
+    previewRequest.index_key = resultIndex;
+    const range = resultPreviewRampRange(resultIndex);
+    if (range) {
+      previewRequest.vmin = range.vmin;
+      previewRequest.vmax = range.vmax;
+    }
+  }
+  const resultsDir = previewRequest.results_dir;
   const previewResponse = await postJson(
     ready.port,
     '/preview',
-    {
-      source_path: absolute,
-      results_dir: resultsDir,
-      max_size: PREVIEW_MAX_SIZE,
-      png: true,
-    },
+    previewRequest,
     { timeout: PREVIEW_TIMEOUT_MS },
   );
   if (!previewResponse.body?.ok) {
@@ -701,6 +714,9 @@ async function buildRasterPreview(absolute) {
     fileName: path.basename(absolute),
     resultsDir,
     scene: sceneResponse.body.scene ?? null,
+    resultInfo: resultIndex
+      ? buildResultInfo(currentTask?.root, absolute, resultIndex, sceneResponse.body?.scene)
+      : null,
     preview: {
       previewPath: preview.preview_path,
       previewPngPath: pngPath,
@@ -925,6 +941,178 @@ function isRegisteredTaskLayer(taskRoot, candidate) {
     }
   }
   return false;
+}
+
+const RESULT_INDEX_FORMULAS = Object.freeze({
+  ndvi: 'NDVI = (NIR − Red) / (NIR + Red)',
+  ndwi: 'NDWI = (Green − NIR) / (Green + NIR)',
+  evi: 'EVI = G × (NIR − Red) / (NIR + C1 × Red − C2 × Blue + L)，G=2.5、C1=6、C2=7.5、L=1',
+  savi: 'SAVI = ((NIR − Red) / (NIR + Red + L)) × (1 + L)，L=0.5',
+});
+const RESULT_ROLE_LABELS = Object.freeze({
+  red: '红光',
+  green: '绿光',
+  blue: '蓝光',
+  nir: '近红外',
+});
+
+function sameResolvedPath(left, right) {
+  if (typeof left !== 'string' || typeof right !== 'string' || !left || !right) {
+    return false;
+  }
+  try {
+    return path.resolve(left) === path.resolve(right);
+  } catch {
+    return false;
+  }
+}
+
+function detectIndexFromText(value) {
+  const text = String(value || '').toLowerCase();
+  if (!text) {
+    return '';
+  }
+  for (const key of ['ndvi', 'ndwi', 'evi', 'savi']) {
+    if (new RegExp(`(^|[^a-z0-9])${key}([^a-z0-9]|$)`).test(text)) {
+      return key;
+    }
+  }
+  return '';
+}
+
+function registeredLayerRole(taskRoot, absolute) {
+  if (!taskRoot) {
+    return '';
+  }
+  let payload = null;
+  try {
+    payload = JSON.parse(fs.readFileSync(path.join(taskRoot, 'layers.json'), 'utf8'));
+  } catch {
+    return '';
+  }
+  const entries = Array.isArray(payload)
+    ? payload
+    : (payload && Array.isArray(payload.layers) ? payload.layers : null);
+  if (!entries) {
+    return '';
+  }
+  const match = entries.find((entry) => sameResolvedPath(entry?.path, absolute));
+  return match ? String(match.role || '').toLowerCase() : '';
+}
+
+/**
+ * 结果文件识别：波段描述为 NDVI/NDWI/EVI/SAVI，或文件名以指数名开头，
+ * 或者 layers.json 把它登记为 result。来源单波段仍按普通灰度预览。
+ */
+function resultIndexForPath(taskRoot, absolute, scene) {
+  const bands = Array.isArray(scene?.bands) ? scene.bands : [];
+  const descriptions = bands
+    .map((band) => band?.description || '')
+    .filter(Boolean)
+    .join(' ');
+  const fromDescription = detectIndexFromText(descriptions);
+  if (fromDescription) {
+    return fromDescription;
+  }
+  const fileName = path.basename(absolute);
+  const fromName = detectIndexFromText(fileName);
+  if (!fromName) {
+    return '';
+  }
+  const role = registeredLayerRole(taskRoot, absolute);
+  if (role === 'result') {
+    return fromName;
+  }
+  // 结果文件由指数核写出，默认命名 `<index>_<纳秒>_<随机>.tif`。
+  if (new RegExp(`^${fromName}[_-]`, 'i').test(fileName)) {
+    return fromName;
+  }
+  return '';
+}
+
+function readTaskConversationCards(taskRoot) {
+  if (!taskRoot) {
+    return [];
+  }
+  const folder = path.join(taskRoot, 'conversations');
+  let names = [];
+  try {
+    names = fs.readdirSync(folder).filter((name) => name.endsWith('.json') && name !== 'index.json');
+  } catch {
+    return [];
+  }
+  const cards = [];
+  for (const name of names) {
+    try {
+      const payload = JSON.parse(fs.readFileSync(path.join(folder, name), 'utf8'));
+      if (Array.isArray(payload?.cards)) {
+        cards.push(...payload.cards.filter((card) => card && typeof card === 'object'));
+      }
+    } catch {
+      // 单个会话损坏只跳过，不让结果说明整块失败。
+    }
+  }
+  return cards;
+}
+
+/**
+ * 结果怎么算的：优先读该对话保存的结果卡 / 方案卡，取不到再用结果文件
+ * 自带的 GeoTIFF 标签。缺项如实写「无记录」，不编造。
+ */
+function buildResultInfo(taskRoot, absolute, indexKey, scene) {
+  const cards = readTaskConversationCards(taskRoot);
+  const resultCard = cards.find(
+    (card) => card.type === 'result' && sameResolvedPath(card.outputPath, absolute),
+  ) || null;
+  const planCard = resultCard
+    ? cards.find((card) => card.type === 'plan' && card.id === resultCard.planId) || null
+    : null;
+  const metadata = scene?.files?.[0]?.metadata || scene?.metadata || {};
+  const tags = metadata.tags && typeof metadata.tags === 'object' ? metadata.tags : {};
+  const indexName = resultCard?.indexName || tags.INDEX || String(indexKey || '').toUpperCase();
+  const roles = [];
+  const bands = planCard?.bands && typeof planCard.bands === 'object' ? planCard.bands : {};
+  for (const [role, item] of Object.entries(bands)) {
+    if (!item?.path) {
+      continue;
+    }
+    roles.push({
+      role,
+      label: RESULT_ROLE_LABELS[role] || role,
+      file: path.basename(item.path),
+      path: item.path,
+      band: Number(item.band) || 1,
+    });
+  }
+  const bandText = resultCard?.bandText
+    || (roles.length
+      ? roles.map((item) => `${item.label} B${item.band}（${item.file}）`).join('，')
+      : '无记录');
+  const cloudRaw = resultCard?.cloudMask || tags.CLOUD_MASK || '';
+  const cloudMask = cloudRaw
+    ? (cloudRaw === 'not_applied' ? '未做云掩膜' : String(cloudRaw))
+    : '无记录';
+  const reflectanceText = resultCard?.reflectanceText
+    || tags.REFLECTANCE_SOURCE
+    || '无记录';
+  const recordSource = resultCard
+    ? '对话结果卡'
+    : (Object.keys(tags).length ? '结果文件元数据' : '无记录');
+  return {
+    isResult: true,
+    indexKey,
+    indexName,
+    formula: RESULT_INDEX_FORMULAS[indexKey] || '无记录',
+    outputPath: resultCard?.outputPath || absolute,
+    resultsDir: resultCard?.resultsDir || '',
+    roles,
+    bandText,
+    reflectanceText,
+    cloudMask,
+    statistics: resultCard?.statistics || null,
+    completedAt: resultCard?.completedAt || '',
+    recordSource,
+  };
 }
 
 /**

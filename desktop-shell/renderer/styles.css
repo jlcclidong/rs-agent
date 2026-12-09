@@ -2129,6 +2129,15 @@ button.chip:hover {
 }
 
 /* ---------- 画布底：来源与返回文件夹 ---------- */
+.canvas-result-info {
+  margin: 0 0.9rem 0.7rem;
+  flex: 0 0 auto;
+}
+
+.canvas-result-info[hidden] {
+  display: none;
+}
+
 .canvas-foot {
   flex: 0 0 auto;
   display: flex;

@@ -81,6 +81,7 @@
   const liveDisplayChip = document.getElementById('liveDisplayChip');
   const liveResultPaneName = document.getElementById('liveResultPaneName');
   const liveRamp = document.getElementById('liveRamp');
+  const liveRampImg = document.getElementById('liveRampImg');
   const liveRampTicks = document.getElementById('liveRampTicks');
   const liveOverviewResult = document.getElementById('liveOverviewResult');
   const liveOverviewResultImg = document.getElementById('liveOverviewResultImg');
@@ -89,6 +90,8 @@
   const liveResultThumb = document.getElementById('liveResultThumb');
   const liveResultName = document.getElementById('liveResultName');
   const liveResultDesc = document.getElementById('liveResultDesc');
+  const canvasResultInfo = document.getElementById('canvasResultInfo');
+  const canvasResultInfoTable = document.getElementById('canvasResultInfoTable');
   const folderPane = document.getElementById('folderPane');
   const canvasPane = document.getElementById('canvasPane');
   const folderTab = document.getElementById('folderTab');
@@ -1193,6 +1196,7 @@
   }
 
   function clearLiveResult() {
+    clearPreviewResultInfo();
     liveResult = null;
     liveCompare = false;
     compareMode = 'split';
@@ -3715,6 +3719,7 @@
     if (stale()) {
       return;
     }
+    clearPreviewResultInfo();
     const indexName = card?.indexName || plan?.definition?.name || '指数';
     liveResult = {
       indexKey: card?.indexKey || plan?.index || '',
@@ -3956,6 +3961,7 @@
     // 结果，必须清掉，否则 liveCompareAvailable() 永远为 false。
     previewOnly = false;
     body.dataset.previewOnly = '';
+    clearPreviewResultInfo();
     // 切回要用自己的 liveResult，避免与另一段对话的对比串话。
     const restoredResult = persistCardsApi?.reattachLiveResult
       ? persistCardsApi.reattachLiveResult(cached.liveResult, pendingPlans)
@@ -5488,6 +5494,8 @@
       previewVmin: response.preview?.vmin ?? null,
       previewVmax: response.preview?.vmax ?? null,
       statistics: response.statistics || null,
+      // 结果文件标签里已经有 CLOUD_MASK；落进结果卡，切换/重启后结果说明仍能读到。
+      cloudMask: response.result?.cloud_mask || '',
       completedAt: response.completedAt || '',
       reflectanceText,
       crsText,
@@ -5639,6 +5647,7 @@
   }
 
   async function applyLiveResult(response, plan) {
+    clearPreviewResultInfo();
     const name = response.index || plan.definition.name;
     const primary = planPrimarySource(plan);
     const sourceName = primary.name || openedRaster?.fileName || baseName(primary.path);
@@ -6248,6 +6257,8 @@
       previewNoticeVisible: Boolean(previewFlag && !previewFlag.hidden),
       previewNoticeText: previewFlag?.textContent || '',
       previewNoticeTitle: previewFlag?.getAttribute('title') || '',
+      canvasResultInfoVisible: Boolean(canvasResultInfo && !canvasResultInfo.hidden),
+      canvasResultInfoText: canvasResultInfoTable?.textContent || '',
       workspaceRoot,
       currentTaskId: taskIdOf(currentTask),
       currentTaskName: currentTask?.name || '',
@@ -6391,6 +6402,80 @@
     canvasView.refresh();
   }
 
+  function clearPreviewResultInfo() {
+    if (canvasResultInfo) {
+      canvasResultInfo.hidden = true;
+      canvasResultInfo.open = false;
+    }
+    if (canvasResultInfoTable) {
+      canvasResultInfoTable.textContent = '';
+    }
+  }
+
+  /**
+   * 文件夹里点开已算结果的说明：指数、公式、角色文件/波段、定标、云掩膜、
+   * 统计与输出路径。全部来自结果卡 / 结果文件标签，缺项写「无记录」。
+   */
+  function renderPreviewResultInfo(result) {
+    const info = result?.resultInfo;
+    if (!info?.isResult) {
+      clearPreviewResultInfo();
+      return;
+    }
+    const stats = info.statistics || {};
+    const roleText = Array.isArray(info.roles) && info.roles.length
+      ? info.roles
+        .map((item) => `${item.label || item.role} B${item.band || 1}（${item.file || '无记录'}）`)
+        .join('；')
+      : '无记录';
+    const validText = stats.valid_pixels === undefined
+      ? '无记录'
+      : `${formatCount(stats.valid_pixels)}（${formatNumber((stats.valid_ratio || 0) * 100, 1)}%），`
+        + `最小/最大 ${formatNumber(stats.min)} / ${formatNumber(stats.max)}，`
+        + `均值 ${formatNumber(stats.mean)}，标准差 ${formatNumber(stats.std)}`;
+    if (canvasResultInfoTable) {
+      canvasResultInfoTable.textContent = '';
+      appendDetailRows(canvasResultInfoTable, [
+        ['指数', info.indexName || info.indexKey || '无记录'],
+        ['公式', info.formula || '无记录'],
+        ['角色与波段', roleText],
+        ['反射率 scale/offset', info.reflectanceText || '无记录'],
+        ['云掩膜', info.cloudMask || '无记录'],
+        ['统计', validText],
+        ['输出', info.outputPath || '无记录'],
+        ['记录来源', info.recordSource || '无记录'],
+      ]);
+    }
+    if (canvasResultInfo) {
+      canvasResultInfo.hidden = false;
+    }
+    // 结果预览沿用开算时的色带和固定值域；来源单波段保持灰度、不显示色带。
+    const preview = result?.preview || {};
+    const ramp = preview.ramp || '';
+    if (ramp && liveDisplayChip) {
+      liveDisplayChip.hidden = false;
+      liveDisplayChip.textContent = resultRampChipText(
+        info.indexName || info.indexKey || '结果',
+        ramp,
+        preview.vmin,
+        preview.vmax,
+      );
+    }
+    if (ramp && liveRamp) {
+      liveRamp.hidden = false;
+      if (liveRampImg) {
+        liveRampImg.alt = `${info.indexName || info.indexKey || '指数'} 色带`;
+      }
+      const tickValues = rampTickValues(stats, preview.vmin, preview.vmax);
+      if (liveRampTicks && tickValues.length) {
+        liveRampTicks.textContent = '';
+        for (const value of tickValues) {
+          liveRampTicks.appendChild(makeNode('span', '', formatNumber(value, 2)));
+        }
+      }
+    }
+  }
+
   /**
    * 文件夹点选：只更新画布预览与显示态，不写 openedRaster、不登记计算来源。
    */
@@ -6418,6 +6503,7 @@
     applyCanvasRaster(result);
     applyStateVisibility();
     setRightPaneMode('canvas', { refresh: false });
+    renderPreviewResultInfo(result);
     showToast(`正在预览 ${result.fileName}（只更新画布，不改动开算来源）`);
   }
 
