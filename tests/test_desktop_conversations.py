@@ -19,6 +19,7 @@ from rs_agent.desktop import (
     load_conversation,
     register_layer,
     set_conversation_cards,
+    set_conversation_title,
 )
 from rs_agent.desktop.conversations import StaleCardWriteError, conversation_path
 from rs_agent.desktop.conversation_context import build_agent_context, capability_text
@@ -47,6 +48,31 @@ def test_conversations_are_persisted_and_reloaded(tmp_path: Path) -> None:
     reloaded = load_conversation(task, conversation.conversation_id)
     assert reloaded.messages[0].content == "先打开影像"
     assert reloaded.messages[1].role == "assistant"
+
+
+def test_first_user_message_replaces_numbered_title_once(tmp_path: Path) -> None:
+    """首句用户话先替换「对话 N」占位；后续轮次不再改写标题。"""
+    task = create_task(tmp_path, "标题任务", task_id="conversation-title")
+    conversation = create_conversation(task)
+    assert conversation.title == "对话 1"
+
+    first = append_message(
+        task,
+        conversation.conversation_id,
+        "user",
+        "请帮我看看这一景影像里的植被生长情况并给出建议",
+    )
+    assert first.title != "对话 1"
+    assert len(first.title) <= 16
+
+    second = append_message(task, conversation.conversation_id, "user", "再换个说法")
+    assert second.title == first.title
+
+    renamed = set_conversation_title(task, conversation.conversation_id, "植被查看")
+    assert renamed.title == "植被查看"
+    summaries = list_conversations(task)
+    assert summaries[0].title == "植被查看"
+    assert summaries[0].message_count == 2
 
 
 def test_one_task_can_have_multiple_conversations(tmp_path: Path) -> None:

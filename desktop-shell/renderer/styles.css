@@ -1459,6 +1459,18 @@ details.folds[open] > summary::before {
   min-width: 0;
 }
 
+.instr-title .folder-refresh {
+  flex: 0 0 auto;
+  align-self: center;
+  color: var(--color-ink-soft);
+}
+
+.instr-title .folder-refresh:disabled {
+  color: var(--color-ink-faint);
+  cursor: default;
+  opacity: 0.55;
+}
+
 .instr-head h2 {
   margin: 0;
   font-size: 13px;

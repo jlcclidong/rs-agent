@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -22,6 +23,35 @@ from rs_agent.desktop.tasks import Task
 CONVERSATIONS_DIRECTORY = "conversations"
 CONVERSATION_INDEX_FILE = "index.json"
 CONVERSATION_ROLES = frozenset({"user", "assistant"})
+# 首句截短标题与模型生成标题都控制在约 16 个字内。
+CONVERSATION_TITLE_LIMIT = 16
+# ``create_conversation`` 未指定标题时的占位编号；只替换这种自动标题。
+_AUTO_TITLE_PATTERN = re.compile(r"^对话\s*\d+$")
+_AUTO_TITLE_NAMES = frozenset({"", "新对话", "未命名对话"})
+_TITLE_WRAPPER_CHARS = " \t\r\n「」『』“”\"'《》`"
+
+
+def conversation_title_is_auto(title: str) -> bool:
+    """判断标题是否仍是未按首句生成的占位标题。"""
+    text = str(title or "").strip()
+    if text in _AUTO_TITLE_NAMES:
+        return True
+    return bool(_AUTO_TITLE_PATTERN.fullmatch(text))
+
+
+def fallback_conversation_title(
+    text: str,
+    *,
+    limit: int = CONVERSATION_TITLE_LIMIT,
+) -> str:
+    """把第一句用户话截成简短标题，模型不可用或失败时使用。"""
+    normalized = re.sub(r"\s+", " ", str(text or "")).strip()
+    if not normalized:
+        return "新对话"
+    normalized = normalized.strip(_TITLE_WRAPPER_CHARS)
+    # 标题不携带整段换行或标点堆叠，超长时按约 16 字截断。
+    normalized = normalized[: max(1, int(limit))].strip(_TITLE_WRAPPER_CHARS)
+    return normalized or "新对话"
 
 
 class StaleCardWriteError(ValueError):
@@ -319,6 +349,25 @@ def load_conversation(task: Task, conversation_id: str) -> Conversation:
     return conversation
 
 
+def set_conversation_title(
+    task: Task,
+    conversation_id: str,
+    title: str,
+) -> Conversation:
+    """改写会话标题，并同步会话 JSON 与索引。"""
+    chosen = str(title or "").strip()
+    if not chosen:
+        raise ValueError("会话标题不能为空")
+    conversation = load_conversation(task, conversation_id)
+    if conversation.title == chosen:
+        return conversation
+    conversation.title = chosen
+    conversation.updated_at = _now_iso()
+    _write_json(conversation_path(task, conversation_id), conversation.to_dict())
+    _update_conversation_summary(task, conversation)
+    return conversation
+
+
 def _update_conversation_summary(task: Task, conversation: Conversation) -> None:
     """把指定会话的摘要写回索引，保留其它会话顺序。"""
     summaries = list_conversations(task)
@@ -416,6 +465,11 @@ def append_message(
     if not isinstance(content, str) or not content.strip():
         raise ValueError("消息内容不能为空")
     conversation = load_conversation(task, conversation_id)
+    # 第一句用户话落盘时先把编号占位替换成首句截短标题；模型生成成功后
+    # 由对话服务在回复结束时再替换，失败则保留这里的截短标题。
+    first_user_message = role == "user" and not any(
+        message.role == "user" for message in conversation.messages
+    )
     conversation.messages.append(
         ConversationMessage(
             role=role,
@@ -423,6 +477,8 @@ def append_message(
             created_at=created_at or _now_iso(),
         )
     )
+    if first_user_message and conversation_title_is_auto(conversation.title):
+        conversation.title = fallback_conversation_title(content)
     conversation.updated_at = _now_iso()
     _write_json(conversation_path(task, conversation_id), conversation.to_dict())
     _update_conversation_summary(task, conversation)

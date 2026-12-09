@@ -297,13 +297,26 @@ def test_registered_external_selected_paths_are_allowed(
     )
 
     assert result["reply"].startswith("收到。")
-    assert len(mock_openai.requests) == 1
+    # 第一轮回复一次，另外用第一句用户话生成一次标题。
+    assert len(mock_openai.requests) == 2
+    main_requests = [
+        request for request in mock_openai.requests
+        if request["payload"].get("tools")
+    ]
+    title_requests = [
+        request for request in mock_openai.requests
+        if not request["payload"].get("tools")
+    ]
+    assert len(main_requests) == 1
+    assert len(title_requests) == 1
+    assert "生成对话标题" in title_requests[0]["payload"]["messages"][-1]["content"]
     # 外部路径应进入上下文，而不是在归属校验处被拒绝。
-    prompt_text = json.dumps(mock_openai.requests[0]["payload"], ensure_ascii=False)
+    prompt_text = json.dumps(main_requests[0]["payload"], ensure_ascii=False)
     assert str(outside.resolve()) in prompt_text
 
     reloaded = load_conversation(task, conversation.conversation_id)
     assert [message.role for message in reloaded.messages] == ["user", "assistant"]
+    assert reloaded.title != "对话 1"
 
 
 def test_unregistered_external_selected_path_is_rejected_even_if_file_exists(

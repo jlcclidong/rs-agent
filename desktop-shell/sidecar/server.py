@@ -147,6 +147,9 @@ def _task_modules() -> dict[str, Any]:
                 "load_conversation": conversations_module.load_conversation,
                 "append_message": conversations_module.append_message,
                 "set_conversation_cards": conversations_module.set_conversation_cards,
+                "set_conversation_title": conversations_module.set_conversation_title,
+                "conversation_title_is_auto": conversations_module.conversation_title_is_auto,
+                "fallback_conversation_title": conversations_module.fallback_conversation_title,
                 "delete_conversation": conversations_module.delete_conversation,
                 "StaleCardWriteError": conversations_module.StaleCardWriteError,
                 "conversations_dir": conversations_module.conversations_dir,
@@ -160,6 +163,7 @@ def _chat_modules() -> dict[str, Any]:
     if not _CHAT_MODULES:
         from rs_agent.desktop.chat_service import (  # noqa: PLC0415
             ChatNotConfigured,
+            generate_conversation_title,
             run_chat_turn,
             safe_error_message,
         )
@@ -167,6 +171,7 @@ def _chat_modules() -> dict[str, Any]:
         _CHAT_MODULES.update(
             {
                 "ChatNotConfigured": ChatNotConfigured,
+                "generate_conversation_title": generate_conversation_title,
                 "run_chat_turn": run_chat_turn,
                 "safe_error_message": safe_error_message,
             }
@@ -692,12 +697,37 @@ def _append_conversation_message(payload: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(content, str) or not content.strip():
         raise RequestError("content 必须是非空文本")
 
-    def append() -> tuple[Any, Any]:
+    def append() -> tuple[Any, Any, bool]:
         task = modules["open_task"](task_root)
-        return task, modules["append_message"](task, conversation_id, role, content)
+        existing = modules["load_conversation"](task, conversation_id)
+        should_title = (
+            role == "user"
+            and modules["conversation_title_is_auto"](existing.title)
+            and not any(message.role == "user" for message in existing.messages)
+        )
+        # 第一句用户话会由 append_message 先写首句截短标题；这里再尝试模型标题。
+        conversation = modules["append_message"](task, conversation_id, role, content)
+        return task, conversation, should_title
 
     with _TASK_LOCK:
-        task, conversation = _run_task_operation(append)
+        task, conversation, should_title = _run_task_operation(append)
+    if should_title:
+        try:
+            chat = _chat_modules()
+            generated = chat["generate_conversation_title"](content)
+        except Exception:  # noqa: BLE001 - 标题失败静默退回截短标题
+            generated = None
+        if generated:
+            def retitle() -> Any:
+                return modules["set_conversation_title"](
+                    task, conversation_id, generated
+                )
+
+            try:
+                with _TASK_LOCK:
+                    conversation = _run_task_operation(retitle)
+            except Exception:  # noqa: BLE001 - 标题不能打断历史写入
+                pass
     return {
         "ok": True,
         "task": _task_summary(task),

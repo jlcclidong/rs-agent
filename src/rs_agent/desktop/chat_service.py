@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from collections.abc import Iterable, Mapping, MutableMapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -22,9 +23,13 @@ from rs_agent.agent import WRAPPED_TOOLS, model_available, resolve_model
 from rs_agent.desktop.chat_write_guard import sandbox_chat_tools
 from rs_agent.desktop.conversation_context import build_agent_context
 from rs_agent.desktop.conversations import (
+    CONVERSATION_TITLE_LIMIT,
     ConversationMessage,
     append_message,
+    conversation_title_is_auto,
+    fallback_conversation_title,
     load_conversation,
+    set_conversation_title,
 )
 from rs_agent.desktop.env import (
     PROXY_ENVIRONMENT_NAMES,
@@ -59,6 +64,90 @@ CHAT_INSTRUCTIONS = """\
 像素始终在本地处理；对话会带上当前任务的文件路径和元数据，但不会上传像素。
 缺少文件、波段、输出路径或定标参数时先询问，不要猜测。
 """
+
+TITLE_INSTRUCTIONS = f"""\
+你负责给一段遥感软件里的对话起标题。只根据用户的第一句话理解意图，
+输出一个简短的中文标题，最多 {CONVERSATION_TITLE_LIMIT} 个字。
+只输出标题本身：不要引号、书名号、编号、解释、标点结尾，也不要提到方案卡、
+计算过程、工具调用或文件路径。
+"""
+
+# 标题优先生成，但最多等这么久；超时只保留首句截短标题，不拖住正常回复。
+CONVERSATION_TITLE_WAIT_SECONDS = 3.0
+
+_TITLE_PREFIX = re.compile(
+    r"^(?:对话)?(?:标题|题目|主题)\s*[:：]\s*",
+    re.IGNORECASE,
+)
+_TITLE_TRAILING = "。．.!！?？；;：:，,、"
+_TITLE_WRAPPER_CHARS = " \t\r\n「」『』“”\"'《》`"
+
+
+def _clean_generated_title(raw: object) -> str:
+    """把模型输出收敛成一行短标题；不适合当标题时返回空串。"""
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    # 模型偶尔会输出多行；标题只取第一行有效内容。
+    for line in text.splitlines():
+        candidate = line.strip()
+        if candidate:
+            text = candidate
+            break
+    text = _TITLE_PREFIX.sub("", text).strip(_TITLE_WRAPPER_CHARS)
+    text = re.sub(r"\s+", " ", text)
+    text = text.strip(_TITLE_WRAPPER_CHARS).rstrip(_TITLE_TRAILING).strip()
+    if not text:
+        return ""
+    return text[:CONVERSATION_TITLE_LIMIT].strip()
+
+
+def create_title_agent(model: Any | None = None) -> Any:
+    """构造只负责生成对话标题的轻量智能体，不注册任何工具。"""
+    from pydantic_ai import Agent  # noqa: PLC0415
+
+    return Agent(
+        model,
+        name="rs-agent-title",
+        instructions=TITLE_INSTRUCTIONS,
+        defer_model_check=True,
+    )
+
+
+def generate_conversation_title(
+    first_message: str,
+    *,
+    model_name: str | None = None,
+    agent_factory: Any | None = None,
+    use_proxy: bool = True,
+) -> str | None:
+    """按第一句用户话生成短标题；不可用或任何失败都静默返回 ``None``。
+
+    这个函数只接收第一句用户话，不读取卡片、工具调用或计算过程，避免把
+    方案卡等额外信息当成标题来源。调用方在拿到 ``None`` 时应退回
+    ``fallback_conversation_title``，不要让标题生成本身影响正常回复。
+    在已进入代理上下文的调用方（例如与主回复并发）可传 ``use_proxy=False``，
+    避免嵌套改写全局代理变量。
+    """
+    text = re.sub(r"\s+", " ", str(first_message or "")).strip()
+    if not text:
+        return None
+    try:
+        if agent_factory is not None:
+            agent = agent_factory(model_name)
+        else:
+            if not model_available(model_name):
+                return None
+            agent = create_title_agent(_build_model(model_name))
+        prompt = f"请为下面这句用户话生成对话标题：\n{text}"
+        if use_proxy:
+            with proxy_environment():
+                result = agent.run_sync(prompt)
+        else:
+            result = agent.run_sync(prompt)
+        return _clean_generated_title(getattr(result, "output", result)) or None
+    except Exception:  # noqa: BLE001 - 标题失败必须静默，不影响回复
+        return None
 
 
 def conversation_history_to_messages(
@@ -332,6 +421,12 @@ def run_chat_turn(
         raise ValueError("消息内容不能为空")
 
     conversation = load_conversation(task, conversation_id)
+    # 标题只根据第一句用户话生成一次：本轮之前没有用户消息，且标题仍是
+    # 「对话 N」一类占位。后续轮次即使再改标题也不重起、不覆盖。
+    should_generate_title = (
+        conversation_title_is_auto(conversation.title)
+        and not any(message.role == "user" for message in conversation.messages)
+    )
     history = conversation_history_to_messages(conversation.messages)
     chosen_paths = _normalize_selected_paths(task, selected_paths)
 
@@ -366,7 +461,28 @@ def run_chat_turn(
             if agent_factory is not None
             else create_chat_agent(_build_model(model_name), task=task)
         )
+        title_holder: dict[str, str | None] = {}
+        title_thread: threading.Thread | None = None
+        if should_generate_title:
+            # 标题和主回复并发生成，最多等 CONVERSATION_TITLE_WAIT_SECONDS；
+            # 不让生成标题的请求排在回复前面，也不让它拖住回复。
+            def _generate_title() -> None:
+                title_holder["title"] = generate_conversation_title(
+                    text,
+                    model_name=model_name,
+                    agent_factory=agent_factory,
+                    use_proxy=False,
+                )
+
+            title_thread = threading.Thread(
+                target=_generate_title,
+                name="rs-agent-title",
+                daemon=True,
+            )
+            title_thread.start()
         result = agent.run_sync(prompt, message_history=history)
+        if title_thread is not None:
+            title_thread.join(timeout=CONVERSATION_TITLE_WAIT_SECONDS)
     output = result.output
     reply = output if isinstance(output, str) else str(output)
     reply = reply.strip()
@@ -374,6 +490,15 @@ def run_chat_turn(
         raise ValueError("模型返回了空回复")
 
     updated = append("assistant", reply)
+    if should_generate_title:
+        # 回复已经落盘；标题失败或超时都只保留 append_message 写入的首句截短标题。
+        try:
+            desired = title_holder.get("title") or fallback_conversation_title(text)
+            updated = set_conversation_title(
+                task, conversation_id, desired
+            )
+        except Exception:  # noqa: BLE001 - 标题不能打断已经完成的回复
+            pass
     return {
         "reply": reply,
         "conversation": updated.to_dict(),
@@ -385,8 +510,11 @@ __all__ = [
     "CHAT_INSTRUCTIONS",
     "CHAT_TOOL_NAMES",
     "ChatNotConfigured",
+    "TITLE_INSTRUCTIONS",
     "conversation_history_to_messages",
     "create_chat_agent",
+    "create_title_agent",
+    "generate_conversation_title",
     "model_identifier_for_request",
     "proxy_environment",
     "run_chat_turn",

@@ -139,6 +139,7 @@
   const folderGroups = document.getElementById('folderGroups');
   const folderEmpty = document.getElementById('folderEmpty');
   const folderTaskLabel = document.getElementById('folderTaskLabel');
+  const folderRefreshBtn = document.getElementById('folderRefreshBtn');
   const folderCompareDock = document.getElementById('folderCompareDock');
   const folderCompareCount = document.getElementById('folderCompareCount');
   const folderCompareHint = document.getElementById('folderCompareHint');
@@ -3343,6 +3344,26 @@
       }
     } catch (error) {
       showToast(error?.message || '打开任务文件夹失败');
+    }
+  });
+
+  folderRefreshBtn?.addEventListener('click', async () => {
+    // 重新扫描当前任务的 input / results / reports；没有任务时只重画空态。
+    if (!currentTask?.root) {
+      renderFolderListing();
+      return;
+    }
+    if (folderRefreshBtn.disabled) {
+      return;
+    }
+    folderRefreshBtn.disabled = true;
+    const label = folderRefreshBtn.textContent;
+    folderRefreshBtn.textContent = '刷新中…';
+    try {
+      await refreshFolderListing();
+    } finally {
+      folderRefreshBtn.textContent = label || '刷新';
+      folderRefreshBtn.disabled = false;
     }
   });
 
