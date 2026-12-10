@@ -138,6 +138,8 @@
   const canvasTab = document.getElementById('canvasTab');
   const folderGroups = document.getElementById('folderGroups');
   const folderEmpty = document.getElementById('folderEmpty');
+  const folderResultHeadEmpty = document.getElementById('folderResultHeadEmpty');
+  const folderResultCountEmpty = document.getElementById('folderResultCountEmpty');
   const folderTaskLabel = document.getElementById('folderTaskLabel');
   const folderRefreshBtn = document.getElementById('folderRefreshBtn');
   const folderCompareDock = document.getElementById('folderCompareDock');
@@ -2000,6 +2002,29 @@
     return entry;
   }
 
+  function placeFolderRefreshButton(titleRow) {
+    if (folderRefreshBtn && titleRow) {
+      titleRow.appendChild(folderRefreshBtn);
+    }
+  }
+
+  function showEmptyFolderResultHead() {
+    if (!folderResultHeadEmpty) {
+      return;
+    }
+    folderResultHeadEmpty.hidden = false;
+    if (folderResultCountEmpty) {
+      folderResultCountEmpty.textContent = '0 项';
+    }
+    placeFolderRefreshButton(folderResultHeadEmpty.querySelector('.folder-group-title'));
+  }
+
+  function hideEmptyFolderResultHead() {
+    if (folderResultHeadEmpty) {
+      folderResultHeadEmpty.hidden = true;
+    }
+  }
+
   function renderFolderListing() {
     if (!folderGroups || !folderEmpty) {
       return;
@@ -2028,6 +2053,7 @@
       folderEmpty.textContent = '还没有任务。新建任务，或打开一景影像开始；这里会列出任务的 input、results 与 reports 文件。';
       folderGroups.hidden = true;
       folderGroups.textContent = '';
+      showEmptyFolderResultHead();
       renderFolderCompareDock();
       return;
     }
@@ -2037,11 +2063,13 @@
       folderEmpty.textContent = `「${currentTask.name || currentTask.task_id}」里还没有文件。打开影像会登记到任务；计算或报告文件落盘后也会出现在这里。`;
       folderGroups.hidden = true;
       folderGroups.textContent = '';
+      showEmptyFolderResultHead();
       renderFolderCompareDock();
       return;
     }
 
     folderEmpty.hidden = true;
+    hideEmptyFolderResultHead();
     folderGroups.hidden = false;
     folderGroups.textContent = '';
     for (const [kind, label] of kinds) {
@@ -2049,7 +2077,15 @@
       const group = makeNode('section', 'folder-group');
       group.dataset.folderKind = kind;
       const head = makeNode('div', 'folder-group-head');
-      head.appendChild(makeNode('h3', '', label));
+      if (kind === 'results') {
+        // 刷新按钮跟着「结果」标题走；重画分组时把同一个节点重新挂回来。
+        const titleRow = makeNode('div', 'folder-group-title');
+        titleRow.appendChild(makeNode('h3', '', label));
+        placeFolderRefreshButton(titleRow);
+        head.appendChild(titleRow);
+      } else {
+        head.appendChild(makeNode('h3', '', label));
+      }
       head.appendChild(makeNode('span', 'folder-count', `${files.length} 项`));
       group.appendChild(head);
       if (!files.length) {

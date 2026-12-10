@@ -1459,13 +1459,13 @@ details.folds[open] > summary::before {
   min-width: 0;
 }
 
-.instr-title .folder-refresh {
+.folder-refresh {
   flex: 0 0 auto;
   align-self: center;
   color: var(--color-ink-soft);
 }
 
-.instr-title .folder-refresh:disabled {
+.folder-refresh:disabled {
   color: var(--color-ink-faint);
   cursor: default;
   opacity: 0.55;
@@ -2054,7 +2054,19 @@ button.chip:hover {
   border-bottom: 1px solid var(--color-line);
 }
 
-.folder-group h3 {
+.folder-group-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.folder-result-head {
+  margin-top: 8px;
+}
+
+.folder-group h3,
+.folder-result-head h3 {
   margin: 0;
   font-size: 12px;
   font-weight: 600;

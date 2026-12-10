@@ -295,7 +295,6 @@
             <div class="instr-head">
               <div class="instr-title">
                 <h2>文件夹</h2>
-                <button class="tool-text folder-refresh" id="folderRefreshBtn" type="button" title="重新扫描当前任务的 input、results、reports">刷新</button>
                 <p class="instr-layer" id="folderTaskLabel">还没有任务</p>
               </div>
               <p class="instr-hint">按任务目录列真实文件</p>
@@ -317,6 +316,13 @@
             </div>
             <div class="folder-body">
               <p class="folder-empty" id="folderEmpty">还没有任务。新建任务，或打开一景影像开始；这里会列出任务的 input、results 与 reports 文件。</p>
+              <div class="folder-group-head folder-result-head" id="folderResultHeadEmpty">
+                <div class="folder-group-title">
+                  <h3>结果</h3>
+                  <button class="tool-text folder-refresh" id="folderRefreshBtn" type="button" title="重新扫描当前任务的 input、results、reports">刷新</button>
+                </div>
+                <span class="folder-count" id="folderResultCountEmpty">0 项</span>
+              </div>
               <div class="folder-groups" id="folderGroups" hidden></div>
             </div>
           </div>
