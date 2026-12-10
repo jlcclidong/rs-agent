@@ -330,10 +330,12 @@
     const effectiveState = (comparingFolder || isOpenedView()) ? 'opened' : currentState;
     document.querySelectorAll('[data-states], [data-index]').forEach((node) => {
       const stateOk = nodeMatchesState(node, effectiveState);
-      // 结果卡是对话流里的历史记录：第二景开算、打开别的影像或换指数时
-      // 都要保留可回看，不能再按当前 indexMode 把它隐藏。
-      const isHistoryResult = node.hasAttribute('data-live-result');
-      node.hidden = !stateOk || (!isHistoryResult && !matchesIndex(node));
+      // 活方案卡和结果卡都是对话流里的历史记录：换指数、第二景开算或打开别的影像时
+      // 都要保留可回看，不能再按当前 indexMode 把它们隐藏。评审示意的静态 data-index
+      // 轮次没有 data-live-plan，仍按指数切换。
+      const isLiveCard = node.hasAttribute('data-live-result')
+        || node.hasAttribute('data-live-plan');
+      node.hidden = !stateOk || (!isLiveCard && !matchesIndex(node));
     });
 
     // 显示芯片不再挂在 data-states 上：真实打开时由画布决定真彩/结果，
