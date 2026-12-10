@@ -37,6 +37,8 @@ contextBridge.exposeInMainWorld('rsAgent', {
   createTaskInFolder: (folderPath, options) =>
     ipcRenderer.invoke('task:create-in-folder', { folderPath, ...(options || {}) }),
   openTask: (taskRoot) => ipcRenderer.invoke('task:open', taskRoot),
+  // 删除任务：用户自选文件夹只取消登记，应用自建工作区目录才整目录删除，均由主进程/sidecar 校验。
+  deleteTask: (taskRoot) => ipcRenderer.invoke('task:delete', taskRoot),
   // 用系统文件管理器打开真实任务目录；路径只由主进程校验后交给 shell.openPath。
   openTaskFolder: (taskRoot) => ipcRenderer.invoke('task:open-folder', taskRoot),
   openTaskDialog: () => ipcRenderer.invoke('task:open-dialog'),

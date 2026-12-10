@@ -17,6 +17,9 @@ HTTP 接口（请求与响应都是 JSON）：
 * ``POST /task/create``    用 ``rs_agent.desktop.tasks.create_task`` 落盘新任务。
 * ``POST /task/create-in-folder`` 把用户选中的文件夹直接初始化为任务根：
   有 ``task.json`` 就打开；没有就在该文件夹补齐任务子目录并登记其中影像。
+* ``POST /task/delete``   删除任务：用户自选文件夹（``write_in_place``）或
+  工作区外目录只取消登记（移除 task.json / layers.json），不递归删除用户
+  文件夹；应用工作区内的自有任务目录才连同目录一起删除。
 * ``POST /task/import-folder`` 把任意文件夹导入为任务：有 ``task.json`` 就打开，
   没有就在应用工作区新建任务，并用 ``extra_roots`` 只登记源文件夹里的栅格路径。
 * ``POST /workspace/open`` 打开已有任务，返回任务、对话和图层。
@@ -43,6 +46,7 @@ import json
 import math
 import os
 import secrets
+import shutil
 import struct
 import sys
 import threading
@@ -70,6 +74,7 @@ _TASK_ENDPOINTS = frozenset(
         "/workspace/list",
         "/task/create",
         "/task/create-in-folder",
+        "/task/delete",
         "/task/import-folder",
         "/workspace/open",
         "/conversation/create",
@@ -472,6 +477,92 @@ def _create_task_in_folder(payload: Mapping[str, Any]) -> dict[str, Any]:
         "folder": str(folder),
         "workspace_root": str(workspace_root),
         **result,
+    }
+
+
+def _delete_task(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """删除任务；绝不把用户自选文件夹或工作区外目录递归删掉。
+
+    - ``write_in_place`` 任务只取消登记：移除应用写入的 ``task.json`` 与
+      ``layers.json``，保留文件夹里的原始影像、结果和对话；
+    - 工作区内应用自建的任务目录才连同目录删除；
+    - 工作区外且不是 ``write_in_place`` 的旧外部任务同样只做取消登记，
+      防止把用户目录当成任务缓存递归删除。
+    """
+    modules = _task_modules()
+    workspace_root = _workspace_root(payload)
+    task_root = _task_root(payload)
+    resolved_workspace = workspace_root.expanduser().resolve()
+    resolved_task = task_root.expanduser().resolve()
+    if resolved_task == resolved_workspace:
+        raise RequestError(
+            "不能把应用工作区根当作任务删除",
+            code="invalid_task_root",
+            status=400,
+        )
+    within_workspace = _root_within(resolved_workspace, resolved_task)
+    write_in_place = _task_writes_in_place(resolved_task)
+    remove_directory = within_workspace and not write_in_place
+
+    if not resolved_task.exists():
+        return {
+            "ok": True,
+            "mode": "missing",
+            "task_root": str(resolved_task),
+            "workspace_root": str(resolved_workspace),
+            "write_in_place": write_in_place,
+            "within_workspace": within_workspace,
+            "removed_files": [],
+            "deleted_directory": False,
+        }
+    if not resolved_task.is_dir():
+        raise RequestError(
+            f"任务路径不是文件夹：{resolved_task}",
+            code="invalid_task_root",
+            status=400,
+        )
+
+    if remove_directory:
+        # 只有工作区内、带 task.json 的自有任务才允许递归删除。
+        metadata_path = resolved_task / modules["tasks"].TASK_METADATA_FILE
+        if not metadata_path.is_file():
+            raise RequestError(
+                "任务目录缺少 task.json，拒绝递归删除",
+                code="task_metadata_missing",
+                status=409,
+            )
+        with _TASK_LOCK:
+            _run_task_operation(lambda: shutil.rmtree(resolved_task))
+        return {
+            "ok": True,
+            "mode": "delete",
+            "task_root": str(resolved_task),
+            "workspace_root": str(resolved_workspace),
+            "write_in_place": False,
+            "within_workspace": True,
+            "removed_files": [],
+            "deleted_directory": True,
+        }
+
+    removed: list[str] = []
+    with _TASK_LOCK:
+        for name in (
+            modules["tasks"].TASK_METADATA_FILE,
+            modules["tasks"].LAYER_REGISTRY_FILE,
+        ):
+            path = resolved_task / name
+            if path.is_file() or path.is_symlink():
+                path.unlink()
+                removed.append(str(path))
+    return {
+        "ok": True,
+        "mode": "unregister",
+        "task_root": str(resolved_task),
+        "workspace_root": str(resolved_workspace),
+        "write_in_place": write_in_place,
+        "within_workspace": within_workspace,
+        "removed_files": removed,
+        "deleted_directory": False,
     }
 
 
@@ -1033,6 +1124,8 @@ def _task_endpoint(pathname: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         return _create_task(payload)
     if pathname == "/task/create-in-folder":
         return _create_task_in_folder(payload)
+    if pathname == "/task/delete":
+        return _delete_task(payload)
     if pathname == "/task/import-folder":
         return _import_folder_task(payload)
     if pathname == "/workspace/open":

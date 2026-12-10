@@ -227,3 +227,48 @@ test('新建任务按 tasks.py 落盘，对话 CRUD 与并发写锁都经 sideca
   assert.equal(withBroken.body.tasks.length, 2);
   assert.ok(withBroken.body.warnings.some((item) => item.path === broken));
 });
+
+test('删除任务：工作区自建目录整目录删，用户自选文件夹只取消登记', async (t) => {
+  const base = tempDir('rs-agent-task-delete-');
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspace = path.join(base, 'workspace');
+  const userFolder = path.join(base, 'user-folder');
+  fs.mkdirSync(workspace, { recursive: true });
+  fs.mkdirSync(userFolder, { recursive: true });
+  const userImage = path.join(userFolder, 'image.tif');
+  fs.writeFileSync(userImage, 'user-original\n', 'utf8');
+  const port = await startSidecar(t, { RS_AGENT_WORKSPACE_ROOT: workspace });
+
+  const created = await postJson(port, '/task/create', { name: '工作区任务' });
+  assert.equal(created.statusCode, 200);
+  const taskRoot = created.body.task.root;
+  const resultPath = path.join(taskRoot, 'results', 'result.tif');
+  fs.writeFileSync(resultPath, 'result\n', 'utf8');
+
+  const deleted = await postJson(port, '/task/delete', { task_root: taskRoot });
+  assert.equal(deleted.statusCode, 200, JSON.stringify(deleted.body));
+  assert.equal(deleted.body.ok, true);
+  assert.equal(deleted.body.mode, 'delete');
+  assert.equal(deleted.body.deleted_directory, true);
+  assert.equal(fs.existsSync(taskRoot), false, '工作区自建任务目录应被删除');
+  const afterDelete = await postJson(port, '/workspace/list', { workspace_root: workspace });
+  assert.equal(afterDelete.body.tasks.length, 0);
+
+  const inPlace = await postJson(port, '/task/create-in-folder', { folder: userFolder });
+  assert.equal(inPlace.statusCode, 200, JSON.stringify(inPlace.body));
+  assert.ok(fs.existsSync(path.join(userFolder, 'task.json')));
+  assert.ok(fs.existsSync(path.join(userFolder, 'layers.json')));
+
+  const unregistered = await postJson(port, '/task/delete', { task_root: userFolder });
+  assert.equal(unregistered.statusCode, 200, JSON.stringify(unregistered.body));
+  assert.equal(unregistered.body.mode, 'unregister');
+  assert.equal(unregistered.body.deleted_directory, false);
+  assert.equal(fs.existsSync(userFolder), true, '用户文件夹本身不能被删除');
+  assert.equal(fs.existsSync(userImage), true, '用户原始影像不能被删除');
+  assert.equal(fs.existsSync(path.join(userFolder, 'task.json')), false);
+  assert.equal(fs.existsSync(path.join(userFolder, 'layers.json')), false);
+
+  const refused = await postJson(port, '/task/delete', { task_root: workspace });
+  assert.equal(refused.statusCode, 400, '工作区根不能被当作任务递归删除');
+  assert.equal(fs.existsSync(workspace), true);
+});

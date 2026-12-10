@@ -148,3 +148,50 @@ test('新建任务以用户选中文件夹为任务根，登记已有影像且�
     : [];
   assert.deepEqual(workspaceEntries, [], '不能在工作区另建镜像');
 });
+
+test('任务行删除：用户自选文件夹只取消登记，工作区自建任务连目录删除', {
+  timeout: 240000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-task-delete-ui-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const configHome = path.join(base, 'config');
+  const userFolder = path.join(base, '用户任务');
+  const userImage = path.join(userFolder, '原始影像.tif');
+  fs.mkdirSync(userFolder, { recursive: true });
+  fs.writeFileSync(userImage, 'original\n', 'utf8');
+
+  const run = await runWorkspace([
+    { type: 'taskCreate', name: '工作区任务' },
+    { type: 'taskDelete', taskId: '', options: { confirm: true } },
+  ], { workspaceRoot, configHome });
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const created = run.payload.steps[0];
+  assert.equal(created.response?.ok, true, JSON.stringify(created.response));
+  const workspaceTaskRoot = created.response.task.root;
+  assert.equal(path.dirname(workspaceTaskRoot), workspaceRoot, '自建任务应在工作区内');
+  assert.equal(created.snapshot.taskDeleteIds.includes(created.response.task.task_id), true);
+
+  const deletedWorkspace = run.payload.steps[1];
+  assert.equal(deletedWorkspace.response?.ok, true, JSON.stringify(deletedWorkspace.response));
+  assert.equal(deletedWorkspace.response.mode, 'delete');
+  assert.equal(fs.existsSync(workspaceTaskRoot), false, '工作区任务目录应被删除');
+  assert.equal(deletedWorkspace.snapshot.taskRowCount, 0);
+
+  const inPlaceRun = await runWorkspace([
+    { type: 'taskCreateInFolder', path: userFolder },
+    { type: 'taskDelete', taskId: '', options: { confirm: true } },
+  ], { workspaceRoot, configHome });
+  assert.equal(inPlaceRun.code, 0, `隐藏窗流程失败：\n${inPlaceRun.output}`);
+  const inPlace = inPlaceRun.payload.steps[0];
+  assert.equal(inPlace.response?.ok, true, JSON.stringify(inPlace.response));
+  const inPlaceDeleted = inPlaceRun.payload.steps[1];
+  assert.equal(inPlaceDeleted.response?.ok, true, JSON.stringify(inPlaceDeleted.response));
+  assert.equal(inPlaceDeleted.response.mode, 'unregister');
+  assert.equal(fs.existsSync(userFolder), true, '用户文件夹不能被删除');
+  assert.equal(fs.readFileSync(userImage, 'utf8'), 'original\n', '用户原始影像不能被删除');
+  assert.equal(fs.existsSync(path.join(userFolder, 'task.json')), false);
+  assert.equal(fs.existsSync(path.join(userFolder, 'layers.json')), false);
+  assert.equal(inPlaceDeleted.snapshot.currentTaskRoot, '');
+});

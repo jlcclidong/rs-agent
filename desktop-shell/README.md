@@ -64,13 +64,13 @@ npm start
 1. 先把用户气泡和方案卡写进对话；方案卡先列数据、指数、波段角色、云掩膜，公式与还原细节收在「计算细节」折叠里；
 2. 主按钮写「按 NDVI 开算」（或 NDWI / EVI / SAVI），旁边是弱文本「调整波段」；主按钮是否可点由「角色/波段齐全 + 网格门禁」共同决定。方案卡只负责公式和波段记录，**不会自动开算**；
 3. 只有用户点主按钮时，渲染进程才通过 `rsAgent.computeIndex()` 请求主进程，主进程再 `POST /index/compute`；
-4. 主进程显式把 `roles_confirmed` 设为 JSON 布尔 `true`，并使用已打开影像的绝对路径和用户确认的波段号；方案卡不再填 `scale`/`offset`，整数 DN 由 `IndexService` 按 openrs 遥感菜单默认的 `scale=1`、`offset=0` 直接代入公式；
+4. 主进程显式把 `roles_confirmed` 设为 JSON 布尔 `true`，并使用已打开影像的绝对路径和用户确认的波段号；方案卡按文件头/产品元数据判断系数：浮点不显示输入框并按 `scale=1`、`offset=0` 计算，整数有可靠系数时直接用元数据，整数缺可靠系数时在卡上显示 `scale`/`offset`（默认 `0.0001` / `0`，可改），开算请求带上这组系数并把本次点击作为 `calibration_confirmed`；
 5. 真算结果写入当前任务的 `results/`（`<task_root>/results`），结果快视图单独写到 `userData/previews/<会话ID>/preview-<序号>-<时间戳>/`；输出新 GeoTIFF，不覆盖源影像；
 6. 成功后，结果卡的尺寸、有效像元、最小/最大、均值、标准差和输出路径都来自这次计算结果；画布与总览改用本次结果经 `POST /preview`（`png: true`）生成的真实 PNG，右栏自动切到「核对画布」。已算完的方案卡留在对话里，计算按钮、指数和每个角色的影像/波段下拉全部锁定，切走再切回或整窗重启后仍保持只读。
 
 同一段对话里多次开算（换一景、换一组角色或换指数）时，结果卡按发生顺序追加保留，旧卡仍可在对话流里只读回看；画布和「当前结果」只切到最新一景，不会清掉或隐藏已有结果卡。重启后仍不重建结果卡，历史只保留写入对话的文本摘要。
 
-角色未齐、或还没有打开真实影像时，主进程只返回停问，不访问 sidecar。不同 CRS、同 CRS 但网格不同且未确认重采样、缺蓝光的 EVI 等仍会在**开算前就停在方案卡**；网格重采样确认保留。方案卡不再有 scale/offset 输入框或定标勾选：整数 DN 按 `scale=1`、`offset=0` 直接计算，结果记录也如实写实际使用的 1/0；浮点按文件当前数值计算。两类路径都不会调用 `radiometric_calibration` 或写回源文件。`NeedsInput` 仍会原样展示，不会暗降为 NDVI，也不会写出假结果。NDVI 结果卡使用「绿度代理」措辞，不把它说成植被覆盖度百分比。
+角色未齐、或还没有打开真实影像时，主进程只返回停问，不访问 sidecar。不同 CRS、同 CRS 但网格不同且未确认重采样、缺蓝光的 EVI 等仍会在**开算前就停在方案卡**；网格重采样确认保留。方案卡不再有定标勾选框：只按文件头和产品元数据判断系数，不根据像元数值是否落在 0–1 猜测。浮点不显示系数输入框，按 `scale=1`、`offset=0` 计算；整数有可靠系数时直接用元数据，缺可靠系数时显示 `scale`/`offset` 两个输入框（默认 `0.0001` / `0`，用户可改），开算时按卡上系数计算并把本次点击作为确认，结果记录如实写实际使用的系数。两类路径都不会调用 `radiometric_calibration` 或写回源文件。`NeedsInput` 仍会原样展示，不会暗降为 NDVI，也不会写出假结果。NDVI 结果卡使用「绿度代理」措辞，不把它说成植被覆盖度百分比。
 
 「与来源对比」使用本次真实结果写入时冻结的来源快照和本次真实结果图；之后打开或预览其它影像不会改写这次对比的来源侧。结果卡只保留与来源对比，不提供尚未接线的报告入口。
 
@@ -88,6 +88,7 @@ Electron **不用** `app.getPath('userData')`（通常 `~/.config/rs-agent-deskt
 - 「文件 → 新建任务…」直接弹出系统文件夹选择框，选中的文件夹就是任务目录：经 sidecar `POST /task/create-in-folder` 就地补齐 `input/`、`results/`、`reports/`、`conversations/`，写出 `task.json` 与 `layers.json`，并扫描登记文件夹根一层及其中 `input/`、`results/` 已有 GeoTIFF。原件不复制、不移动；对话和结果都写在该文件夹。文件夹已有本应用 `task.json` 时直接打开；取消选择框不建任务。应用工作区不再另建镜像。
 - 「文件 → 打开任务…」和「文件 → 导入文件夹…」仍可选择任意文件夹：文件夹根已有本应用 `task.json` 时按已有任务打开，不重复导入；没有时经 sidecar `POST /task/import-folder` 在应用工作区新建任务，并用已有 `register_discovered_layers(task, extra_roots=[所选文件夹])` 只登记源文件夹根一层及其中 `input/`、`results/` 的栅格绝对路径。源文件夹不会多出 `task.json` 或子目录，也不会被复制、移动或链接原件到任务 `input/`。打开已有任务时缺子目录会按需补齐，坏图层或坏对话只记 warning，不让整任务失败。
 - 左栏可滚动列出工作区内多个任务；任务行像文件夹，展开后只显示该任务的对话。当前任务和当前对话分别高亮。
+- 任务行和对话行都有 `×`，删除前会先确认。用户「新建任务」直选文件夹形成的 `write_in_place` 任务（以及工作区外的任务）只取消登记：移除应用写入的 `task.json`、`layers.json` 并移出最近任务列表，文件夹里的原始影像、结果和对话保留；只有应用工作区内自建的任务目录才会连同目录一起删除。工作区根本身拒绝作为任务删除，避免递归删掉用户目录。
 - 「＋ 新对话 / 新建对话」只对当前任务调用 `conversations.create_conversation`；它**不会**清掉已打开影像、结果或右侧画布。切换任务时对话列表跟着换，旧任务的影像会从画布清掉；主进程同时清空 `openedRaster`，不会拿上一个任务的影像继续开算。
 - 草稿在没说话前仍叫「新对话」；第一句用户话落盘后，用已配置的模型根据这句话生成约 16 个字以内的短标题，替换「对话 N」，左侧列表和顶部标题都显示该标题。只在首轮生成一次，后续轮次不重起、不覆盖；未配置模型或调用失败时静默退回首句截短标题，标题生成不阻塞正常回复。
 - 启动时先恢复当前任务：`recent-tasks.json` 中 `task.json` 可读的最近一项优先（包括用户自选文件夹里的任务），否则选工作区列表里最近创建的任务；工作区为空且没有可恢复任务时才保持无当前任务。左栏会选中并高亮同一个任务。
@@ -380,6 +381,12 @@ POST /workspace/list      {"workspace_root?": "/abs/workspace"}
 
 POST /task/create         {"workspace_root?": "/abs/workspace","name":"任务名","task_id?":"可选"}
   -> {"ok":true,"workspace_root":"...","task":{...},"conversations":[]}
+
+POST /task/delete         {"workspace_root?": "/abs/workspace","task_root":"/abs/task"}
+  -> {"ok":true,"mode":"delete|unregister|missing","task_root":"...","write_in_place":false,
+      "within_workspace":true,"removed_files":[],"deleted_directory":true}
+  # write_in_place 或工作区外任务只移除 task.json / layers.json；工作区内自建目录才递归删除。
+  # 工作区根作为 task_root 会返回 400。
 
 POST /workspace/open      {"task_dir":"/abs/workspace/<task_id>"}
   -> {"ok":true,"task":{...},"conversations":[...],"layers":[...],"files_by_kind":{...},"warnings":[]}

@@ -233,6 +233,23 @@ function rememberRecentTask(taskRoot) {
   }
 }
 
+function forgetRecentTask(taskRoot) {
+  if (typeof taskRoot !== 'string' || !path.isAbsolute(taskRoot)) {
+    return;
+  }
+  try {
+    const root = path.resolve(taskRoot);
+    const next = readRecentTasks().filter((item) => path.resolve(item) !== root);
+    const file = recentTasksFile();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const temporary = `${file}.tmp`;
+    fs.writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+    fs.renameSync(temporary, file);
+  } catch {
+    // 最近任务只是偏好；删不掉也不影响任务本身的删除结果。
+  }
+}
+
 function taskRootWithinWorkspace(taskRoot) {
   if (typeof taskRoot !== 'string' || !path.isAbsolute(taskRoot)) {
     return false;
@@ -356,6 +373,27 @@ async function openTaskOnDisk(taskRoot) {
     return responseFailure(response, '打开任务失败');
   }
   applyCurrentTask(response.body.task);
+  return response.body;
+}
+
+/**
+ * 删除任务：sidecar 按 write_in_place / 是否位于工作区决定只取消登记还是
+ * 递归删除应用自建目录；主进程只在成功后移除最近任务偏好。
+ */
+async function deleteTaskOnDisk(taskRoot) {
+  const response = await postSidecar('/task/delete', {
+    workspace_root: WORKSPACE_ROOT,
+    task_root: taskRoot,
+  });
+  if (!response.body?.ok) {
+    return responseFailure(response, '删除任务失败');
+  }
+  forgetRecentTask(taskRoot);
+  const root = path.resolve(taskRoot);
+  if (currentTask && path.resolve(currentTask.root) === root) {
+    currentTask = null;
+    openedRaster = null;
+  }
   return response.body;
 }
 
@@ -1677,6 +1715,16 @@ function registerIpc() {
       return { ok: false, message: describeFailure(error) };
     }
   });
+  ipcMain.handle('task:delete', async (_event, taskRoot) => {
+    try {
+      if (typeof taskRoot !== 'string' || !taskRoot.trim()) {
+        return { ok: false, message: '删除任务需要任务路径' };
+      }
+      return await deleteTaskOnDisk(taskRoot);
+    } catch (error) {
+      return { ok: false, message: describeFailure(error) };
+    }
+  });
   // 直接把绝对路径交给 sidecar：有 task.json 就打开，没有就导入为任务。
   ipcMain.handle('task:import-folder', async (_event, request = {}) => {
     const payload = request && typeof request === 'object' ? request : {};
@@ -2351,6 +2399,13 @@ async function probeStep(step) {
       `window.rsAgentProbe.selectTask(${JSON.stringify(step.taskId || '')})`,
     );
   }
+  if (step.type === 'taskDelete') {
+    return js.executeJavaScript(
+      `window.rsAgentProbe.deleteTask(`
+        + `${JSON.stringify(step.taskId || '')}, `
+        + `${JSON.stringify(step.options || {})})`,
+    );
+  }
   if (step.type === 'taskList') {
     return js.executeJavaScript('window.rsAgentProbe.listWorkspace()');
   }
@@ -2528,7 +2583,10 @@ async function runWorkspaceProbe() {
       openedRasterPath: openedRaster?.sourcePath || '',
     };
   }
-  console.log(`WORKSPACE_RESULT ${JSON.stringify(output)}`);
+  // 探针输出可能很大；先等 stdout 把整行写完再退出，避免 JSON 被截断。
+  await new Promise((resolve) => {
+    process.stdout.write(`WORKSPACE_RESULT ${JSON.stringify(output)}\n`, resolve);
+  });
   app.quit();
 }
 

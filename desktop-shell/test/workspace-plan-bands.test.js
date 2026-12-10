@@ -429,7 +429,7 @@ test('隐藏窗：空卡、机器猜测待确认、NDVI/NDWI 歧义、SAVI L 都
   const halfConfirmed = steps[3].snapshot;
   assert.equal(halfConfirmed.planConfirmDisabled, true, '只确认一个角色仍不能开算');
   const confirmed = steps[4].snapshot;
-  assert.equal(confirmed.planConfirmDisabled, false, '整数 DN 按默认 scale=1/offset=0 可直接点按钮开算');
+  assert.equal(confirmed.planConfirmDisabled, false, '整数缺可靠系数时按卡上默认 0.0001/0 可直接点按钮开算');
 
   const ambiguousPlan = steps[5].snapshot;
   assert.equal(ambiguousPlan.planIndexChosen, false);
@@ -471,7 +471,7 @@ test('隐藏窗：空卡、机器猜测待确认、NDVI/NDWI 歧义、SAVI L 都
   assert.equal(request.bands.nir.path, reflectance);
 });
 
-test('隐藏窗：整型 DN 不再要求定标，按 scale=1/offset=0 直接算且源文件不变', {
+test('隐藏窗：整型 DN 缺可靠系数时显示 scale/offset，按卡上默认值计算且源文件不变', {
   timeout: 180000,
 }, async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-plan-integer-'));
@@ -497,9 +497,17 @@ test('隐藏窗：整型 DN 不再要求定标，按 scale=1/offset=0 直接算�
   const steps = run.payload.steps;
   const planned = steps[3].snapshot;
   assert.equal(planned.planVisible, true);
-  assert.equal(planned.planConfirmDisabled, false, '整数 DN 按默认 1/0 可直接点按钮开算');
+  assert.equal(planned.planConfirmDisabled, false, '整数按卡上默认 0.0001/0 可直接点按钮开算');
   assert.equal(planned.planLocked, false);
-  assert.equal(planned.planText.includes('我确认使用上述'), false, '方案卡不再出现 scale/offset 确认勾选');
+  assert.equal(planned.planCalibrationInputVisible, true, '缺可靠系数的整数要显示 scale/offset 输入');
+  const inputs = Object.fromEntries(
+    planned.planCalibrationInputs.map((item) => [`${item.role}:${item.key}`, item.value]),
+  );
+  assert.equal(inputs['red:scale'], '0.0001');
+  assert.equal(inputs['red:offset'], '0');
+  assert.equal(inputs['nir:scale'], '0.0001');
+  assert.equal(inputs['nir:offset'], '0');
+  assert.equal(planned.planText.includes('我确认使用上述'), false, '方案卡不再出现定标确认勾选');
   assert.equal(planned.planText.includes('按当前数值当作反射率'), false, '方案卡不再出现定标确认勾选');
   assert.equal(steps[5].snapshot.resultVisible, true);
 
@@ -508,16 +516,54 @@ test('隐藏窗：整型 DN 不再要求定标，按 scale=1/offset=0 直接算�
   assert.ok(result.resultOutputPath.startsWith(path.join(taskRoot, 'results')));
   assert.equal(fs.readFileSync(fixture).equals(sourceBytes), true, '源文件字节不能变');
   assert.ok(!fs.readFileSync(result.resultOutputPath).equals(sourceBytes));
-  assert.match(result.resultText, /scale=1, offset=0/, '结果记录要写实际使用的 1/0');
+  assert.match(result.resultText, /scale=0\.0001, offset=0/, '结果记录要写实际使用的默认系数');
+  assert.ok(
+    result.planCalibrationInputs.every((item) => item.disabled),
+    '算完后 scale/offset 输入框也要锁住',
+  );
 
   const request = run.payload.computeRequests[0];
-  assert.equal(request.calibrationConfirmed, false, '不再谎报定标确认');
-  assert.equal(request.bands.red.scale, undefined, '不再透传方案卡上的 scale');
-  assert.equal(request.bands.red.offset, undefined, '不再透传方案卡上的 offset');
+  assert.equal(request.calibrationConfirmed, true, '整数使用卡上显式系数前按本次点击确认');
+  assert.equal(request.bands.red.scale, 0.0001, '必须透传方案卡上的 scale');
+  assert.equal(request.bands.red.offset, 0, '必须透传方案卡上的 offset');
   assert.equal(request.bands.red.path, fixture);
 });
 
-test('隐藏窗：浮点缺 scale/offset 不再停问，直接按当前数值计算且不传显式系数', {
+test('隐藏窗：整数文件头已有可靠 scale/offset 时不显示输入框，直接用元数据系数', {
+  timeout: 180000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-plan-integer-scaled-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const taskRoot = createWorkspaceTask(workspaceRoot, 'task-plan-integer-scaled', '已写系数 DN 任务');
+  const fixture = createIntegerDnFixture(path.join(taskRoot, 'input', 'uint16-scaled.tif'), {
+    roles: ['red', 'nir'],
+    scale: 0.0001,
+    offset: 0,
+  });
+
+  const run = await runWorkspace([
+    { type: 'taskOpen', taskRoot },
+    { type: 'submitComposer', text: '算 NDVI' },
+    { type: 'planRole', options: { role: 'red', path: fixture, band: 1 } },
+    { type: 'planRole', options: { role: 'nir', path: fixture, band: 2 } },
+    { type: 'confirmStart' },
+    { type: 'actionFinish' },
+  ], { workspaceRoot });
+  t.after(() => fs.rmSync(run.base, { recursive: true, force: true }));
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const planned = run.payload.steps[3].snapshot;
+  assert.equal(planned.planCalibrationInputVisible, false, '文件头已有可靠系数时不显示输入框');
+  assert.equal(planned.planConfirmDisabled, false);
+
+  const request = run.payload.computeRequests[0];
+  assert.equal(request.calibrationConfirmed, true);
+  assert.equal(request.bands.red.scale, 0.0001, '整数应使用文件头里的可靠系数');
+  assert.equal(request.bands.red.offset, 0);
+});
+
+test('隐藏窗：浮点缺 scale/offset 不显示输入框，直接按当前数值计算且不传显式系数', {
   timeout: 180000,
 }, async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-plan-float-'));
