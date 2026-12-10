@@ -1509,7 +1509,7 @@
       ? '正在等待模型回复'
       : (modelConfigured
         ? '发送'
-        : (indexIntent ? '发送指数方案（本地，不使用模型）' : '未配置模型，发送不可用'));
+        : (indexIntent ? '发送本地方案（不使用模型）' : '未配置模型，发送不可用'));
   }
 
   function fillModelForm(config, configPath, warning) {
@@ -4009,6 +4009,7 @@
   // ---------- 方案卡 / 结果卡落盘与整窗重启恢复 ----------
   // 会话 JSON 只保存路径与统计摘要；dataURL 仍然只存在于内存和当前画布。
   function planCardSnapshot(plan) {
+    const isHrcfr = plan?.kind === 'hrcfr';
     const bands = {};
     for (const role of plan?.definition?.roles || []) {
       const item = plan?.bands?.[role] || {};
@@ -4021,8 +4022,9 @@
     return {
       type: 'plan',
       version: 1,
+      kind: isHrcfr ? 'hrcfr' : 'index',
       id: plan?.id || '',
-      index: plan?.index || 'ndvi',
+      index: isHrcfr ? '' : (plan?.index || 'ndvi'),
       indexChosen: plan?.indexChosen !== false,
       ambiguous: Array.isArray(plan?.ambiguous) ? plan.ambiguous.slice() : [],
       sourcePath: plan?.sourcePath || '',
@@ -4062,7 +4064,12 @@
       } catch {
         data = null;
       }
-      if (!data || data.type !== 'result') {
+      if (!data || (data.type !== 'result' && data.type !== 'hrcfr-result')) {
+        continue;
+      }
+      // 高分耕地提取结果卡只是形式展示，不接管 liveResult，也没有来源快照。
+      if (data.type === 'hrcfr-result') {
+        cards.push(data);
         continue;
       }
       // 最新结果卡的来源快照只活在 liveResult 里；落盘前补进卡片描述。
@@ -4213,6 +4220,28 @@
 
   /** 把方案卡 JSON 重建为运行期 plan 对象；波段选择与确认状态都保留。 */
   function planFromCard(card) {
+    if (card?.kind === 'hrcfr') {
+      return {
+        kind: 'hrcfr',
+        id: card?.id || '',
+        index: '',
+        definition: intentApi.HRCFR,
+        bands: {},
+        missing: [],
+        rolesInferred: false,
+        ambiguous: [],
+        indexChosen: true,
+        sourcePath: card?.sourcePath || '',
+        sourceName: card?.sourceName || '',
+        scene: null,
+        sceneByPath: {},
+        sceneNames: {},
+        imageCandidates: (Array.isArray(card?.imageCandidates) ? card.imageCandidates : [])
+          .filter((file) => file?.path)
+          .map((file) => ({ path: file.path, name: file.name || baseName(file.path) })),
+        confirmed: card?.confirmed === true,
+      };
+    }
     const indexKey = intentApi.INDEXES[card?.index] ? card.index : 'ndvi';
     const definition = intentApi.INDEXES[indexKey];
     const plan = {
@@ -4254,6 +4283,10 @@
   async function hydratePlanCard(card, targetConversationId = '', openToken = null) {
     const plan = planFromCard(card);
     appendPlanCard(plan);
+    // 高分耕地提取没有角色行、网格和系数门禁；方案卡已经按确认状态锁好。
+    if (plan.kind === 'hrcfr') {
+      return plan;
+    }
     // 角色行会在 metadata 缺失时懒加载；这里主动等齐，恢复后按钮状态立即正确。
     const paths = [];
     for (const role of plan.definition.roles) {
@@ -4477,6 +4510,10 @@
           const plan = pendingPlans.get(card.planId) || null;
           renderResultCardFromData(card, plan);
           lastResultCard = card;
+        } else if (card.type === 'hrcfr-result') {
+          // 形式结果卡只还原对话流，不接管 liveResult 或右侧画布。
+          const plan = pendingPlans.get(card.planId) || null;
+          renderHrcfrResultCardFromData(card, plan);
         }
       }
       if (lastResultCard && stillCurrent()) {
@@ -4873,6 +4910,80 @@
   /** 方案一旦确认并开算，按钮、指数与角色下拉都锁住，只读回看。 */
   function planIsLocked(plan) {
     return Boolean(plan && (plan.confirmed === true || plan.resultWritten === true));
+  }
+
+  /** 高分耕地提取只需要一幅输入影像，不检查指数、网格或 scale/offset。 */
+  function hrcfrPlanIsReady(plan) {
+    return Boolean(plan && plan.kind === 'hrcfr' && plan.sourcePath);
+  }
+
+  /**
+   * 高分耕地提取方案卡的状态同步。
+   *
+   * 与指数卡共用 data-live-confirm / data-live-ask，但只锁一幅影像选择和
+   * 一个按钮；不创建指数下拉、角色行或系数输入。
+   */
+  function syncHrcfrPlan(plan) {
+    const card = plan?.card;
+    if (!card) {
+      return;
+    }
+    const locked = planIsLocked(plan);
+    const ready = hrcfrPlanIsReady(plan);
+    const imageSelect = card.querySelector('[data-live-hrcfr-image]');
+    if (imageSelect) {
+      imageSelect.disabled = locked;
+    }
+    const button = card.querySelector('[data-live-confirm]');
+    if (button) {
+      button.disabled = locked || !ready;
+      button.setAttribute('aria-disabled', locked || !ready ? 'true' : 'false');
+      button.textContent = locked ? '已按高分耕地提取开算' : '按高分耕地提取开算';
+      button.title = locked
+        ? '这次方案已经点过按钮；方案卡保持只读，形式结果卡在下方'
+        : (ready
+          ? '由你点击后才追加形式结果卡，不会调用模型'
+          : '先选择一幅输入影像，才能按高分耕地提取开算');
+      plan.confirmButton = button;
+    }
+    const ask = card.querySelector('[data-live-ask]');
+    if (ask) {
+      if (locked) {
+        ask.textContent = '已按高分耕地提取开算；本次只做形式展示，尚未真实推理。';
+      } else if (ready) {
+        ask.textContent = '影像已选好。点「按高分耕地提取开算」后只追加形式结果卡，不会调用模型或写出分类结果。';
+      } else {
+        ask.textContent = '先选择一幅输入影像，再由你点「按高分耕地提取开算」。';
+      }
+    }
+  }
+
+  /** 点按钮后的高分耕地提取形式结果卡；只追加对话卡，不碰画布和 results/。 */
+  async function confirmHrcfrPlan(plan) {
+    if (!plan || plan.confirmed === true) {
+      return probeSnapshot();
+    }
+    if (!hrcfrPlanIsReady(plan)) {
+      syncHrcfrPlan(plan);
+      return probeSnapshot();
+    }
+    const scope = taskScope();
+    plan.confirmed = true;
+    syncHrcfrPlan(plan);
+    const data = {
+      type: 'hrcfr-result',
+      version: 1,
+      kind: 'hrcfr',
+      planId: plan.id || '',
+      title: '高分耕地提取',
+      sourcePath: plan.sourcePath || '',
+      sourceName: plan.sourceName || baseName(plan.sourcePath),
+      state: 'form-only',
+    };
+    renderHrcfrResultCardFromData(data, plan);
+    // 方案卡锁住与结果卡一起落盘；这里不调用任何计算或写结果文件。
+    await persistConversationCards({ scope });
+    return probeSnapshot();
   }
 
   function planRoleFileLabel(plan, role) {
@@ -5943,10 +6054,107 @@
   }
 
   /**
+   * 高分耕地提取方案卡：只有一幅输入影像、算法说明和一个开算按钮。
+   *
+   * 刻意不生成指数下拉、波段角色行和 scale/offset 输入；这些属于指数方案卡，
+   * 混进来会让用户误以为 HRCFR 是另一种指数。
+   */
+  function renderHrcfrPlanCardInto(plan, turn) {
+    const sourcePath = plan.sourcePath || '';
+    const sourceName = plan.sourceName || baseName(sourcePath);
+    turn.textContent = '';
+    turn.dataset.index = '';
+    turn.dataset.sourcePath = sourcePath;
+
+    turn.appendChild(makeNode('p', 'who', '助手'));
+    turn.appendChild(makeNode('p', 'prose', sourcePath
+      ? `高分耕地提取：将使用 ${sourceName} 的前 4 个波段做深度学习分割。检查影像后，由你点「按高分耕地提取开算」。`
+      : '高分耕地提取：深度学习分割，使用该影像的前 4 个波段。先选择一幅输入影像，再由你点「按高分耕地提取开算」。'));
+
+    const card = makeNode('div', 'plan hrcfr-plan');
+    const list = makeNode('dl', 'plan-lead');
+    const addRow = (label) => {
+      const dt = makeNode('dt', '', label);
+      const dd = makeNode('dd', '');
+      list.append(dt, dd);
+      return dd;
+    };
+    addRow('算法').textContent = '深度学习分割（HRCFR）';
+    addRow('波段').textContent = '使用该影像的前 4 个波段。';
+
+    const sourceDd = addRow('数据');
+    sourceDd.classList.add('plan-hrcfr-image-field');
+    const imageSelect = document.createElement('select');
+    imageSelect.dataset.liveHrcfrImage = '';
+    imageSelect.setAttribute('aria-label', '选择高分耕地提取影像');
+    const emptyImage = document.createElement('option');
+    emptyImage.value = '';
+    emptyImage.textContent = '选择影像';
+    imageSelect.appendChild(emptyImage);
+    const candidates = Array.isArray(plan.imageCandidates) ? plan.imageCandidates.slice() : [];
+    if (sourcePath && !candidates.some((file) => file.path === sourcePath)) {
+      candidates.unshift({ path: sourcePath, name: sourceName || baseName(sourcePath) });
+    }
+    for (const file of candidates) {
+      const option = document.createElement('option');
+      option.value = file.path;
+      option.textContent = file.name || baseName(file.path);
+      imageSelect.appendChild(option);
+    }
+    imageSelect.value = sourcePath;
+    imageSelect.disabled = planIsLocked(plan);
+    imageSelect.addEventListener('change', () => {
+      if (planIsLocked(plan)) {
+        return;
+      }
+      const nextPath = imageSelect.value;
+      plan.sourcePath = nextPath;
+      plan.sourceName = nextPath ? baseName(nextPath) : '';
+      syncHrcfrPlan(plan);
+      schedulePersistConversationCards();
+      if (nextPath) {
+        ensurePlanScene(plan, nextPath);
+      }
+    });
+    sourceDd.appendChild(imageSelect);
+    card.appendChild(list);
+    card.appendChild(makeNode(
+      'p',
+      'plan-hrcfr-note',
+      '本方案只选择一幅输入影像；不设指数、波段角色和 scale/offset。',
+    ));
+
+    const ask = makeNode('p', 'plan-ask', '');
+    ask.dataset.liveAsk = '';
+    plan.ask = ask;
+    card.appendChild(ask);
+
+    const actions = makeNode('div', 'actions');
+    const confirm = makeNode('button', 'btn-primary', '按高分耕地提取开算');
+    confirm.type = 'button';
+    confirm.dataset.liveConfirm = '';
+    actions.append(confirm);
+    card.appendChild(actions);
+    card.appendChild(makeNode('p', 'hint', '这次只追加形式结果卡，不会调用模型，也不会写出分类结果文件。'));
+    turn.appendChild(card);
+
+    plan.card = card;
+    plan.bandsHolder = null;
+    plan.gridHolder = null;
+    plan.calibrationHolder = null;
+    syncHrcfrPlan(plan);
+    return plan;
+  }
+
+  /**
    * 把方案卡画进 turn。换指数 / 歧义选定后也走这里整卡重绘，
    * 使公式、角色行、按钮文案和 SAVI 的 L 同步更新。
    */
   function renderPlanCardInto(plan, turn) {
+    if (plan?.kind === 'hrcfr') {
+      renderHrcfrPlanCardInto(plan, turn);
+      return;
+    }
     const name = plan.definition?.name || '指数';
     const hasSource = Boolean(plan.sourcePath);
     const sourceName = plan.sourceName || openedRaster?.fileName || baseName(plan.sourcePath);
@@ -6188,6 +6396,61 @@
       sourceName: '',
       sourcePreviewPath: '',
     };
+  }
+
+  /**
+   * 高分耕地提取的形式结果卡。
+   *
+   * 只展示标题、说明和三类图例；没有统计、没有结果路径，也不改右侧画布。
+   * 形式卡的 data.card 也会随对话落盘，重启后据此重建。
+   */
+  function renderHrcfrResultCardFromData(data, plan) {
+    const turn = appendLiveTurn('turn live-turn');
+    turn.dataset.liveResult = '';
+    turn.dataset.index = 'hrcfr';
+    turn.dataset.card = JSON.stringify(data);
+    if (plan?.id || data?.planId) {
+      turn.dataset.planId = plan?.id || data.planId;
+    }
+
+    const panel = makeNode('div', 'result-panel hrcfr-result-panel');
+    const head = makeNode('div', 'result-head');
+    head.appendChild(makeNode('h2', '', data.title || '高分耕地提取'));
+    head.appendChild(makeNode('p', 'result-when', '形式展示'));
+    panel.appendChild(head);
+    panel.appendChild(makeNode(
+      'p',
+      'prose result-lead',
+      '形式展示，尚未真实推理。',
+    ));
+
+    // 图例固定三行色块，只写类别编号，不写耕地 / 非耕地等名称。
+    const legend = makeNode('ul', 'hrcfr-legend');
+    legend.dataset.hrcfrLegend = '';
+    const rows = [
+      { id: '0', color: '#000000' },
+      { id: '1', color: 'rgb(143, 209, 50)' },
+      { id: '2', color: 'rgb(182, 140, 16)' },
+    ];
+    for (const row of rows) {
+      const item = makeNode('li', 'hrcfr-legend-item');
+      item.dataset.hrcfrClass = row.id;
+      const swatch = makeNode('span', 'hrcfr-swatch');
+      swatch.style.background = row.color;
+      swatch.dataset.hrcfrColor = row.color;
+      swatch.setAttribute('aria-hidden', 'true');
+      item.append(swatch, makeNode('span', 'hrcfr-legend-label', `类别 ${row.id}`));
+      legend.appendChild(item);
+    }
+    panel.appendChild(legend);
+    panel.appendChild(makeNode(
+      'p',
+      'warn-well',
+      '本卡片仅作界面形式展示：没有调用模型，没有生成分类结果，也没有向任务 results/ 写文件。',
+    ));
+    turn.appendChild(panel);
+    turn.scrollIntoView?.({ block: 'nearest' });
+    return turn;
   }
 
   /**
@@ -6517,7 +6780,8 @@
       }
       // 方案卡里的每个角色都先指向主来源；用户可再逐角色换影像/波段。
       // 确认时按角色自己的 path 交给 sidecar，不再用全局 sourcePath 补齐。
-      for (const role of Object.keys(plan.bands)) {
+      // 高分耕地提取没有角色，只有一幅主来源影像。
+      for (const role of Object.keys(plan.bands || {})) {
         plan.bands[role].path = target.sourcePath;
       }
     } else {
@@ -6559,6 +6823,10 @@
     const plan = planId ? pendingPlans.get(planId) : [...pendingPlans.values()].pop();
     if (!plan) {
       return probeSnapshot();
+    }
+    // 高分耕地提取这一版只有界面形式：追加形式结果卡，绝不请求 /index/compute。
+    if (plan.kind === 'hrcfr') {
+      return confirmHrcfrPlan(plan);
     }
     if (plan.confirmed || plan.computing || plan.resultWritten) {
       return probeSnapshot();
@@ -6725,6 +6993,11 @@
       return false;
     }
     const parsed = intentApi.parseIntent(raw);
+    // 高分耕地提取没有评审示意静态卡，任何状态都直接走真实活卡。
+    if (parsed?.kind === 'hrcfr') {
+      await requestLiveIntent(raw, options);
+      return true;
+    }
     const hasSource = Boolean(openedRaster) || Boolean(selectedRasterPath(options.selectedPaths));
     // 真实产品路径（空态或已打开影像）必须出活卡；空卡也不拿静态示意顶替。
     if (parsed && (hasSource || currentState === 'empty')) {
@@ -6846,10 +7119,26 @@
         })),
       planCalibrationConfirmVisible: false,
       planLocked: planModel ? planIsLocked(planModel) : false,
+      planKind: planModel?.kind || 'index',
       planIndexDisabled: Boolean(plan?.querySelector('[data-live-index]')?.disabled),
       planRoleSelectsDisabled: [...(plan?.querySelectorAll(
         '[data-plan-role-image], [data-plan-role-band]',
       ) || [])].map((select) => Boolean(select.disabled)),
+      hrcfrImageVisible: Boolean(plan?.querySelector('[data-live-hrcfr-image]')),
+      hrcfrImageDisabled: Boolean(plan?.querySelector('[data-live-hrcfr-image]')?.disabled),
+      hrcfrImageValue: plan?.querySelector('[data-live-hrcfr-image]')?.value || '',
+      hrcfrRoleRowCount: (plan?.querySelectorAll('[data-live-role]') || []).length,
+      hrcfrIndexSelectVisible: Boolean(plan?.querySelector('[data-live-index]')),
+      hrcfrCalibrationInputVisible: Boolean(plan?.querySelector('[data-live-calibration-input]')),
+      hrcfrLegendRows: [...(result?.querySelectorAll('[data-hrcfr-legend] [data-hrcfr-class]') || [])]
+        .map((node) => ({
+          classId: node.dataset.hrcfrClass || '',
+          color: node.querySelector('[data-hrcfr-color]')?.dataset.hrcfrColor || '',
+          text: node.textContent || '',
+        })),
+      resultKind: result
+        ? (result.querySelector('[data-hrcfr-legend]') ? 'hrcfr' : 'index')
+        : '',
       planText: plan?.textContent || '',
       planBands: plan?.querySelector('[data-live-bands]')?.textContent || '',
       planFormula: plan?.querySelector('[data-live-formula]')?.textContent || '',
@@ -8070,6 +8359,28 @@
       updatePlanDerived(plan);
       if (plan.card?.isConnected) {
         renderPlanRoles(plan, plan.bandsHolder);
+      }
+      await persistConversationCards();
+      return probeSnapshot();
+    },
+    async setHrcfrImage(options = {}) {
+      const plan = options.planId
+        ? pendingPlans.get(options.planId)
+        : [...pendingPlans.values()].pop();
+      if (!plan || plan.kind !== 'hrcfr' || planIsLocked(plan)) {
+        return probeSnapshot();
+      }
+      const nextPath = String(options.path ?? options.filePath ?? '');
+      if (nextPath) {
+        addPlanImageCandidate(plan, nextPath, baseName(nextPath));
+      }
+      plan.sourcePath = nextPath;
+      plan.sourceName = nextPath ? baseName(nextPath) : '';
+      if (plan.turn) {
+        renderPlanCardInto(plan, plan.turn);
+      }
+      if (nextPath) {
+        await ensurePlanScene(plan, nextPath);
       }
       await persistConversationCards();
       return probeSnapshot();

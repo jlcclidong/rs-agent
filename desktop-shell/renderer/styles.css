@@ -809,6 +809,31 @@ body.window-maximized .window {
   color: var(--color-ink-faint);
 }
 
+/* 高分耕地提取方案卡：只有一幅影像选择，没有指数与角色行。 */
+.plan-hrcfr-image-field select {
+  width: 100%;
+  min-height: 2rem;
+  padding: 0 8px;
+  border: 1px solid var(--color-ghost-line);
+  border-radius: var(--radius-s);
+  background: var(--color-paper-bright);
+  font-size: 13px;
+  color: var(--color-ink);
+}
+
+.plan-hrcfr-image-field select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  background: var(--color-paper);
+}
+
+.plan-hrcfr-note {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-ink-faint);
+}
+
 .plan-role-value,
 .plan-missing {
   font-variant-numeric: tabular-nums;
@@ -1176,6 +1201,32 @@ details.folds[open] > summary::before {
 
 .result-panel .folds {
   margin-top: 18px;
+}
+
+/* 高分耕地提取形式结果卡：图例只写类别编号和色块。 */
+.hrcfr-legend {
+  list-style: none;
+  margin: 16px 0 0;
+  padding: 14px 0 0;
+  border-top: 1px solid var(--color-line);
+  display: grid;
+  gap: 9px;
+}
+
+.hrcfr-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--color-ink);
+}
+
+.hrcfr-swatch {
+  flex: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  border: 1px solid rgba(0, 0, 0, 0.18);
+  border-radius: 2px;
 }
 
 /* ---------- 离线指令 ---------- */

@@ -59,6 +59,9 @@ CHAT_INSTRUCTIONS = """\
 桌面对话不直接计算 NDVI、NDWI、EVI、SAVI：若用户想看植被或水体，
 先说明将给出方案卡，由用户在方案卡上确认后经本地 IndexService 开算；
 不要尝试用其它工具拼出指数结果。
+「高分耕地提取」/ HRCFR 是独立的深度学习分割形式方案，不是 NDVI、NDWI、
+EVI 或 SAVI 一类的指数计算；即使同一句里出现植被等词，也不能按指数回答，
+不要调用工具生成分类结果，并说明本版只做界面形式、尚未接入推理。
 写文件工具只能把输出写成当前任务 results/ 目录下的新文件；绝不能指向输入影像、
 源文件位置或任务目录以外，也不能覆盖任何输入文件。
 像素始终在本地处理；对话会带上当前任务的文件路径和元数据，但不会上传像素。
@@ -81,6 +84,23 @@ _TITLE_PREFIX = re.compile(
 )
 _TITLE_TRAILING = "。．.!！?？；;：:，,、"
 _TITLE_WRAPPER_CHARS = " \t\r\n「」『』“”\"'《》`"
+
+# 高分耕地提取不是指数任务。界面会优先给出专用方案卡；后台若仍收到这条
+# 消息，也不能把它当成 NDVI / NDWI 一类指数计算去调用模型或工具。
+_HRCFR_PATTERN = re.compile(
+    r"(高分耕地提取|提取耕地|耕地提取|(?<![A-Za-z0-9])HRCFR(?![A-Za-z0-9]))",
+    re.IGNORECASE,
+)
+CHAT_HRCFR_FORM_REPLY = (
+    "高分耕地提取（HRCFR）是独立的深度学习分割任务，不属于 NDVI、NDWI、EVI "
+    "或 SAVI 指数计算。界面会给出专用方案卡；本版只做界面形式展示，尚未接入"
+    "推理，也不会生成分类结果文件。"
+)
+
+
+def is_hrcfr_request(text: str) -> bool:
+    """判断消息是否在说高分耕地提取，避免它被指数规则或模型误答。"""
+    return bool(_HRCFR_PATTERN.search(str(text or "")))
 
 
 def _clean_generated_title(raw: object) -> str:
@@ -439,6 +459,16 @@ def run_chat_turn(
     # 用户消息先落盘；即使模型请求失败，历史里也有这条可见输入。
     append("user", text)
 
+    # 高分耕地提取由界面专用方案卡承接；这里直接返回形式说明，不调用模型，
+    # 也不让请求掉进指数计算或写文件工具路径。
+    if is_hrcfr_request(text):
+        updated = append("assistant", CHAT_HRCFR_FORM_REPLY)
+        return {
+            "reply": CHAT_HRCFR_FORM_REPLY,
+            "conversation": updated.to_dict(),
+            "tool_names": list(CHAT_TOOL_NAMES),
+        }
+
     # 指数意图由界面直接弹出方案卡；后台不再用固定文字代替回答，也不把
     # 这段文字写进对话历史冒充助手回复。即使请求走到这里，也没有指数计算
     # 工具可绕过方案卡。
@@ -507,6 +537,7 @@ def run_chat_turn(
 
 
 __all__ = [
+    "CHAT_HRCFR_FORM_REPLY",
     "CHAT_INSTRUCTIONS",
     "CHAT_TOOL_NAMES",
     "ChatNotConfigured",
@@ -515,6 +546,7 @@ __all__ = [
     "create_chat_agent",
     "create_title_agent",
     "generate_conversation_title",
+    "is_hrcfr_request",
     "model_identifier_for_request",
     "proxy_environment",
     "run_chat_turn",

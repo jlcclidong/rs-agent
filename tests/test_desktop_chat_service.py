@@ -17,14 +17,17 @@ import pytest
 
 from rs_agent.agent import create_agent, tool_names
 from rs_agent.desktop.chat_service import (
+    CHAT_HRCFR_FORM_REPLY,
     CHAT_TOOL_NAMES,
     ChatNotConfigured,
     create_chat_agent,
+    is_hrcfr_request,
     model_identifier_for_request,
     proxy_environment,
     run_chat_turn,
     safe_error_message,
 )
+from rs_agent.desktop.chat_write_guard import is_index_compute_request
 from rs_agent.desktop.conversation_context import build_agent_context
 from rs_agent.desktop.conversations import (
     create_conversation,
@@ -169,6 +172,38 @@ def test_mock_chat_is_sent_and_history_persisted(
         task.conversations_dir / f"{conversation.conversation_id}.json"
     ).read_text(encoding="utf-8")
     assert "sk-test-" not in stored
+
+
+def test_hrcfr_is_not_treated_as_index_or_sent_to_model(
+    tmp_path: Path, mock_openai: type[_MockOpenAIHandler]
+) -> None:
+    """高分耕地提取走专用形式说明，不能调用模型或掉进指数计算。"""
+    assert is_hrcfr_request("高分耕地提取")
+    assert is_hrcfr_request("提取耕地，看看植被情况")
+    assert not is_hrcfr_request("看看植被情况")
+    assert not is_index_compute_request("算 HRCFR，用 NDVI"), "HRCFR 不能被指数规则拦截"
+    assert is_index_compute_request("算 NDVI")
+
+    task = create_task(tmp_path, "高分耕地任务", task_id="chat-hrcfr")
+    conversation = create_conversation(task, title="高分耕地对话")
+
+    def fail_agent(_name: object) -> object:
+        raise AssertionError("高分耕地提取不应构造或调用模型")
+
+    result = run_chat_turn(
+        task,
+        conversation.conversation_id,
+        "提取耕地，看看植被情况",
+        agent_factory=fail_agent,
+    )
+
+    assert result["reply"] == CHAT_HRCFR_FORM_REPLY
+    assert "高分耕地提取" in result["reply"]
+    assert "指数" in result["reply"]
+    assert mock_openai.requests == [], "高分耕地提取不能发起模型请求"
+    reloaded = load_conversation(task, conversation.conversation_id)
+    assert [message.role for message in reloaded.messages] == ["user", "assistant"]
+    assert reloaded.messages[1].content == CHAT_HRCFR_FORM_REPLY
 
 
 def test_model_provider_prefix_is_stripped_before_mock_request(

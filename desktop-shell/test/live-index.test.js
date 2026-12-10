@@ -387,6 +387,25 @@ test('指数结果快视图 ramp 映射：植被类用 Vegetation + 分位拉伸
   assert.equal(resultPreviewRampRange(''), null);
 });
 
+test('意图规则优先识别高分耕地提取，不落入 NDVI / EVI 指数方案', () => {
+  const intent = require('../renderer/intent');
+  for (const text of ['提取耕地', '高分耕地提取', 'HRCFR', '提取耕地，看看植被情况']) {
+    const parsed = intent.parseIntent(text);
+    assert.equal(parsed.kind, 'hrcfr', `${text} 应识别为高分耕地提取`);
+    assert.equal(parsed.definition.name, '高分耕地提取');
+
+    const plan = intent.planForIndex(text, null);
+    assert.equal(plan.kind, 'hrcfr');
+    assert.equal(plan.index, '');
+    assert.deepEqual(plan.bands, {}, '高分耕地提取没有指数波段角色');
+    assert.deepEqual(plan.definition.roles, []);
+    assert.equal(plan.definition.requiredBandCount, 4);
+  }
+  assert.equal(intent.parseIntent('看看植被情况').index, 'ndvi', '普通植被意图仍走 NDVI');
+  assert.deepEqual(intent.INDEX_ORDER, ['ndvi', 'ndwi', 'evi', 'savi']);
+  assert.equal(intent.INDEXES.hrcfr, undefined, '高分耕地提取不能出现在指数下拉里');
+});
+
 test('意图规则覆盖植被、水体、EVI 与 SAVI；没有影像也返回角色全空草案', () => {
   const intent = require('../renderer/intent');
   assert.equal(intent.parseIntent('看看植被情况').index, 'ndvi');

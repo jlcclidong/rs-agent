@@ -54,6 +54,22 @@
     nir: { role: 'nir', label: '近红外', wavelength: '842 nm' },
   };
 
+  // 高分耕地提取是独立的深度学习分割任务，不属于 NDVI / NDWI / EVI / SAVI
+  // 指数方案。故意不放进 INDEXES，避免它出现在指数下拉里。
+  const HRCFR = {
+    key: 'hrcfr',
+    kind: 'hrcfr',
+    name: '高分耕地提取',
+    short: '高分耕地提取',
+    summary: '深度学习分割，使用该影像的前 4 个波段。',
+    roles: [],
+    requiredBandCount: 4,
+  };
+
+  // HRCFR 优先于指数关键词：同一句里既提到耕地又提到植被时也必须出
+  // 高分耕地提取方案卡，不能再落到 NDVI / EVI 的指数方案。
+  const HRCFR_PATTERN = /(?:高分耕地提取|提取耕地|耕地提取|\bHRCFR\b)/i;
+
   const KEYWORDS = [
     { index: 'evi', pattern: /(?:\bevi\b|增强植被|增强型植被)/i },
     { index: 'savi', pattern: /(?:\bsavi\b|土壤调整|土壤调节)/i },
@@ -68,6 +84,17 @@
     const raw = typeof text === 'string' ? text.trim() : '';
     if (!raw) {
       return null;
+    }
+    // 先判断 HRCFR：它和指数方案是两条不同路径，不能被后面的泛指数模式
+    // 或「植被 / 水体」关键词抢先解释成指数计算。
+    if (HRCFR_PATTERN.test(raw)) {
+      return {
+        kind: 'hrcfr',
+        index: null,
+        definition: HRCFR,
+        text: raw,
+        ambiguous: [],
+      };
     }
     const matched = KEYWORDS.filter((rule) => rule.pattern.test(raw));
     if (!matched.length) {
@@ -158,10 +185,39 @@
     return roles;
   }
 
+  /**
+   * 构造高分耕地提取方案草案。
+   *
+   * 只保留一幅输入影像；没有指数、波段角色、scale/offset。scene 仍然用于
+   * 渲染进程读取元数据，但不在这里推导任何指数波段。
+   */
+  function buildHrcfrPlan(scene) {
+    return {
+      kind: 'hrcfr',
+      index: '',
+      definition: HRCFR,
+      bands: {},
+      missing: [],
+      rolesInferred: false,
+      ambiguous: [],
+      indexChosen: true,
+      sourcePath: '',
+      sourceName: '',
+      scene: scene || null,
+      sceneByPath: {},
+      sceneNames: {},
+      imageCandidates: [],
+      confirmed: false,
+    };
+  }
+
   function planForIndex(text, scene) {
     const intent = parseIntent(text);
     if (!intent) {
       return null;
+    }
+    if (intent.kind === 'hrcfr') {
+      return buildHrcfrPlan(scene);
     }
     const primary = intent.index || intent.ambiguous[0];
     const plan = buildPlan(primary, scene);
@@ -229,10 +285,13 @@
   const api = {
     INDEXES,
     INDEX_ORDER: ['ndvi', 'ndwi', 'evi', 'savi'],
+    HRCFR,
+    HRCFR_PATTERN,
     ROLE_INFO,
     parseIntent,
     deriveBandRoles,
     buildPlan,
+    buildHrcfrPlan,
     planForIndex,
     describeBand,
     describeBands,

@@ -2268,6 +2268,13 @@ async function probeStep(step) {
       ),
     };
   }
+  if (step.type === 'hrcfrImage') {
+    return {
+      snapshot: await js.executeJavaScript(
+        `window.rsAgentProbe.setHrcfrImage(${JSON.stringify(step.options || step)})`,
+      ),
+    };
+  }
   if (step.type === 'planIndex') {
     return {
       snapshot: await js.executeJavaScript(

@@ -70,6 +70,11 @@ _INDEX_WORD_ACTION_PATTERN = re.compile(
     r"(NDVI|NDWI|EVI|SAVI|归一化植被指数|归一化水体指数|植被指数|水体指数|指数)",
     re.IGNORECASE,
 )
+# 高分耕地提取是独立的分割任务，即使句中另有「指数」也不能按指数拦截。
+_HRCFR_PATTERN = re.compile(
+    r"(高分耕地提取|提取耕地|耕地提取|(?<![A-Za-z0-9])HRCFR(?![A-Za-z0-9]))",
+    re.IGNORECASE,
+)
 
 
 class ChatWriteRejected(ValueError):
@@ -85,6 +90,9 @@ def is_index_compute_request(text: str) -> bool:
     沙箱按覆盖输入拒绝。
     """
     value = str(text or "")
+    # 高分耕地提取走专用方案卡；同一句里即便出现指数名词也不能被当成指数。
+    if _HRCFR_PATTERN.search(value):
+        return False
     if _INDEX_NAME_PATTERN.search(value) and _INDEX_ACTION_PATTERN.search(value):
         return True
     if _INDEX_WORD_PATTERN.search(value) and _INDEX_WORD_ACTION_PATTERN.search(value):
