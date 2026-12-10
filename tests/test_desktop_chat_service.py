@@ -177,7 +177,7 @@ def test_mock_chat_is_sent_and_history_persisted(
 def test_hrcfr_is_not_treated_as_index_or_sent_to_model(
     tmp_path: Path, mock_openai: type[_MockOpenAIHandler]
 ) -> None:
-    """高分耕地提取走专用形式说明，不能调用模型或掉进指数计算。"""
+    """高分耕地提取走专用说明，不能调用模型或掉进指数计算。"""
     assert is_hrcfr_request("高分耕地提取")
     assert is_hrcfr_request("提取耕地，看看植被情况")
     assert not is_hrcfr_request("看看植被情况")

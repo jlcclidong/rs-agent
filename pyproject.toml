@@ -16,6 +16,9 @@ dependencies = [
     "numpy==2.5.5",
     "rasterio==1.5.2",
     "opencv-python-headless==4.14.0.94",
+    # 高分耕地提取（HRCFR）CPU 推理。CPU 轮子请用 PyTorch 官方索引安装：
+    # pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+    "torch==2.15.0",
 ]
 
 [project.optional-dependencies]
@@ -42,6 +45,7 @@ rs_algorithms = [
     "vendor/sixs/linux-x86_64/licenses/libgfortran/RUNTIME.LIBRARY.EXCEPTION",
     "vendor/sixs/examples/Example_In_1.txt",
     "vendor/radiometry/RadiometricCorrectionParameter.json",
+    "hrcfr/weights/Cropland67.pth",
 ]
 
 [tool.pytest.ini_options]

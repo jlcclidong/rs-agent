@@ -7,9 +7,11 @@
 ## 环境
 
 - Python 3.11 或更高版本
-- 运行依赖固定为 `pydantic-ai==2.77.0`、`numpy==2.5.5`、`rasterio==1.5.2`、`opencv-python-headless==4.14.0.94`
+- 运行依赖固定为 `pydantic-ai==2.77.0`、`numpy==2.5.5`、`rasterio==1.5.2`、`opencv-python-headless==4.14.0.94`、`torch==2.15.0`
 - 测试依赖为 `pytest==8.4.2`
 - 桌面工作站依赖为可选的 `PySide6==6.8.3`，只在安装 `desktop` extra 时引入
+- 高分耕地提取（HRCFR）在 CPU 上推理；PyTorch 请优先使用官方 CPU 轮子：
+  `pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu`
 
 不使用 Pydantic AI Gateway、Logfire 或 pydantic-ai-harness。模型标识和接口密钥只从环境变量读取。没有密钥时，仍然可以做栅格计算、列出工具和运行测试。
 
@@ -167,6 +169,22 @@ result = service.compute(
 - 首版没有 SCL/QA 输入，结果记录和 GeoTIFF 标签都会写明「未做云掩膜」。
 - `prepare_band` 的 `[0,1]` 裁剪和 EVI 的 `[-1,1]` 限制保持现状，本切片没有修改。
 
+## 高分耕地提取（HRCFR）
+
+算法包在 `src/rs_algorithms/hrcfr/`，只保留推理代码和权重 `weights/Cropland67.pth`；运行时按包自身位置找权重，不依赖启动目录或仓库外的原始算法目录。它用 rasterio 读影像、CPU 跑 PyTorch，输入取前 4 个波段，归一化、滑窗、多尺度和 argmax 保持原脚本行为。
+
+```python
+from rs_algorithms.hrcfr import extract_cropland
+
+result = extract_cropland("输入影像.tif", "results")
+print(result.classification_path)  # 单波段 uint8，像元值 0/1/2
+print(result.preview_path)         # 0 黑、1 绿、2 棕的三色预览图
+```
+
+- 输入少于 4 个波段会抛出中文 `ValueError`，不会用错误波段硬算。
+- 输入有 CRS 时复制 CRS 与仿射变换；输入没有地理参考时不写伪造的 CRS 或 GeoTransform。
+- 三色预览用 OpenCV 按 RGB→BGR 写出 JPEG；不做任何色带拉伸，也不做形态学后处理。
+
 ## 配置模型
 
 复制 `.env.example` 为 `.env`。`.env` 已被 git 忽略。
@@ -278,7 +296,7 @@ pytest
 
 ## 新桌面壳（实验）
 
-仓库里新增了独立的 Electron 桌面壳 `desktop-shell/`，用「温润留白」主界面展示开算前方案与算完结果两个静态状态。它的本地 sidecar 提供健康检查、打开检查、经 `IndexService` 计算四指数、真实预览接口和 `POST /agent/chat` 对话代理；从菜单或拖放打开真实栅格后，画布会显示 sidecar 生成的快视图，打开流程不会自动开算。「文件 → 新建任务…」直接选择任意文件夹，选中的文件夹就是任务目录：sidecar 就地补齐任务子目录、登记其中已有影像，对话和结果都写在这里，不复制原件，也不在应用工作区另建镜像；已有 `task.json` 时直接打开。也可以用「打开任务…」或「导入文件夹…」选取已有任务或普通文件夹。打开后用「看看植被情况」「看看水体」、作曲框里的 EVI / SAVI 写法，或「帮我计算指数」「算指数」这类泛指数说法，都会先出方案卡；泛指数说法不预选指数，由用户在 NDVI、NDWI、EVI、SAVI 中自己选。只有用户确认后才经 `POST /index/compute` 在本地真算，结果卡和画布使用这次输出。关键词方案卡始终先于大模型；其它自然语言在有 `MODEL` 时经 sidecar 发给 OpenAI 兼容接口，像素留在本地处理，但文件路径与元数据会进入对话上下文。左栏可在同一任务下切换多段真历史，`@` 可引用当前任务真实文件。任务行也有删除 `×`：用户自选文件夹形成的任务只取消登记（移除应用写入的 `task.json` / `layers.json`，保留原影像和结果），只有应用工作区内自建的任务目录才连同目录删除。评审示意态仍明确标注「不是真实结果」。它不替换上面的 PySide6 桌面入口。
+仓库里新增了独立的 Electron 桌面壳 `desktop-shell/`，用「温润留白」主界面展示开算前方案与算完结果两个静态状态。它的本地 sidecar 提供健康检查、打开检查、经 `IndexService` 计算四指数、真实预览接口、高分耕地提取接口和 `POST /agent/chat` 对话代理；从菜单或拖放打开真实栅格后，画布会显示 sidecar 生成的快视图，打开流程不会自动开算。「文件 → 新建任务…」直接选择任意文件夹，选中的文件夹就是任务目录：sidecar 就地补齐任务子目录、登记其中已有影像，对话和结果都写在这里，不复制原件，也不在应用工作区另建镜像；已有 `task.json` 时直接打开。也可以用「打开任务…」或「导入文件夹…」选取已有任务或普通文件夹。打开后用「看看植被情况」「看看水体」、作曲框里的 EVI / SAVI 写法，或「帮我计算指数」「算指数」这类泛指数说法，都会先出方案卡；泛指数说法不预选指数，由用户在 NDVI、NDWI、EVI、SAVI 中自己选。只有用户确认后才经 `POST /index/compute` 在本地真算，结果卡和画布使用这次输出。说出「提取耕地」「高分耕地提取」或「HRCFR」时先出专用方案卡；用户点「按高分耕地提取开算」后，sidecar 经 `POST /hrcfr/compute` 调用 `src/rs_algorithms/hrcfr/` 做 CPU 推理，把单波段分类 GeoTIFF（0/1/2）和三色预览图写入当前任务 `results/`，不在指数下拉里出现，也不套指数色带。关键词方案卡始终先于大模型；其它自然语言在有 `MODEL` 时经 sidecar 发给 OpenAI 兼容接口，像素留在本地处理，但文件路径与元数据会进入对话上下文。左栏可在同一任务下切换多段真历史，`@` 可引用当前任务真实文件。任务行也有删除 `×`：用户自选文件夹形成的任务只取消登记（移除应用写入的 `task.json` / `layers.json`，保留原影像和结果），只有应用工作区内自建的任务目录才连同目录删除。评审示意态仍明确标注「不是真实结果」。它不替换上面的 PySide6 桌面入口。
 
 ```bash
 cd desktop-shell

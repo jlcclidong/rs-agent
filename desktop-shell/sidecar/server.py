@@ -12,6 +12,8 @@ HTTP 接口（请求与响应都是 JSON）：
 * ``GET  /health``         健康检查，``mode`` 为 ``index-service``。
 * ``POST /scene/open``     检查一景或多波段角色路径的元数据与可用性。
 * ``POST /index/compute``  薄封装 ``rs_agent.services.indices.IndexService``。
+* ``POST /hrcfr/compute``  调用 ``rs_algorithms.hrcfr`` 的高分耕地提取推理，
+  写出分类 GeoTIFF 与三色预览图。
 * ``POST /preview``        从真实影像/计算结果生成快视图并另存新文件。
 * ``POST /workspace/list`` 列出工作区中的任务（一层含 ``task.json`` 的目录）。
 * ``POST /task/create``    用 ``rs_agent.desktop.tasks.create_task`` 落盘新任务。
@@ -66,6 +68,7 @@ _MODULES: dict[str, Any] = {}
 _TASK_MODULES: dict[str, Any] = {}
 _CONFIG_MODULES: dict[str, Any] = {}
 _CHAT_MODULES: dict[str, Any] = {}
+_HRCFR_MODULES: dict[str, Any] = {}
 # tasks.py / conversations.py 本身没有锁；ThreadingHTTPServer 下在同一进程内
 # 用一把全局写锁把任务 JSON 的读改写串行化，避免并发请求互相覆盖索引。
 _TASK_LOCK = threading.Lock()
@@ -182,6 +185,15 @@ def _chat_modules() -> dict[str, Any]:
             }
         )
     return _CHAT_MODULES
+
+
+def _hrcfr_modules() -> dict[str, Any]:
+    """惰性导入高分耕地提取算法包，避免普通对话请求加载 torch。"""
+    if not _HRCFR_MODULES:
+        from rs_algorithms.hrcfr import extract_cropland  # noqa: PLC0415
+
+        _HRCFR_MODULES.update({"extract_cropland": extract_cropland})
+    return _HRCFR_MODULES
 
 
 def default_workspace_root() -> Path:
@@ -1642,6 +1654,56 @@ def _compute_index(payload: Mapping[str, Any]) -> dict[str, Any]:
     return {"ok": True, **result}
 
 
+def _hrcfr_compute(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """对一幅影像执行高分耕地提取，写出分类 GeoTIFF 与三色预览图。
+
+    sidecar 只负责调用仓库内的 ``rs_algorithms.hrcfr``；权重与配置按算法包
+    自身位置定位，不读取 /home/li 下的原始算法目录。
+    """
+    input_value = payload.get("input_path") or payload.get("source_path")
+    if not input_value:
+        raise RequestError("input_path 必须是非空路径字符串")
+    source = _resolve_path(input_value, field="input_path")
+    if not source.is_file():
+        raise RequestError(f"输入影像不存在或不是文件：{source}", code="raster_unreadable")
+    results_value = payload.get("results_dir") or payload.get("output_dir")
+    results_dir = _resolve_path(results_value, field="results_dir")
+    if not results_dir.is_dir():
+        raise RequestError(f"结果目录不存在：{results_dir}", code="invalid_results_dir")
+
+    try:
+        module = _hrcfr_modules()
+        outcome = module["extract_cropland"](source, results_dir)
+    except ValueError as exc:
+        raise RequestError(str(exc), code="hrcfr_input_error") from exc
+    except (OSError, RuntimeError) as exc:
+        raise RequestError(
+            f"高分耕地提取失败：{exc}", code="hrcfr_failed", status=500
+        ) from exc
+
+    import numpy as np  # noqa: PLC0415
+    import rasterio  # noqa: PLC0415
+
+    with rasterio.open(outcome.classification_path) as dataset:
+        values = dataset.read(1)
+        class_counts = [
+            {"value": int(item), "count": int((values == item).sum())}
+            for item in np.unique(values)
+        ]
+        total = int(values.size)
+    return {
+        "ok": True,
+        "output_path": outcome.classification_path,
+        "preview_path": outcome.preview_path,
+        "width": outcome.width,
+        "height": outcome.height,
+        "unique_classes": list(outcome.unique_classes),
+        "class_counts": class_counts,
+        "total_pixels": total,
+        "results_dir": str(results_dir),
+    }
+
+
 def _png_chunk(tag: bytes, data: bytes) -> bytes:
     return (
         struct.pack(">I", len(data))
@@ -1818,6 +1880,8 @@ class SidecarHandler(BaseHTTPRequestHandler):
                 result = _inspect_scene(payload)
             elif path == "/index/compute":
                 result = _compute_index(payload)
+            elif path == "/hrcfr/compute":
+                result = _hrcfr_compute(payload)
             elif path == "/preview":
                 result = _preview(payload)
             elif path == "/config/model/get":

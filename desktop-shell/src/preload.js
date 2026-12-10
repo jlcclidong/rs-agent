@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld('rsAgent', {
   previewRaster: (absolutePath) => ipcRenderer.invoke('scene:preview-raster', absolutePath),
   // 方案卡确认后由渲染进程调用；主进程会再次检查影像已打开和 confirmed 标记。
   computeIndex: (request) => ipcRenderer.invoke('index:compute', request),
+  // 高分耕地提取：另一条确认入口，走仓库内 HRCFR 算法包，不伪装成指数。
+  computeHrcfr: (request) => ipcRenderer.invoke('hrcfr:compute', request),
   // 工作区 / 任务 / 对话：主进程只转发 sidecar DTO，任务落盘由 Python 完成。
   getWorkspaceRoot: () => ipcRenderer.invoke('workspace:root'),
   listWorkspace: (options) => ipcRenderer.invoke('workspace:list', options || {}),

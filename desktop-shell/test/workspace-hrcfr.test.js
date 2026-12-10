@@ -1,12 +1,12 @@
 'use strict';
 
 /**
- * 高分耕地提取（HRCFR）界面形式验收。
+ * 高分耕地提取（HRCFR）真实推理验收。
  *
- * 这一版不接入推理：用户说出「提取耕地 / 高分耕地提取 / HRCFR」时只出专用
- * 方案卡，点按钮后追加形式结果卡，不调用模型、不请求 /index/compute、不写
- * results/，也不把右侧画布改成假结果。方案卡与结果卡都要能随对话落盘，
- * 切走再切回、整窗重启后仍在。
+ * 用户说出「提取耕地 / 高分耕地提取 / HRCFR」时先出专用方案卡；点按钮后
+ * 通过仓库内 HRCFR 算法包真正跑一次 CPU 推理，把单波段分类 GeoTIFF 和三色
+ * 预览图写入任务 results/，并在对话里保留方案卡、结果卡与固定三类图例。
+ * 切走再切回、整窗重启后卡片和画布仍在。
  */
 
 const test = require('node:test');
@@ -15,7 +15,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { launch } = require('../src/launch');
-const { createReflectanceFixture } = require('./fixture-raster');
+const { createReflectanceFixture, pythonPath } = require('./fixture-raster');
+const { spawnSync } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -83,7 +84,43 @@ function listTifs(directory) {
   return found;
 }
 
-test('隐藏窗：高分耕地提取只出形式方案卡与形式结果卡，落盘后切回和重启仍在', {
+function inspectClassification(tifPath, previewPath) {
+  const script = `
+import json
+import sys
+import numpy as np
+import rasterio
+import cv2
+
+with rasterio.open(sys.argv[1]) as dataset:
+    values = dataset.read(1)
+    info = {
+        "count": int(dataset.count),
+        "dtype": str(dataset.dtypes[0]),
+        "crs": None if dataset.crs is None else dataset.crs.to_string(),
+        "width": int(dataset.width),
+        "height": int(dataset.height),
+        "unique": [int(item) for item in np.unique(values)],
+    }
+image = cv2.imread(sys.argv[2])
+if image is None:
+    raise SystemExit("preview not readable")
+rgb = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
+unique, counts = np.unique(rgb.reshape(-1, 3), axis=0, return_counts=True)
+order = np.argsort(counts)[::-1]
+info["preview_top_colors"] = [
+    [int(value) for value in unique[index]] for index in order[:5]
+]
+print(json.dumps(info, ensure_ascii=False))
+`;
+  const result = spawnSync(pythonPath(), ['-c', script, tifPath, previewPath], {
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, `检查分类结果失败：${result.stderr || result.stdout}`);
+  return JSON.parse(result.stdout.trim());
+}
+
+test('隐藏窗：高分耕地提取真实推理、落盘后切回和重启仍在', {
   timeout: 240000,
 }, async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-hrcfr-case-'));
@@ -133,10 +170,10 @@ test('隐藏窗：高分耕地提取只出形式方案卡与形式结果卡，�
     '方案卡出现后对话应已落盘');
 
   const formatted = first.payload.steps[5].snapshot;
-  assert.equal(formatted.resultVisible, true, '用户点按钮后应追加形式结果卡');
+  assert.equal(formatted.resultVisible, true, '用户点按钮后应追加真实结果卡');
   assert.equal(formatted.resultKind, 'hrcfr');
   assert.match(formatted.resultText, /高分耕地提取/);
-  assert.match(formatted.resultText, /形式展示，尚未真实推理/);
+  assert.match(formatted.resultText, /分类结果/);
   assert.equal(formatted.planLocked, true, '结果出现后方案卡应锁住');
   assert.equal(formatted.planConfirmDisabled, true, '锁住后计算按钮不可点');
   assert.equal(formatted.hrcfrImageDisabled, true, '锁住后影像选择不可改');
@@ -155,15 +192,39 @@ test('隐藏窗：高分耕地提取只出形式方案卡与形式结果卡，�
     ['类别 0', '类别 1', '类别 2'],
     '图例只写类别编号，不写耕地等类别名称',
   );
-  assert.equal(formatted.resultOutputPath, '', '形式结果卡不能有结果文件路径');
-  assert.equal(formatted.resultPreviewPath, '', '形式结果卡不能接管结果预览');
-  assert.equal(formatted.hasLiveResult, false, '形式结果卡不能当成真实计算结果');
-  assert.equal(formatted.resultPaneVisible, false, '右侧画布不能改成假结果');
-  assert.equal(first.payload.computeRequests.length, 0, '点按钮也不能请求真实计算');
+  assert.ok(formatted.resultOutputPath, '真实结果卡必须带分类 GeoTIFF 路径');
+  assert.match(formatted.resultPreviewPath, /_result\.jpg$/, '应写原脚本风格的三色预览图');
+  assert.equal(formatted.resultPreviewMode, 'classification');
+  assert.equal(formatted.hasLiveResult, true, '真实结果应接管画布');
+  assert.equal(formatted.resultPaneVisible, true, '右侧画布应显示分类结果');
+  assert.equal(first.payload.computeRequests.length, 0, '高分耕地提取不能走指数计算');
+  assert.equal(first.payload.hrcfrRequests.length, 1, '点按钮后应真正请求 HRCFR 推理');
+  assert.equal(first.payload.hrcfrRequests[0].source_path, fixture);
+  assert.equal(first.payload.hrcfrRequests[0].confirmed, true);
   assert.equal(first.payload.chatRequests.length, 0);
 
-  // 不往任务 results/ 写任何文件。
-  assert.deepEqual(listTifs(task.results_dir), [], '形式展示不得写 results/ 分类结果');
+  // 真推理应写出一份单波段分类 GeoTIFF，三色预览图颜色保持黑/绿/棕。
+  const resultTifs = listTifs(task.results_dir);
+  assert.equal(resultTifs.length, 1, '应写出且只写出一份分类结果');
+  const classification = inspectClassification(resultTifs[0], formatted.resultPreviewPath);
+  assert.equal(classification.count, 1, '分类结果必须是单波段');
+  assert.equal(classification.dtype, 'uint8');
+  assert.ok(classification.unique.every((value) => [0, 1, 2].includes(value)),
+    `像元值只能为 0/1/2，实际 ${classification.unique}`);
+  assert.equal(classification.crs, 'EPSG:32651', '有地理参考的输入应复制 CRS');
+  assert.ok(
+    classification.preview_top_colors.length > 0,
+    '三色预览图必须可读',
+  );
+  const palette = [[0, 0, 0], [143, 209, 50], [182, 140, 16]];
+  assert.ok(
+    classification.preview_top_colors.every((color) => palette.some((expected) => (
+      Math.abs(color[0] - expected[0]) <= 3
+      && Math.abs(color[1] - expected[1]) <= 3
+      && Math.abs(color[2] - expected[2]) <= 3
+    ))),
+    `预览图颜色只能来自黑/绿/棕调色板，实际 ${JSON.stringify(classification.preview_top_colors)}`,
+  );
 
   // 方案卡与结果卡都应落盘；切走后不能只剩纯文本历史。
   const conversationFile = path.join(
@@ -183,7 +244,9 @@ test('隐藏窗：高分耕地提取只出形式方案卡与形式结果卡，�
   assert.equal(planCard.confirmed, true, '点按钮后方案卡应以锁定状态落盘');
   assert.equal(resultCard.kind, 'hrcfr');
   assert.equal(resultCard.title, '高分耕地提取');
-  assert.equal(resultCard.state, 'form-only');
+  assert.equal(resultCard.state, 'complete');
+  assert.equal(resultCard.outputPath, resultTifs[0]);
+  assert.equal(resultCard.previewMode, 'classification');
   assert.doesNotMatch(JSON.stringify(stored.cards), /data:image/, '卡片 JSON 不得塞入 dataURL');
 
   const switchedBack = first.payload.steps[8].snapshot;
@@ -195,12 +258,16 @@ test('隐藏窗：高分耕地提取只出形式方案卡与形式结果卡，�
   assert.equal(switchedBack.planLocked, true, '切回后方案卡保持锁定');
   assert.equal(switchedBack.hrcfrImageDisabled, true);
   assert.equal(switchedBack.hrcfrLegendRows.length, 3);
+  assert.equal(switchedBack.resultOutputPath, resultTifs[0], '切回后结果卡仍指向分类 GeoTIFF');
+  assert.equal(switchedBack.hasLiveResult, true, '切回后画布仍显示分类结果');
   assert.equal(first.payload.computeRequests.length, 0);
+  assert.equal(first.payload.hrcfrRequests.length, 1, '切回不能重复触发推理');
 
   // 进程 B：同一工作区整窗重启，再从磁盘恢复同一段对话。
   const second = await runWorkspace([
     { type: 'workspace' },
     { type: 'conversationOpen', title: '高分耕地对话' },
+    { type: 'folderList' },
     { type: 'computeInfo' },
   ], { base, workspaceRoot, configHome });
   assert.equal(second.code, 0, `重启进程失败：\n${second.output}`);
@@ -208,7 +275,7 @@ test('隐藏窗：高分耕地提取只出形式方案卡与形式结果卡，�
   const restored = second.payload.steps[1].snapshot;
   assert.equal(restored.currentConversationId, plannedConversationId);
   assert.equal(restored.planVisible, true, '重启后方案卡必须可见');
-  assert.equal(restored.resultVisible, true, '重启后形式结果卡必须可见');
+  assert.equal(restored.resultVisible, true, '重启后结果卡必须可见');
   assert.equal(restored.planKind, 'hrcfr');
   assert.equal(restored.resultKind, 'hrcfr');
   assert.equal(restored.planLocked, true, '重启后方案卡保持锁定');
@@ -216,12 +283,21 @@ test('隐藏窗：高分耕地提取只出形式方案卡与形式结果卡，�
   assert.equal(restored.hrcfrImageDisabled, true);
   assert.equal(restored.hrcfrImageValue, fixture);
   assert.match(restored.planText, /高分耕地提取/);
-  assert.match(restored.resultText, /形式展示，尚未真实推理/);
+  assert.match(restored.resultText, /高分耕地提取/);
+  assert.match(restored.resultText, /分类结果/);
   assert.deepEqual(
     restored.hrcfrLegendRows.map((row) => row.color),
     ['#000000', 'rgb(143, 209, 50)', 'rgb(182, 140, 16)'],
   );
-  assert.equal(restored.resultOutputPath, '');
-  assert.equal(restored.hasLiveResult, false);
-  assert.equal(second.payload.computeRequests.length, 0, '重启后不能重复触发计算');
+  assert.equal(restored.resultOutputPath, resultTifs[0]);
+  assert.equal(restored.resultPreviewMode, 'classification');
+  assert.equal(restored.hasLiveResult, true, '重启后画布应恢复分类结果');
+  assert.equal(restored.resultPaneVisible, true);
+  const listing = second.payload.steps[2].listing;
+  assert.ok(
+    (listing.files_by_kind?.results || []).some((file) => file.path === resultTifs[0]),
+    '右侧「结果」分组应列出分类 GeoTIFF',
+  );
+  assert.equal(second.payload.computeRequests.length, 0, '重启后不能重复触发指数计算');
+  assert.equal(second.payload.hrcfrRequests.length, 0, '重启后不能重复触发高分耕地推理');
 });

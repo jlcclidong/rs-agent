@@ -30,6 +30,8 @@ const PREVIEW_TIMEOUT_MS = 30000;
 // 放大核对画布时 1024 像素快视图会明显发糊；2048 只按目标尺寸读取，不整幅入内存。
 const PREVIEW_MAX_SIZE = 2048;
 const INDEX_TIMEOUT_MS = 120000;
+// 高分耕地提取在 CPU 上跑 HRNet-OCR，1024 切片允许更长等待；不占常驻超时。
+const HRCFR_TIMEOUT_MS = 900000;
 const CHAT_TIMEOUT_MS = 180000;
 const TASK_TIMEOUT_MS = 15000;
 const MODEL_CONFIG_TIMEOUT_MS = 15000;
@@ -61,6 +63,8 @@ let pendingTaskForOpen = null;
 let restoreTaskPromise = null;
 // 验收钩子用：记录每次 /index/compute 请求的确认状态，便于断言。
 const computeRequests = [];
+// 验收钩子用：记录每次真正发往 sidecar /hrcfr/compute 的高分耕地提取请求。
+const hrcfrRequests = [];
 // 验收钩子用：记录每次真正发往 sidecar /agent/chat 的请求，便于断言方案卡没有先打模型。
 const chatRequests = [];
 // 验收钩子用：记录已交给系统文件管理器打开的任务目录。测试可用
@@ -83,11 +87,18 @@ function resolvePython() {
   if (process.env.RS_AGENT_PYTHON) {
     return process.env.RS_AGENT_PYTHON;
   }
-  const candidates = [
-    path.resolve(__dirname, '..', '..', '.venv', 'bin', 'python'),
-    '/usr/bin/python3',
-    '/usr/local/bin/python3',
-  ];
+  // Windows 的虚拟环境解释器是 .venv\Scripts\python.exe；Linux 仍是 .venv/bin/python。
+  const candidates = process.platform === 'win32'
+    ? [
+      path.resolve(__dirname, '..', '..', '.venv', 'Scripts', 'python.exe'),
+      'python.exe',
+      'python',
+    ]
+    : [
+      path.resolve(__dirname, '..', '..', '.venv', 'bin', 'python'),
+      '/usr/bin/python3',
+      '/usr/local/bin/python3',
+    ];
   for (const candidate of candidates) {
     try {
       if (fs.existsSync(candidate)) {
@@ -97,7 +108,7 @@ function resolvePython() {
       // 忽略不可访问的路径，继续找下一个。
     }
   }
-  return 'python3';
+  return process.platform === 'win32' ? 'python' : 'python3';
 }
 
 function resolveModelConfigPath() {
@@ -549,10 +560,11 @@ async function deleteConversationOnDisk(taskRoot, conversationId) {
 }
 
 /**
- * 把任务里已落盘的预览 PNG 读成 dataURL，供整窗重启后恢复结果卡 / 来源快照。
+ * 把任务里已落盘的预览图片读成 dataURL，供整窗重启后恢复结果卡 / 来源快照。
  *
- * 只在主进程读文件；渲染进程拿不到任意文件系统。限制为普通 PNG 文件，
- * 避免把其它二进制或目录当成图片返回。
+ * 只在主进程读文件；渲染进程拿不到任意文件系统。限制为普通 PNG / JPEG 文件，
+ * 避免把其它二进制或目录当成图片返回。高分耕地提取沿用原脚本的
+ * ``*_result.jpg`` 三色预览图，因此这里必须同时接受 JPEG。
  */
 function readPreviewImageAsDataUrl(inputPath) {
   const raw = typeof inputPath === 'string' ? inputPath.trim() : '';
@@ -560,15 +572,17 @@ function readPreviewImageAsDataUrl(inputPath) {
     return { ok: false, message: '缺少预览图片路径' };
   }
   const absolute = path.resolve(raw);
-  if (!/\.png$/i.test(absolute)) {
-    return { ok: false, message: '预览图必须是 PNG 文件' };
+  const match = /\.(png|jpe?g)$/i.exec(absolute);
+  if (!match) {
+    return { ok: false, message: '预览图必须是 PNG 或 JPEG 文件' };
   }
+  const mime = match[1].toLowerCase() === 'png' ? 'image/png' : 'image/jpeg';
   try {
     const stat = fs.statSync(absolute);
     if (!stat.isFile()) {
       return { ok: false, message: `不是普通文件：${absolute}` };
     }
-    const dataUrl = `data:image/png;base64,${fs.readFileSync(absolute).toString('base64')}`;
+    const dataUrl = `data:${mime};base64,${fs.readFileSync(absolute).toString('base64')}`;
     return { ok: true, path: absolute, dataUrl };
   } catch (error) {
     return { ok: false, message: describeFailure(error) };
@@ -1197,6 +1211,174 @@ function buildResultInfo(taskRoot, absolute, indexKey, scene) {
 }
 
 /**
+ * 高分耕地提取的唯一计算入口：调用 sidecar ``POST /hrcfr/compute``。
+ *
+ * 与指数计算分开：HRCFR 只需要一幅至少 4 波段的影像，没有波段角色和
+ * scale/offset。结果写入发起任务的 results/，分类 GeoTIFF 登记为结果图层；
+ * 三色预览图只作为画布/结果卡展示，不参与分类计算。
+ */
+async function handleComputeHrcfr(request = {}) {
+  const sourcePath = typeof request.sourcePath === 'string' && request.sourcePath.trim()
+    ? path.resolve(request.sourcePath)
+    : '';
+  const confirmed = request.confirmed === true;
+  const requestedTaskRoot = typeof request.taskRoot === 'string' && request.taskRoot.trim()
+    ? path.resolve(request.taskRoot)
+    : '';
+  const requestedTaskId = typeof request.taskId === 'string' ? request.taskId : '';
+  const taskRoot = requestedTaskRoot || currentTask?.root || '';
+  const taskId = requestedTaskId || (requestedTaskRoot ? '' : (currentTask?.task_id || ''));
+  hrcfrRequests.push({
+    source_path: sourcePath,
+    task_id: taskId,
+    task_root: taskRoot,
+    confirmed,
+  });
+
+  if (!sourcePath) {
+    return needsInput('raster_not_opened', '还没有选择高分耕地提取的输入影像。');
+  }
+  if (requestedTaskRoot && !hasReadableTaskMetadata(requestedTaskRoot)) {
+    return needsInput('task_required', `发起计算的任务不可读：${requestedTaskRoot}`);
+  }
+  if (!taskRoot) {
+    return needsInput(
+      'task_required',
+      '还没有当前任务；请先新建任务或打开影像，再按高分耕地提取开算。',
+    );
+  }
+  const rememberedOpenedSource = taskId ? openedRasterSourceByTask.get(taskId) : '';
+  const matchesOpened = Boolean(
+    (openedRaster
+      && openedRaster.sourcePath === sourcePath
+      && (!taskId || openedRaster.task?.task_id === taskId))
+    || (rememberedOpenedSource && rememberedOpenedSource === sourcePath),
+  );
+  const sourceUsable = matchesOpened
+    || readableTaskFile(taskRoot, sourcePath)
+    || isRegisteredTaskLayer(taskRoot, sourcePath);
+  if (!sourceUsable) {
+    return needsInput(
+      'raster_not_opened',
+      `输入影像不属于当前任务或尚未打开：${sourcePath}。请先打开该 GeoTIFF 再开算。`,
+    );
+  }
+  if (!confirmed) {
+    return needsInput(
+      'hrcfr_unconfirmed',
+      '高分耕地提取尚未确认；请在方案卡上点「按高分耕地提取开算」。',
+    );
+  }
+
+  let resultsDir = null;
+  try {
+    resultsDir = taskResultsDirFor(taskRoot);
+    const ready = await waitForSidecarReady();
+    const response = await postJson(
+      ready.port,
+      '/hrcfr/compute',
+      {
+        input_path: sourcePath,
+        results_dir: resultsDir,
+        confirmed: true,
+      },
+      { timeout: HRCFR_TIMEOUT_MS },
+    );
+    const body = response.body || {};
+    if (!body.ok) {
+      return {
+        ...body,
+        ok: false,
+        kind: 'hrcfr',
+        index: '高分耕地提取',
+        indexKey: 'hrcfr',
+        results_dir: resultsDir,
+      };
+    }
+
+    // 只登记分类 GeoTIFF；三色预览图留在 results/ 供画布和结果卡读取。
+    let layer = null;
+    let layerWarning = '';
+    try {
+      const registered = await registerLayerOnDisk(taskRoot, body.output_path, {
+        displayName: path.basename(body.output_path),
+        role: 'result',
+      });
+      if (registered.ok) {
+        layer = registered.layer || null;
+      } else {
+        layerWarning = registered.message || '登记分类结果图层失败';
+      }
+    } catch (error) {
+      layerWarning = describeFailure(error);
+    }
+
+    const previewImage = readPreviewImageAsDataUrl(body.preview_path);
+    if (!previewImage.ok) {
+      return {
+        ...needsInput(
+          'preview_failed',
+          `分类结果已写到 ${taskResultDisplayPath(taskRoot, body.output_path)}，但读取三色预览图失败：${previewImage.message}`,
+          {
+            output_path: body.output_path,
+            outputPath: body.output_path,
+            results_dir: resultsDir,
+          },
+        ),
+        kind: 'hrcfr',
+        index: '高分耕地提取',
+        indexKey: 'hrcfr',
+      };
+    }
+
+    return {
+      ok: true,
+      kind: 'hrcfr',
+      index: '高分耕地提取',
+      indexKey: 'hrcfr',
+      roles_confirmed: true,
+      results_dir: resultsDir,
+      completedAt: new Date().toISOString(),
+      result: {
+        ...body,
+        width: body.width,
+        height: body.height,
+      },
+      outputPath: body.output_path,
+      previewPath: body.preview_path,
+      classCounts: body.class_counts || [],
+      uniqueClasses: body.unique_classes || [],
+      totalPixels: body.total_pixels || 0,
+      layer,
+      layerWarning,
+      preview: {
+        previewPath: body.preview_path,
+        previewPngPath: body.preview_path,
+        sourceWidth: body.width,
+        sourceHeight: body.height,
+        width: body.width,
+        height: body.height,
+        bands: [1],
+        mode: 'classification',
+        ramp: '',
+        composition: '',
+        vmin: null,
+        vmax: null,
+        percentiles: [],
+        stretchLimits: null,
+      },
+      previewDataUrl: previewImage.dataUrl,
+    };
+  } catch (error) {
+    return needsInput(
+      'compute_failed',
+      describeFailure(error),
+      { results_dir: resultsDir, kind: 'hrcfr', indexKey: 'hrcfr' },
+    );
+  }
+}
+
+/**
  * 用户确认方案后的唯一计算入口：薄封装 sidecar `POST /index/compute`。
  *
  * 未显式确认（confirmed !== true）或还没有打开真实影像时，只返回停问，
@@ -1601,6 +1783,11 @@ function registerIpc() {
   ipcMain.handle('index:compute', async (_event, request) => {
     await probeDelay('compute');
     return handleComputeIndex(request || {});
+  });
+  // 高分耕地提取：只有用户点「按高分耕地提取开算」后才带 confirmed: true 调到这里。
+  ipcMain.handle('hrcfr:compute', async (_event, request) => {
+    await probeDelay('compute');
+    return handleComputeHrcfr(request || {});
   });
   ipcMain.handle('scene:open-dialog', async () => {
     const options = {
@@ -2448,7 +2635,10 @@ async function probeStep(step) {
     return { chatRequests: chatRequests.map((item) => ({ ...item })) };
   }
   if (step.type === 'computeInfo') {
-    return { computeRequests: computeRequests.map((item) => ({ ...item })) };
+    return {
+      computeRequests: computeRequests.map((item) => ({ ...item })),
+      hrcfrRequests: hrcfrRequests.map((item) => ({ ...item })),
+    };
   }
   if (step.type === 'folderList') {
     return js.executeJavaScript('window.rsAgentProbe.listFolder()');
@@ -2573,6 +2763,7 @@ async function runWorkspaceProbe() {
     output = {
       steps: results,
       computeRequests,
+      hrcfrRequests,
       chatRequests,
       openedFolderPaths: openedFolderPaths.slice(),
       currentTaskId: currentTask?.task_id || '',
@@ -2583,6 +2774,7 @@ async function runWorkspaceProbe() {
     output = {
       error: describeFailure(error),
       computeRequests,
+      hrcfrRequests,
       chatRequests,
       openedFolderPaths: openedFolderPaths.slice(),
       currentTaskId: currentTask?.task_id || '',

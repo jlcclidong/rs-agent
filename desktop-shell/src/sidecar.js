@@ -14,6 +14,15 @@ const { spawn } = require('node:child_process');
 
 const DEFAULT_SCRIPT = path.join(__dirname, '..', 'sidecar', 'server.py');
 const VENV_PYTHON = path.resolve(__dirname, '..', '..', '.venv', 'bin', 'python');
+// Windows 的虚拟环境解释器在 .venv\Scripts\python.exe，与 Linux 不同。
+const WINDOWS_VENV_PYTHON = path.resolve(
+  __dirname,
+  '..',
+  '..',
+  '.venv',
+  'Scripts',
+  'python.exe',
+);
 const START_TIMEOUT_MS = 6000;
 const HEALTH_ATTEMPTS = 24;
 
@@ -21,14 +30,20 @@ function defaultPythonPath() {
   if (process.env.RS_AGENT_PYTHON) {
     return process.env.RS_AGENT_PYTHON;
   }
-  try {
-    if (fs.existsSync(VENV_PYTHON)) {
-      return VENV_PYTHON;
+  const candidates = process.platform === 'win32'
+    ? [WINDOWS_VENV_PYTHON]
+    : [VENV_PYTHON];
+  for (const candidate of candidates) {
+    try {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    } catch {
+      // 忽略不可访问的路径，继续找下一个。
     }
-  } catch {
-    // 忽略不可访问的路径，回退到 PATH 里的 python3。
   }
-  return 'python3';
+  // Windows 没有命中文档约定的 venv 时退回 PATH 里的 python；Linux 仍用 python3。
+  return process.platform === 'win32' ? 'python' : 'python3';
 }
 
 function probeHealth(port, options = {}) {

@@ -1456,7 +1456,9 @@
       liveResultPaneName.textContent = name;
     }
     if (liveRamp) {
-      liveRamp.hidden = false;
+      // 高分耕地提取输出固定三色分类图，不显示指数色带。
+      liveRamp.hidden = liveResult?.previewMode === 'classification'
+        || liveResult?.indexKey === 'hrcfr';
     }
     if (liveOverviewResult) {
       liveOverviewResult.hidden = false;
@@ -4067,7 +4069,7 @@
       if (!data || (data.type !== 'result' && data.type !== 'hrcfr-result')) {
         continue;
       }
-      // 高分耕地提取结果卡只是形式展示，不接管 liveResult，也没有来源快照。
+      // 高分耕地提取结果卡自带来源快照与分类图路径，直接按落盘描述恢复。
       if (data.type === 'hrcfr-result') {
         cards.push(data);
         continue;
@@ -4388,6 +4390,9 @@
     }
     clearPreviewResultInfo();
     const indexName = card?.indexName || plan?.definition?.name || '指数';
+    const classification = card?.previewMode === 'classification'
+      || card?.kind === 'hrcfr'
+      || card?.indexKey === 'hrcfr';
     liveResult = {
       indexKey: card?.indexKey || plan?.index || '',
       indexName,
@@ -4445,22 +4450,33 @@
       liveResultName.textContent = baseName(card?.outputPath) || `${indexName} 结果`;
     }
     if (liveResultDesc) {
-      liveResultDesc.textContent = `${indexName}，Float32，NoData = −9999`;
+      liveResultDesc.textContent = classification
+        ? `${indexName}，UInt8 分类结果（0/1/2）`
+        : `${indexName}，Float32，NoData = −9999`;
     }
-    const stats = card?.statistics || {};
-    const tickValues = rampTickValues(
-      stats,
-      card?.previewVmin,
-      card?.previewVmax,
-      card?.previewStretchLimits,
-    );
-    if (liveRampImg) {
-      liveRampImg.src = rampColorbarSrc(card?.previewRamp || '');
-    }
-    if (liveRampTicks && tickValues.length) {
-      liveRampTicks.textContent = '';
-      for (const value of tickValues) {
-        liveRampTicks.appendChild(makeNode('span', '', formatNumber(value, 2)));
+    if (classification) {
+      if (liveRamp) {
+        liveRamp.hidden = true;
+      }
+      if (liveRampTicks) {
+        liveRampTicks.textContent = '';
+      }
+    } else {
+      const stats = card?.statistics || {};
+      const tickValues = rampTickValues(
+        stats,
+        card?.previewVmin,
+        card?.previewVmax,
+        card?.previewStretchLimits,
+      );
+      if (liveRampImg) {
+        liveRampImg.src = rampColorbarSrc(card?.previewRamp || '');
+      }
+      if (liveRampTicks && tickValues.length) {
+        liveRampTicks.textContent = '';
+        for (const value of tickValues) {
+          liveRampTicks.appendChild(makeNode('span', '', formatNumber(value, 2)));
+        }
       }
     }
     updateLiveResultChrome();
@@ -4511,9 +4527,10 @@
           renderResultCardFromData(card, plan);
           lastResultCard = card;
         } else if (card.type === 'hrcfr-result') {
-          // 形式结果卡只还原对话流，不接管 liveResult 或右侧画布。
+          // 高分耕地提取结果卡也接管 liveResult 与画布，恢复后仍是黑/绿/棕分类图。
           const plan = pendingPlans.get(card.planId) || null;
           renderHrcfrResultCardFromData(card, plan);
+          lastResultCard = card;
         }
       }
       if (lastResultCard && stillCurrent()) {
@@ -4692,7 +4709,11 @@
       liveResultName.textContent = baseName(restoredResult.outputPath) || `${restoredResult.indexName} 结果`;
     }
     if (liveResultDesc) {
-      liveResultDesc.textContent = `${restoredResult.indexName}，Float32，NoData = −9999`;
+      liveResultDesc.textContent = (
+        restoredResult.previewMode === 'classification' || restoredResult.indexKey === 'hrcfr'
+      )
+        ? `${restoredResult.indexName}，UInt8 分类结果（0/1/2）`
+        : `${restoredResult.indexName}，Float32，NoData = −9999`;
     }
     updateLiveResultChrome();
     applyStateVisibility();
@@ -4940,49 +4961,140 @@
       button.setAttribute('aria-disabled', locked || !ready ? 'true' : 'false');
       button.textContent = locked ? '已按高分耕地提取开算' : '按高分耕地提取开算';
       button.title = locked
-        ? '这次方案已经点过按钮；方案卡保持只读，形式结果卡在下方'
+        ? '这次方案已经点过按钮；方案卡保持只读，结果卡在下方'
         : (ready
-          ? '由你点击后才追加形式结果卡，不会调用模型'
+          ? '由你点击后在本机 CPU 运行高分耕地提取，结果写入任务 results/'
           : '先选择一幅输入影像，才能按高分耕地提取开算');
       plan.confirmButton = button;
     }
     const ask = card.querySelector('[data-live-ask]');
     if (ask) {
       if (locked) {
-        ask.textContent = '已按高分耕地提取开算；本次只做形式展示，尚未真实推理。';
+        ask.textContent = '已按高分耕地提取开算；分类结果已写入任务 results/。';
       } else if (ready) {
-        ask.textContent = '影像已选好。点「按高分耕地提取开算」后只追加形式结果卡，不会调用模型或写出分类结果。';
+        ask.textContent = '影像已选好。点「按高分耕地提取开算」后在本机运行算法，分类 GeoTIFF 与三色预览图写入任务 results/。';
       } else {
         ask.textContent = '先选择一幅输入影像，再由你点「按高分耕地提取开算」。';
       }
     }
   }
 
-  /** 点按钮后的高分耕地提取形式结果卡；只追加对话卡，不碰画布和 results/。 */
+  /** 用户点按钮后的高分耕地提取：真正调用仓库内算法包并把结果写入任务。 */
   async function confirmHrcfrPlan(plan) {
-    if (!plan || plan.confirmed === true) {
+    if (!plan || plan.confirmed === true || plan.computing === true) {
       return probeSnapshot();
     }
     if (!hrcfrPlanIsReady(plan)) {
       syncHrcfrPlan(plan);
       return probeSnapshot();
     }
+    if (!bridge?.computeHrcfr) {
+      appendNeedsCard({
+        reason: 'bridge_unavailable',
+        message: '当前窗口没有提供高分耕地提取接口，无法调用本地算法。',
+      }, plan);
+      return probeSnapshot();
+    }
     const scope = taskScope();
-    plan.confirmed = true;
-    syncHrcfrPlan(plan);
-    const data = {
-      type: 'hrcfr-result',
-      version: 1,
-      kind: 'hrcfr',
-      planId: plan.id || '',
-      title: '高分耕地提取',
-      sourcePath: plan.sourcePath || '',
-      sourceName: plan.sourceName || baseName(plan.sourcePath),
-      state: 'form-only',
-    };
-    renderHrcfrResultCardFromData(data, plan);
-    // 方案卡锁住与结果卡一起落盘；这里不调用任何计算或写结果文件。
-    await persistConversationCards({ scope });
+    const conversationId = currentConversation?.conversation_id || '';
+    const button = plan.confirmButton || plan.card?.querySelector('[data-live-confirm]');
+    const working = appendLiveWorking('compute');
+    plan.computing = true;
+    if (button) {
+      button.disabled = true;
+      button.textContent = '正在计算 高分耕地提取…';
+    }
+    try {
+      const response = await bridge.computeHrcfr({
+        sourcePath: plan.sourcePath,
+        confirmed: true,
+        // 必须按发起任务落盘，不能在延迟期间改用 currentTask。
+        taskRoot: scope.taskRoot,
+        taskId: scope.taskId,
+      });
+      removeNode(working);
+      if (!scopeIsCurrent(scope)) {
+        if (response?.ok) {
+          plan.confirmed = true;
+        }
+        if (button) {
+          button.textContent = response?.ok
+            ? '已按高分耕地提取开算'
+            : '按高分耕地提取开算';
+        }
+        notifyScopeStale('高分耕地提取结果', scope);
+        return probeSnapshot();
+      }
+      if (response?.ok) {
+        plan.confirmed = true;
+        plan.resultWritten = true;
+        syncHrcfrPlan(plan);
+        const data = {
+          type: 'hrcfr-result',
+          version: 1,
+          kind: 'hrcfr',
+          planId: plan.id || '',
+          title: '高分耕地提取',
+          sourcePath: plan.sourcePath || '',
+          sourceName: plan.sourceName || baseName(plan.sourcePath),
+          state: 'complete',
+          outputPath: response.outputPath || '',
+          resultsDir: response.results_dir || '',
+          previewPath: response.preview?.previewPath || response.previewPath || '',
+          previewPngPath: response.preview?.previewPngPath || response.previewPath || '',
+          previewMode: 'classification',
+          width: response.result?.width ?? null,
+          height: response.result?.height ?? null,
+          uniqueClasses: Array.isArray(response.uniqueClasses) ? response.uniqueClasses.slice() : [],
+          classCounts: Array.isArray(response.classCounts) ? response.classCounts.slice() : [],
+          totalPixels: response.totalPixels || 0,
+          completedAt: response.completedAt || '',
+        };
+        const resultTurn = renderHrcfrResultCardFromData(data, plan);
+        await applyLiveResult(response, plan);
+        // 来源快照在 applyLiveResult 里才冻结；补进结果卡后立刻落盘。
+        updateResultCardSnapshotData(resultTurn, liveResult);
+        const outputName = baseName(response.outputPath) || '分类结果';
+        await appendMessageToConversation(
+          scope,
+          conversationId,
+          'assistant',
+          `已完成本地高分耕地提取：${outputName}`,
+        );
+        await refreshFolderListing();
+        await persistConversationCards({ scope });
+      } else {
+        appendNeedsCard(response || {}, plan);
+        if (response?.outputPath || response?.output_path) {
+          plan.resultWritten = true;
+        }
+        if (response?.reason === 'preview_failed'
+          && (response.outputPath || response.output_path)) {
+          await refreshFolderListing();
+        }
+        if (button) {
+          button.textContent = '按高分耕地提取开算';
+        }
+        syncHrcfrPlan(plan);
+      }
+    } catch (error) {
+      removeNode(working);
+      if (!scopeIsCurrent(scope)) {
+        notifyScopeStale('高分耕地提取结果', scope);
+        return probeSnapshot();
+      }
+      appendNeedsCard({
+        reason: 'compute_failed',
+        message: error?.message || '本地高分耕地提取请求失败。',
+      }, plan);
+      if (button) {
+        button.textContent = '按高分耕地提取开算';
+      }
+      syncHrcfrPlan(plan);
+    } finally {
+      removeNode(working);
+      plan.computing = false;
+    }
     return probeSnapshot();
   }
 
@@ -6135,7 +6247,7 @@
     confirm.dataset.liveConfirm = '';
     actions.append(confirm);
     card.appendChild(actions);
-    card.appendChild(makeNode('p', 'hint', '这次只追加形式结果卡，不会调用模型，也不会写出分类结果文件。'));
+    card.appendChild(makeNode('p', 'hint', '点按钮后在本机 CPU 运行高分耕地提取，分类 GeoTIFF 与三色预览图写入任务 results/。'));
     turn.appendChild(card);
 
     plan.card = card;
@@ -6399,15 +6511,16 @@
   }
 
   /**
-   * 高分耕地提取的形式结果卡。
+   * 高分耕地提取结果卡。
    *
-   * 只展示标题、说明和三类图例；没有统计、没有结果路径，也不改右侧画布。
-   * 形式卡的 data.card 也会随对话落盘，重启后据此重建。
+   * 展示标题、分类结果路径和固定三类图例；没有统计假数据，也不改类别颜色。
+   * 真实计算和整窗重启后的 hydrate 共用这一入口，卡片描述随对话落盘。
    */
   function renderHrcfrResultCardFromData(data, plan) {
     const turn = appendLiveTurn('turn live-turn');
     turn.dataset.liveResult = '';
     turn.dataset.index = 'hrcfr';
+    turn.dataset.outputPath = data?.outputPath || '';
     turn.dataset.card = JSON.stringify(data);
     if (plan?.id || data?.planId) {
       turn.dataset.planId = plan?.id || data.planId;
@@ -6416,12 +6529,15 @@
     const panel = makeNode('div', 'result-panel hrcfr-result-panel');
     const head = makeNode('div', 'result-head');
     head.appendChild(makeNode('h2', '', data.title || '高分耕地提取'));
-    head.appendChild(makeNode('p', 'result-when', '形式展示'));
+    const completedAt = data?.completedAt ? new Date(data.completedAt) : new Date();
+    head.appendChild(makeNode('p', 'result-when', `${completedAt.toLocaleString('zh-CN')}，本地`));
     panel.appendChild(head);
     panel.appendChild(makeNode(
       'p',
       'prose result-lead',
-      '形式展示，尚未真实推理。',
+      data?.outputPath
+        ? '已按高分耕地提取算完，分类结果已写入当前任务的 results/。'
+        : '高分耕地提取结果。',
     ));
 
     // 图例固定三行色块，只写类别编号，不写耕地 / 非耕地等名称。
@@ -6443,10 +6559,44 @@
       legend.appendChild(item);
     }
     panel.appendChild(legend);
+
+    if (data?.outputPath) {
+      const statBlock = makeNode('dl', 'stat-block');
+      statBlock.dataset.liveStats = '';
+      const classValues = Array.isArray(data.uniqueClasses) && data.uniqueClasses.length
+        ? data.uniqueClasses.join(' / ')
+        : '0 / 1 / 2';
+      const sizeText = Number.isFinite(Number(data.width)) && Number.isFinite(Number(data.height))
+        ? `${data.width} × ${data.height}`
+        : '—';
+      const counts = Array.isArray(data.classCounts) && data.classCounts.length
+        ? data.classCounts.map((item) => `类别 ${item.value}：${formatCount(item.count)} 像元`).join('；')
+        : '';
+      const statRows = [
+        ['分类 GeoTIFF', baseName(data.outputPath) || data.outputPath],
+        ['像元值', classValues],
+        ['尺寸', sizeText],
+      ];
+      if (counts) {
+        statRows.push(['像元统计', counts]);
+      }
+      for (const [label, value] of statRows) {
+        const item = makeNode('div');
+        item.appendChild(makeNode('dt', '', label));
+        item.appendChild(makeNode('dd', '', value));
+        statBlock.appendChild(item);
+      }
+      panel.appendChild(statBlock);
+      panel.appendChild(makeNode(
+        'p',
+        'prose result-file-note',
+        `分类结果：${data.outputPath}`,
+      ));
+    }
     panel.appendChild(makeNode(
       'p',
       'warn-well',
-      '本卡片仅作界面形式展示：没有调用模型，没有生成分类结果，也没有向任务 results/ 写文件。',
+      '分类 GeoTIFF 为单波段，像元值 0、1、2；图例只标类别编号与固定颜色。',
     ));
     turn.appendChild(panel);
     turn.scrollIntoView?.({ block: 'nearest' });
@@ -6596,6 +6746,8 @@
   async function applyLiveResult(response, plan) {
     clearPreviewResultInfo();
     const name = response.index || plan.definition.name;
+    const classification = response.preview?.mode === 'classification'
+      || response.indexKey === 'hrcfr';
     const primary = planPrimarySource(plan);
     const sourceName = primary.name || openedRaster?.fileName || baseName(primary.path);
     const sourceSnapshot = await sourceSnapshotAtResult(plan);
@@ -6662,22 +6814,34 @@
       liveResultName.textContent = baseName(response.outputPath) || `${name} 结果`;
     }
     if (liveResultDesc) {
-      liveResultDesc.textContent = `${name}，Float32，NoData = −9999`;
+      liveResultDesc.textContent = classification
+        ? `${name}，UInt8 分类结果（0/1/2）`
+        : `${name}，Float32，NoData = −9999`;
     }
-    const stats = response.statistics || {};
-    const tickValues = rampTickValues(
-      stats,
-      response.preview?.vmin,
-      response.preview?.vmax,
-      response.preview?.stretchLimits,
-    );
-    if (liveRampImg) {
-      liveRampImg.src = rampColorbarSrc(response.preview?.ramp || '');
-    }
-    if (liveRampTicks && tickValues.length) {
-      liveRampTicks.textContent = '';
-      for (const value of tickValues) {
-        liveRampTicks.appendChild(makeNode('span', '', formatNumber(value, 2)));
+    if (classification) {
+      // 分类图已经是固定三色像素，不能再套指数色带或 2%–98% 拉伸。
+      if (liveRamp) {
+        liveRamp.hidden = true;
+      }
+      if (liveRampTicks) {
+        liveRampTicks.textContent = '';
+      }
+    } else {
+      const stats = response.statistics || {};
+      const tickValues = rampTickValues(
+        stats,
+        response.preview?.vmin,
+        response.preview?.vmax,
+        response.preview?.stretchLimits,
+      );
+      if (liveRampImg) {
+        liveRampImg.src = rampColorbarSrc(response.preview?.ramp || '');
+      }
+      if (liveRampTicks && tickValues.length) {
+        liveRampTicks.textContent = '';
+        for (const value of tickValues) {
+          liveRampTicks.appendChild(makeNode('span', '', formatNumber(value, 2)));
+        }
       }
     }
     updateLiveResultChrome();
@@ -6824,7 +6988,7 @@
     if (!plan) {
       return probeSnapshot();
     }
-    // 高分耕地提取这一版只有界面形式：追加形式结果卡，绝不请求 /index/compute。
+    // 高分耕地提取走独立入口：真正调用 HRCFR 算法包，不伪装成指数计算。
     if (plan.kind === 'hrcfr') {
       return confirmHrcfrPlan(plan);
     }
