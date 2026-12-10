@@ -42,6 +42,13 @@ INDEX_FIXED_RANGES = {
 }
 # 伪彩 NoData 与 openrs 结果查看器一致，涂纯黑。
 PSEUDOCOLOR_NODATA = (0, 0, 0)
+# 高分耕地分类结果的固定三色：0 背景色、1 水稻、2 玉米。
+# 这里只用于画布预览上色，不写出新的算法结果，也不改分类像元值。
+CLASSIFICATION_PALETTE = {
+    0: (0, 0, 0),
+    1: (143, 209, 50),
+    2: (182, 140, 16),
+}
 
 
 class PreviewError(ValueError):
@@ -327,8 +334,8 @@ class Preview:
 
     @property
     def is_color(self) -> bool:
-        """是否为三通道 RGB 或单波段伪彩色快视图。"""
-        return self.mode in ("rgb", "pseudocolor")
+        """是否为三通道 RGB、伪彩色或固定三色分类快视图。"""
+        return self.mode in ("rgb", "pseudocolor", "classification")
 
     @property
     def band_text(self) -> str:
@@ -393,6 +400,7 @@ def build_preview(
     vmin: float | None = None,
     vmax: float | None = None,
     index_key: str | None = None,
+    classification: bool = False,
 ) -> Preview:
     """从 GeoTIFF 生成指定尺寸的快视图。
 
@@ -407,6 +415,8 @@ def build_preview(
         vmin/vmax: RdYlGn 固定物理值域；省略时按 ``index_key`` 或默认
             [-0.2, 0.8] 推断。EVI 默认 [-0.2, 0.9]。
         index_key: ndvi/evi/savi 等指数名，用于推断 RdYlGn 固定值域。
+        classification: 为 True 时按高分耕地固定三色给类别 0/1/2 上色；
+            不做 2%–98% 拉伸，也不套任何植被色带。
 
     Raises:
         PreviewError: 文件无法打开、波段号非法、ramp 未知或读取失败。
@@ -442,6 +452,50 @@ def build_preview(
             ratio = min(1.0, max_size / float(max(source_width, source_height)))
             target_width = max(1, int(round(source_width * ratio)))
             target_height = max(1, int(round(source_height * ratio)))
+
+            if classification:
+                # 分类结果只有类别 0/1/2，必须用最近邻读取，避免插值出 1.5 这类值。
+                values = dataset.read(
+                    1,
+                    out_shape=(target_height, target_width),
+                    resampling=rasterio.enums.Resampling.nearest,
+                )
+                array = np.zeros((target_height, target_width, 3), dtype=np.uint8)
+                for class_value, color in CLASSIFICATION_PALETTE.items():
+                    array[values == class_value] = color
+                downsample_ratio = max(
+                    source_width / float(target_width),
+                    source_height / float(target_height),
+                )
+                overview_level = _choose_overview_level(
+                    dataset.overviews(1), downsample_ratio
+                )
+                resolution = tuple(abs(float(item)) for item in dataset.res)
+                ground_resolution = (
+                    resolution[0] * source_width / target_width,
+                    resolution[1] * source_height / target_height,
+                )
+                return Preview(
+                    source_path=str(source.resolve()),
+                    array=array,
+                    source_width=source_width,
+                    source_height=source_height,
+                    width=target_width,
+                    height=target_height,
+                    bands=(1,),
+                    mode="classification",
+                    percentiles=(float(percentiles[0]), float(percentiles[1])),
+                    stretch_limits=((0.0, 2.0),),
+                    source_resolution=(resolution[0], resolution[1]),
+                    ground_resolution=ground_resolution,
+                    source_transform=dataset.transform,
+                    crs=dataset.crs,
+                    nodata=None if dataset.nodata is None else float(dataset.nodata),
+                    overview_level=overview_level,
+                    ramp=None,
+                    composition="分类 · 背景色/水稻/玉米",
+                    sensor=None,
+                )
 
             # 只按目标尺寸读取。out_shape 是避免整幅读取的关键参数。
             data = dataset.read(

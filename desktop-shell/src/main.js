@@ -755,6 +755,95 @@ function resolveRasterPath(inputPath) {
   return absolute;
 }
 
+/** 高分耕地算法写出的三色预览图；只认 `*_result.jpg` / `*_result.jpeg`。 */
+function isCroplandResultImagePath(filePath) {
+  return /_result\.jpe?g$/i.test(path.basename(String(filePath || '')));
+}
+
+/**
+ * 是否为高分耕地分类 GeoTIFF：文件名 `*_cropland.tif(f)`，或波段描述
+ * 明确写 `cropland_class`。普通指数结果和单波段影像不能走这条彩色路径。
+ */
+function isCroplandClassification(absolute, scene) {
+  if (/_cropland\.tiff?$/i.test(path.basename(String(absolute || '')))) {
+    return true;
+  }
+  const descriptions = [];
+  for (const band of Array.isArray(scene?.bands) ? scene.bands : []) {
+    if (band?.description) {
+      descriptions.push(String(band.description));
+    }
+  }
+  const metadataDescriptions = scene?.metadata?.band_descriptions;
+  if (Array.isArray(metadataDescriptions)) {
+    descriptions.push(...metadataDescriptions.filter(Boolean).map(String));
+  }
+  return descriptions.some((text) => text.trim().toLowerCase() === 'cropland_class');
+}
+
+/**
+ * 找分类 GeoTIFF 同目录、同名对应的三色预览 JPG。
+ *
+ * `tile_cropland.tif` → `tile_result.jpg`；算法重名加的 `_2` 后缀也按同一
+ * 后缀配对（`tile_cropland_2.tif` → `tile_result_2.jpg`）。扩展名大小写不敏感，
+ * 同时接受 .jpg / .jpeg；配不上就返回空，由固定三色上色兜底。
+ */
+function croplandSiblingPreviewPath(absolute) {
+  const directory = path.dirname(absolute);
+  const match = /^(.*)_cropland((?:_\d+)*)\.tiff?$/i.exec(path.basename(absolute));
+  if (!match) {
+    return '';
+  }
+  const stem = `${match[1]}_result${match[2] || ''}`;
+  const wanted = new Set([`${stem}.jpg`, `${stem}.jpeg`].map((name) => name.toLowerCase()));
+  let entries = [];
+  try {
+    entries = fs.readdirSync(directory);
+  } catch {
+    return '';
+  }
+  const hit = entries.find((name) => wanted.has(name.toLowerCase()));
+  return hit ? path.join(directory, hit) : '';
+}
+
+/** 把已落盘的三色预览 JPG 包装成与 /preview 相同的画布预览 DTO。 */
+function classificationImagePreview(absolute, imagePath, scene) {
+  const image = readPreviewImageAsDataUrl(imagePath);
+  if (!image.ok) {
+    return null;
+  }
+  const metadata = scene?.files?.[0]?.metadata || scene?.metadata || {};
+  const width = Number(metadata.width) || null;
+  const height = Number(metadata.height) || null;
+  return {
+    ok: true,
+    sourcePath: absolute,
+    fileName: path.basename(absolute),
+    resultsDir: '',
+    scene: scene || null,
+    resultInfo: null,
+    preview: {
+      previewPath: image.path,
+      previewPngPath: image.path,
+      sourceWidth: width,
+      sourceHeight: height,
+      width,
+      height,
+      bands: [1],
+      mode: 'classification',
+      ramp: null,
+      composition: '分类 · 背景色/水稻/玉米',
+      sensor: null,
+      vmin: null,
+      vmax: null,
+      fixedRange: false,
+      percentiles: [2, 98],
+      stretchLimits: [],
+    },
+    previewDataUrl: image.dataUrl,
+  };
+}
+
 /**
  * 生成一景真实快视图：先 /scene/open 检查可读性，再 /preview 生成新预览。
  *
@@ -768,6 +857,21 @@ async function buildRasterPreview(absolute) {
     throw new Error(sceneResponse.body?.message || '打开影像失败');
   }
 
+  // 高分耕地分类图优先复用算法同目录写出的三色 JPG，避免单波段 0/1/2 被画成黑白。
+  if (isCroplandClassification(absolute, sceneResponse.body?.scene)) {
+    const jpegPath = croplandSiblingPreviewPath(absolute);
+    if (jpegPath) {
+      const bundle = classificationImagePreview(
+        absolute,
+        jpegPath,
+        sceneResponse.body.scene ?? null,
+      );
+      if (bundle) {
+        return bundle;
+      }
+    }
+  }
+
   // 结果 tif（layers.json result / 波段描述 / 文件名）必须和刚算完时一样
   // 用指数色带与 2%–98% 分位拉伸显示；来源单波段仍保持灰度。
   const resultIndex = resultIndexForPath(currentTask?.root, absolute, sceneResponse.body?.scene);
@@ -777,7 +881,11 @@ async function buildRasterPreview(absolute) {
     max_size: PREVIEW_MAX_SIZE,
     png: true,
   };
-  if (resultIndex) {
+  if (isCroplandClassification(absolute, sceneResponse.body?.scene)) {
+    // 没有配套三色 JPG 时，由 sidecar 按固定三色给 0/1/2 上色；
+    // 不要在这里套指数色带，也不要做 2%–98% 灰度拉伸。
+    previewRequest.classification = true;
+  } else if (resultIndex) {
     previewRequest.ramp = resultPreviewRamp(resultIndex);
     previewRequest.index_key = resultIndex;
     const range = resultPreviewRampRange(resultIndex);
@@ -873,6 +981,14 @@ async function openRasterPath(inputPath) {
 /** 文件夹点选只生成预览，不修改主进程 openedRaster，也不登记为计算来源。 */
 async function previewRasterPath(inputPath) {
   const absolute = resolveRasterPath(inputPath);
+  // 高分耕地三色预览 JPG 直接读图，不能让 sidecar 把 JPG 当栅格处理。
+  if (isCroplandResultImagePath(absolute)) {
+    const bundle = classificationImagePreview(absolute, absolute, null);
+    if (!bundle) {
+      throw new Error(`三色预览图无法读取：${absolute}`);
+    }
+    return bundle;
+  }
   return buildRasterPreview(absolute);
 }
 
@@ -2646,6 +2762,11 @@ async function probeStep(step) {
   if (step.type === 'folderSelect') {
     return js.executeJavaScript(
       `window.rsAgentProbe.selectFolderFile(${JSON.stringify(step.path || '')})`,
+    );
+  }
+  if (step.type === 'folderClick') {
+    return js.executeJavaScript(
+      `window.rsAgentProbe.folderClick(${JSON.stringify(step.path || '')})`,
     );
   }
   if (step.type === 'folderCompareToggle' || step.type === 'folderSelectToggle') {

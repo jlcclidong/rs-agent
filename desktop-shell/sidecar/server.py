@@ -308,6 +308,7 @@ def _task_file_entry(path: Path, task_root: Path, kind: str) -> dict[str, Any]:
         relative = path.name
     modules = _task_modules()
     suffix = path.suffix.lower()
+    lower_name = path.name.lower()
     return {
         "path": str(path.resolve()),
         "name": path.name,
@@ -315,6 +316,8 @@ def _task_file_entry(path: Path, task_root: Path, kind: str) -> dict[str, Any]:
         "kind": kind,
         "suffix": suffix,
         "is_raster": suffix in modules["tasks"].RASTER_EXTENSIONS,
+        # 高分耕地提取的三色预览图：只放开文件名点击预览，不参与两景对比勾选。
+        "is_preview_image": lower_name.endswith(("_result.jpg", "_result.jpeg")),
         "size": None if stat is None else stat.st_size,
     }
 
@@ -1798,6 +1801,8 @@ def _preview(payload: Mapping[str, Any]) -> dict[str, Any]:
         raise RequestError("index_key 必须是字符串")
     if isinstance(index_key, str):
         index_key = index_key.strip().lower() or None
+    # 高分耕地分类 GeoTIFF 的预览按固定三色上色；普通影像/指数预览保持原行为。
+    classification = payload.get("classification") is True
 
     output_path = _optional_path(payload.get("output_path"), field="output_path")
     results_dir = _optional_path(payload.get("results_dir"), field="results_dir")
@@ -1821,6 +1826,7 @@ def _preview(payload: Mapping[str, Any]) -> dict[str, Any]:
             vmin=vmin,
             vmax=vmax,
             index_key=index_key,
+            classification=classification,
         )
         written = modules["write_preview_geotiff"](preview, output_path)
     except modules["PreviewError"] as exc:

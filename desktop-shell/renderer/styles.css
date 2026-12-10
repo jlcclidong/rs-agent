@@ -1229,6 +1229,25 @@ details.folds[open] > summary::before {
   border-radius: 2px;
 }
 
+/* 高分耕地结果卡统计区单独自适应：窄了就上下排、文字换行，不截断。
+   全局 .stat-block 的两列与 nowrap 保持不动，指数结果卡排法不受影响。 */
+.hrcfr-result-panel .stat-block {
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+}
+
+.hrcfr-result-panel .stat-block > div {
+  padding-right: 0;
+}
+
+.hrcfr-result-panel .stat-block dd {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.hrcfr-result-panel .stat-block .stat-span {
+  grid-column: 1 / -1;
+}
+
 /* ---------- 离线指令 ---------- */
 .offline-shortcuts {
   width: 100%;

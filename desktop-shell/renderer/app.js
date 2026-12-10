@@ -1899,6 +1899,13 @@
   }
 
   /**
+   * 高分耕地三色预览 JPG：只放开文件名点击预览，不进入两景对比勾选。
+   */
+  function isCroplandResultPreviewPath(filePath) {
+    return /_result\.jpe?g$/i.test(baseName(filePath));
+  }
+
+  /**
    * 已登记图层的 role 归入文件夹三组；未知角色按 input 展示。
    * results/reports 兼容单复数写法，避免旧 layers.json 漏列。
    */
@@ -1950,6 +1957,7 @@
         kind,
         suffix,
         is_raster: /\.(tif|tiff)$/i.test(layerPath),
+        is_preview_image: isCroplandResultPreviewPath(layerPath),
         size: null,
         role: layer.role || '',
         registered: true,
@@ -1961,6 +1969,8 @@
 
   function folderFileEntry(file) {
     const entry = makeNode('li', 'folder-file-item');
+    const previewImage = file.is_preview_image === true
+      || isCroplandResultPreviewPath(file.path);
     if (file.is_raster) {
       // 复选框只负责多选对比，不拦文件名按钮的预览点击。
       const select = document.createElement('input');
@@ -1980,6 +1990,7 @@
     button.dataset.folderFile = file.path || '';
     button.dataset.folderKind = file.kind || '';
     button.dataset.folderRaster = file.is_raster ? 'true' : 'false';
+    button.dataset.folderPreviewImage = previewImage ? 'true' : 'false';
     button.dataset.folderRegistered = file.registered ? 'true' : 'false';
     button.title = file.relative_path || file.path || file.name || '';
     const suffix = String(file.suffix || '').replace(/^\./, '').toUpperCase();
@@ -2000,7 +2011,7 @@
     button.appendChild(makeNode(
       'span',
       'folder-file-action',
-      file.is_raster ? '预览' : '文件',
+      file.is_raster || previewImage ? '预览' : '文件',
     ));
     entry.appendChild(button);
     return entry;
@@ -3508,7 +3519,8 @@
       return;
     }
     event.preventDefault();
-    if (file.dataset.folderRaster !== 'true') {
+    if (file.dataset.folderRaster !== 'true'
+      && file.dataset.folderPreviewImage !== 'true') {
       showToast('当前只在画布预览栅格影像；报告文件暂不在这里打开');
       return;
     }
@@ -3981,6 +3993,7 @@
       : `${preview.sourceWidth || '?'} × ${preview.sourceHeight || '?'}`;
     const bands = Array.isArray(preview.bands) ? preview.bands : [];
     const ramp = typeof preview.ramp === 'string' ? preview.ramp : '';
+    const isClassification = preview.mode === 'classification';
     // 单波段但带 ramp 的结果快视图已经是伪彩色像素，不能再写「灰度 · B1」。
     const isPseudocolor = bands.length === 1
       && Boolean(ramp)
@@ -3990,13 +4003,15 @@
     const composition = typeof preview.composition === 'string' && preview.composition
       ? preview.composition
       : (bands.length === 3 ? `多波段 RGB 回退 · ${bandList}` : '');
-    const bandText = isPseudocolor
-      ? resultRampChipText('结果', ramp, preview.vmin, preview.vmax)
-      : bands.length === 3
-        ? `${composition.replace(' · ', ' · (R,G,B)=')}`
-        : bands.length === 1
-          ? `灰度 · B${bands[0]}`
-          : '快视图';
+    const bandText = isClassification
+      ? (composition || '分类 · 背景色/水稻/玉米')
+      : isPseudocolor
+        ? resultRampChipText('结果', ramp, preview.vmin, preview.vmax)
+        : bands.length === 3
+          ? `${composition.replace(' · ', ' · (R,G,B)=')}`
+          : bands.length === 1
+            ? `灰度 · B${bands[0]}`
+            : '快视图';
     const stretchNote = bands.length === 3 ? '，显示拉伸 2–98%，非数据改写' : '';
     return {
       crsText,
@@ -6565,25 +6580,50 @@
     if (data?.outputPath) {
       const statBlock = makeNode('dl', 'stat-block');
       statBlock.dataset.liveStats = '';
-      const classValues = Array.isArray(data.uniqueClasses) && data.uniqueClasses.length
-        ? data.uniqueClasses.join(' / ')
-        : '0 / 1 / 2';
       const sizeText = Number.isFinite(Number(data.width)) && Number.isFinite(Number(data.height))
         ? `${data.width} × ${data.height}`
         : '—';
-      const counts = Array.isArray(data.classCounts) && data.classCounts.length
-        ? data.classCounts.map((item) => `${className(item.value)}：${formatCount(item.count)} 像元`).join('；')
-        : '';
+      // sidecar 的 class_counts 来自 np.unique，缺类时没有对应项；这里固定按
+      // 0/1/2 补齐，并统一换算成占总像元的百分比。
+      const countsByClass = new Map();
+      if (Array.isArray(data.classCounts)) {
+        for (const item of data.classCounts) {
+          const value = Number(item?.value);
+          if (Number.isInteger(value) && value >= 0 && value <= 2) {
+            countsByClass.set(value, Math.max(0, Number(item?.count) || 0));
+          }
+        }
+      }
+      let totalPixels = Number(data.totalPixels);
+      if (!Number.isFinite(totalPixels) || totalPixels <= 0) {
+        const width = Number(data.width);
+        const height = Number(data.height);
+        totalPixels = width > 0 && height > 0 ? width * height : 0;
+      }
+      if (!Number.isFinite(totalPixels) || totalPixels <= 0) {
+        totalPixels = [0, 1, 2]
+          .reduce((sum, value) => sum + (countsByClass.get(value) || 0), 0);
+      }
+      const percentText = (value) => {
+        if (totalPixels <= 0) {
+          return '0.0%';
+        }
+        const count = countsByClass.get(value) || 0;
+        return `${formatNumber((count / totalPixels) * 100, 1)}%`;
+      };
+      const counts = [0, 1, 2]
+        .map((value) => `${className(value)} ${percentText(value)}`)
+        .join('；');
       const statRows = [
         ['分类 GeoTIFF', baseName(data.outputPath) || data.outputPath],
-        ['像元值', classValues],
         ['尺寸', sizeText],
+        ['像元统计', counts],
       ];
-      if (counts) {
-        statRows.push(['像元统计', counts]);
-      }
       for (const [label, value] of statRows) {
         const item = makeNode('div');
+        if (label === '像元统计') {
+          item.classList.add('stat-span');
+        }
         item.appendChild(makeNode('dt', '', label));
         item.appendChild(makeNode('dd', '', value));
         statBlock.appendChild(item);
@@ -6600,6 +6640,13 @@
       'warn-well',
       '分类 GeoTIFF 为单波段，像元值 0、1、2，分别对应背景色、水稻、玉米。',
     ));
+
+    const actions = makeNode('div', 'actions');
+    const compare = makeNode('button', 'btn-primary', '与来源对比');
+    compare.type = 'button';
+    compare.dataset.liveCompare = '';
+    actions.append(compare);
+    panel.appendChild(actions);
     turn.appendChild(panel);
     turn.scrollIntoView?.({ block: 'nearest' });
     return turn;
@@ -7339,6 +7386,9 @@
       resultStatsLabels: [...(result?.querySelectorAll('[data-live-stats] dt') || [])]
         .map((node) => node.textContent || ''),
       resultOutputPath: result?.dataset.outputPath || '',
+      hrcfrCompareVisible: Boolean(result?.querySelector('[data-live-compare]')),
+      hrcfrCompareText: result?.querySelector('[data-live-compare]')?.textContent || '',
+      hrcfrCompareClass: result?.querySelector('[data-live-compare]')?.className || '',
       // 同一对话允许追加多张结果卡；result* 仍表示最新一张，这里另外暴露全部可见卡。
       resultCount: results.length,
       resultCards: results.map((node, index) => ({
@@ -7498,6 +7548,9 @@
       openedRasterName: openedRaster?.fileName || '',
       viewingRasterPath: viewingRaster?.sourcePath || '',
       viewingRasterName: viewingRaster?.fileName || '',
+      viewingPreviewMode: viewingRaster?.preview?.mode || '',
+      viewingPreviewPath: viewingRaster?.preview?.previewPath
+        || viewingRaster?.preview?.previewPngPath || '',
       previewOnly,
       liveResultRetained: Boolean(liveResult),
       rightPaneMode,
@@ -8877,6 +8930,22 @@
     async selectFolderFile(filePath) {
       const response = await selectFolderFile(filePath);
       return { response, snapshot: probeSnapshot() };
+    },
+    async folderClick(filePath) {
+      const button = [...document.querySelectorAll('[data-folder-file]')]
+        .find((node) => node.dataset.folderFile === filePath);
+      if (!button) {
+        return { ok: false, message: `找不到文件夹条目：${filePath}`, snapshot: probeSnapshot() };
+      }
+      button.click();
+      // 点击处理是异步的；等到画布切到目标文件或最多 3 秒。
+      for (let index = 0; index < 30; index += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        if (viewingRaster?.sourcePath === filePath) {
+          break;
+        }
+      }
+      return { ok: true, snapshot: probeSnapshot() };
     },
     toggleFolderCompare(filePath) {
       toggleFolderCompareSelection(filePath, !folderCompareSelectionHas(filePath));
