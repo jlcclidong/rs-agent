@@ -189,8 +189,8 @@ test('隐藏窗：高分耕地提取真实推理、落盘后切回和重启仍�
   );
   assert.deepEqual(
     formatted.hrcfrLegendRows.map((row) => row.text),
-    ['类别 0', '类别 1', '类别 2'],
-    '图例只写类别编号，不写耕地等类别名称',
+    ['背景色', '水稻', '玉米'],
+    '图例按固定颜色写背景色、水稻、玉米名称',
   );
   assert.ok(formatted.resultOutputPath, '真实结果卡必须带分类 GeoTIFF 路径');
   assert.match(formatted.resultPreviewPath, /_result\.jpg$/, '应写原脚本风格的三色预览图');

@@ -6540,7 +6540,9 @@
         : '高分耕地提取结果。',
     ));
 
-    // 图例固定三行色块，只写类别编号，不写耕地 / 非耕地等名称。
+    // 图例固定三行色块，名称固定对应：0 背景色、1 水稻、2 玉米。
+    const classNames = { 0: '背景色', 1: '水稻', 2: '玉米' };
+    const className = (value) => classNames[value] ?? `类别 ${value}`;
     const legend = makeNode('ul', 'hrcfr-legend');
     legend.dataset.hrcfrLegend = '';
     const rows = [
@@ -6555,7 +6557,7 @@
       swatch.style.background = row.color;
       swatch.dataset.hrcfrColor = row.color;
       swatch.setAttribute('aria-hidden', 'true');
-      item.append(swatch, makeNode('span', 'hrcfr-legend-label', `类别 ${row.id}`));
+      item.append(swatch, makeNode('span', 'hrcfr-legend-label', className(row.id)));
       legend.appendChild(item);
     }
     panel.appendChild(legend);
@@ -6570,7 +6572,7 @@
         ? `${data.width} × ${data.height}`
         : '—';
       const counts = Array.isArray(data.classCounts) && data.classCounts.length
-        ? data.classCounts.map((item) => `类别 ${item.value}：${formatCount(item.count)} 像元`).join('；')
+        ? data.classCounts.map((item) => `${className(item.value)}：${formatCount(item.count)} 像元`).join('；')
         : '';
       const statRows = [
         ['分类 GeoTIFF', baseName(data.outputPath) || data.outputPath],
@@ -6596,7 +6598,7 @@
     panel.appendChild(makeNode(
       'p',
       'warn-well',
-      '分类 GeoTIFF 为单波段，像元值 0、1、2；图例只标类别编号与固定颜色。',
+      '分类 GeoTIFF 为单波段，像元值 0、1、2，分别对应背景色、水稻、玉米。',
     ));
     turn.appendChild(panel);
     turn.scrollIntoView?.({ block: 'nearest' });

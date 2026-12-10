@@ -1203,7 +1203,7 @@ details.folds[open] > summary::before {
   margin-top: 18px;
 }
 
-/* 高分耕地提取形式结果卡：图例只写类别编号和色块。 */
+/* 高分耕地提取形式结果卡：图例写背景色、水稻、玉米和对应色块。 */
 .hrcfr-legend {
   list-style: none;
   margin: 16px 0 0;
