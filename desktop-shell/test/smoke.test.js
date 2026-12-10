@@ -285,7 +285,6 @@ test('主界面按第二版结构组织，菜单为文件、视图、设置、�
     '还没有任务。新建任务，或打开一景影像开始。',
     '新建任务…',
     '打开任务…',
-    '导入文件夹…',
     '当前画布上已打开这景 Sentinel-2 L2A',
     'S2L2A_20260918_Changchun.tif，当前画布上的这一景',
     'NDVI，看绿度',
@@ -345,11 +344,30 @@ test('主界面按第二版结构组织，菜单为文件、视图、设置、�
   assert.equal(html.includes('长春 · Sentinel-2 L2A</title>'), false, '窗口标题应只是 rs-agent');
 
   const app = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
+  const mainFile = fs.readFileSync(path.join(ROOT, 'src', 'main.js'), 'utf8');
   assert.ok(app.includes('＋ 新对话'), '当前任务下应提供「＋ 新对话」');
   assert.ok(app.includes("case 'new-task':"), '文件菜单应接入新建任务');
   assert.ok(app.includes("case 'open-task':"), '文件菜单应接入打开任务');
-  assert.ok(app.includes("case 'import-folder':"), '文件菜单应接入导入文件夹');
+  assert.equal(html.includes('data-command="import-folder"'), false,
+    '文件菜单不应再保留「导入文件夹」');
+  assert.equal(html.includes('导入文件夹…'), false, '文件菜单文案不应再出现「导入文件夹…」');
+  assert.equal(app.includes("case 'import-folder':"), false,
+    '渲染进程不应再保留可触发的「导入文件夹」菜单命令');
   assert.ok(app.includes('createConversation('), '新对话应经 sidecar 落盘');
+  assert.equal(mainFile.includes('打开或导入任务文件夹'), false,
+    '「打开任务」对话框不应再声称可以导入');
+  assert.ok(mainFile.includes('选择的文件夹不是任务'), '「打开任务」应提示普通文件夹不是任务');
+  assert.equal(mainFile.includes("task:import-folder-dialog"), false,
+    '主进程不应再保留导入文件夹对话框入口');
+
+  // 刷新按钮固定在「文件夹」标题旁，而不是结果分组或空态里。
+  const folderPaneHtml = html.slice(html.indexOf('id="folderPane"'), html.indexOf('id="canvasPane"'));
+  assert.ok(folderPaneHtml.includes('id="folderRefreshBtn"'), '刷新按钮应在文件夹页最上方');
+  assert.ok(
+    folderPaneHtml.indexOf('id="folderRefreshBtn"') < folderPaneHtml.indexOf('<h3>结果</h3>'),
+    '刷新按钮不应再挂在结果分组',
+  );
+  assert.ok(app.includes('canvasLoading'), '核对画布应有点选加载动画节点');
 
   // 产品窗口内部不应出现审阅切换栏。
   for (const forbidden of ['审阅切换', 'review-dock', 'review-list', '此栏只给评审切换状态']) {

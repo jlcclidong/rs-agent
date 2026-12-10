@@ -118,7 +118,7 @@ function seedExistingTask(taskRoot, name, taskId) {
   return metadata;
 }
 
-test('选取没有 task.json 的普通文件夹导入为任务：只登记源路径，不写源目录也不复制原件', {
+test('选取没有 task.json 的普通文件夹只提示不是任务：不新建工作区任务、不建镜像', {
   timeout: 240000,
 }, async (t) => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-import-new-'));
@@ -127,11 +127,11 @@ test('选取没有 task.json 的普通文件夹导入为任务：只登记源路
   const configHome = path.join(base, 'config');
   const sourceDir = path.join(base, '普通影像文件夹');
 
-  const rootScene = createReflectanceFixture(path.join(sourceDir, 'root-scene.tif'));
-  const inputScene = createReflectanceFixture(path.join(sourceDir, 'input', 'input-scene.tif'));
-  const resultScene = createReflectanceFixture(path.join(sourceDir, 'results', 'result-scene.tif'));
+  createReflectanceFixture(path.join(sourceDir, 'root-scene.tif'));
+  createReflectanceFixture(path.join(sourceDir, 'input', 'input-scene.tif'));
+  createReflectanceFixture(path.join(sourceDir, 'results', 'result-scene.tif'));
   fs.mkdirSync(path.join(sourceDir, 'reports'), { recursive: true });
-  fs.writeFileSync(path.join(sourceDir, 'reports', '说明.txt'), '源文件夹里的真实说明，导入不应改写。\n', 'utf8');
+  fs.writeFileSync(path.join(sourceDir, 'reports', '说明.txt'), '源文件夹里的真实说明，不应被改写。\n', 'utf8');
   fs.mkdirSync(path.join(sourceDir, 'docs'), { recursive: true });
   fs.writeFileSync(path.join(sourceDir, 'docs', 'notes.md'), '普通文件保持不动。\n', 'utf8');
   const beforeSource = snapshotTree(sourceDir);
@@ -139,7 +139,6 @@ test('选取没有 task.json 的普通文件夹导入为任务：只登记源路
   const run = await runWorkspace([
     { type: 'workspace' },
     { type: 'taskImportFolder', path: sourceDir },
-    { type: 'folderList' },
     { type: 'taskList' },
   ], { workspaceRoot, configHome });
   assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
@@ -147,49 +146,90 @@ test('选取没有 task.json 的普通文件夹导入为任务：只登记源路
   const initial = run.payload.steps[0].snapshot;
   assert.equal(initial.currentTaskId, '');
 
-  const imported = run.payload.steps[1];
-  assert.equal(imported.response.ok, true, `缺少 task.json 不应判失败：${JSON.stringify(imported.response)}`);
-  assert.equal(imported.response.imported, true, '普通文件夹应走导入，而不是失败或复用旧任务');
-  assert.equal(imported.response.opened, false);
-  const task = imported.response.task;
-  assert.equal(task.name, '普通影像文件夹', '新任务名应来自所选文件夹');
-  assert.equal(path.dirname(task.root), workspaceRoot, '新任务必须建在应用工作区');
-  assert.equal(path.relative(sourceDir, task.root).startsWith('..'), true, '任务目录不能放进源文件夹');
+  const rejected = run.payload.steps[1];
+  assert.equal(rejected.response.ok, false, '普通文件夹不应再被导入为任务');
+  assert.match(rejected.response.message || '', /不是任务|task\.json/);
+  assert.equal(rejected.snapshot.currentTaskId, '', '失败后不应出现新当前任务');
+  assert.equal(rejected.snapshot.rightPaneMode, 'folder', '失败后仍停在文件夹页');
 
-  const afterImport = imported.snapshot;
-  assert.equal(afterImport.currentTaskId, task.task_id, '导入后应设为当前任务');
-  assert.equal(afterImport.currentTaskName, '普通影像文件夹');
-  assert.equal(afterImport.rightPaneMode, 'folder', '导入后应停在文件夹页');
-
-  const listed = run.payload.steps[2].snapshot;
-  assert.equal(listed.folderEmptyVisible, false, '导入后文件夹页应能看到已登记影像');
-  assert.equal(listed.folderItemCount, 3);
-  assert.deepEqual(
-    listed.folderListing.input.sort(),
-    [rootScene, inputScene].sort(),
-    '根一层与 input/ 的栅格都应出现在输入组',
-  );
-  assert.deepEqual(listed.folderListing.results, [resultScene]);
-  assert.deepEqual(listed.folderListing.reports, []);
-
-  const workspaceListing = run.payload.steps[3].listing;
+  const workspaceListing = run.payload.steps[2].listing;
   assert.equal(workspaceListing.ok, true);
-  assert.deepEqual(workspaceListing.tasks.map((item) => item.name), ['普通影像文件夹']);
+  assert.deepEqual(workspaceListing.tasks, [], '不得在应用工作区新建导入任务或镜像');
 
-  // 4. 原件没有被复制进任务 input；layers.json 只保存源绝对路径。
-  assert.deepEqual(fs.readdirSync(path.join(task.root, 'input')), [], '任务 input/ 不应复制任何原件');
-  const layerPaths = JSON.parse(fs.readFileSync(path.join(task.root, 'layers.json'), 'utf8'))
-    .layers.map((layer) => layer.path);
-  assert.deepEqual(new Set(layerPaths), new Set([rootScene, inputScene, resultScene]));
-  for (const layerPath of layerPaths) {
-    assert.equal(layerPath.startsWith(sourceDir), true, '登记的必须是源文件夹里的绝对路径');
-    assert.equal(fs.existsSync(layerPath), true);
-  }
-
-  // 3. 源文件夹完整树与文件内容都没有变化，也没有多出 task.json 或新子目录。
+  // 源文件夹完整树与文件内容都没有变化，也没有多出 task.json 或新子目录。
   const afterSource = snapshotTree(sourceDir);
-  assert.deepEqual(afterSource, beforeSource, '导入不得写入或改写源文件夹');
+  assert.deepEqual(afterSource, beforeSource, '打开失败不得写入或改写源文件夹');
   assert.equal(fs.existsSync(path.join(sourceDir, 'task.json')), false, '不能往源文件夹写 task.json');
+});
+
+test('工作区外 write_in_place 的原位任务刷新：补登记根影像并清掉失效登记', {
+  timeout: 240000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-in-place-refresh-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const configHome = path.join(base, 'config');
+  const externalRoot = path.join(base, '用户原位任务');
+  const taskId = 'task-in-place';
+  for (const directory of ['input', 'results', 'reports', 'conversations']) {
+    fs.mkdirSync(path.join(externalRoot, directory), { recursive: true });
+  }
+  const metadata = {
+    task_id: taskId,
+    name: '用户原位任务',
+    root: externalRoot,
+    created_at: new Date().toISOString(),
+    write_in_place: true,
+  };
+  fs.writeFileSync(
+    path.join(externalRoot, 'task.json'),
+    `${JSON.stringify(metadata, null, 2)}\n`,
+    'utf8',
+  );
+  const rootScene = createReflectanceFixture(path.join(externalRoot, '用户拷入.tif'));
+  const inputScene = createReflectanceFixture(path.join(externalRoot, 'input', '原有.tif'));
+  const missing = path.join(externalRoot, 'input', '已删除.tif');
+  fs.writeFileSync(
+    path.join(externalRoot, 'layers.json'),
+    `${JSON.stringify({
+      layers: [{
+        layer_id: 'stale',
+        path: missing,
+        display_name: '已删除.tif',
+        role: 'input',
+        added_at: new Date().toISOString(),
+      }],
+    }, null, 2)}\n`,
+    'utf8',
+  );
+
+  const run = await runWorkspace([
+    { type: 'taskOpen', taskRoot: externalRoot },
+    { type: 'folderList' },
+  ], { workspaceRoot, configHome });
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const opened = run.payload.steps[0];
+  assert.equal(opened.response.ok, true, JSON.stringify(opened.response));
+  assert.equal(opened.response.in_place, true, '应原地打开 write_in_place 任务');
+  assert.equal(path.resolve(opened.response.task.root), path.resolve(externalRoot));
+
+  const listed = run.payload.steps[1].snapshot;
+  assert.deepEqual(listed.folderListing.input.sort(), [rootScene, inputScene].sort(),
+    '原位任务刷新应列出根这一层和 input/ 的影像');
+
+  const layers = JSON.parse(fs.readFileSync(path.join(externalRoot, 'layers.json'), 'utf8')).layers;
+  const layerPaths = layers.map((layer) => path.resolve(layer.path));
+  assert.ok(layerPaths.includes(path.resolve(rootScene)), '根这一层的新影像应补登记');
+  assert.ok(layerPaths.includes(path.resolve(inputScene)));
+  assert.equal(layerPaths.includes(path.resolve(missing)), false, '失效登记应被清掉');
+  assert.equal(fs.existsSync(rootScene), true, '只改登记，不删除影像');
+
+  // 工作区外原位任务不建镜像。
+  const workspaceEntries = fs.existsSync(workspaceRoot)
+    ? fs.readdirSync(workspaceRoot)
+    : [];
+  assert.deepEqual(workspaceEntries, [], 'write_in_place 任务不应另建工作区镜像');
 });
 
 test('选取已有 task.json 的文件夹按打开处理：不重复导入、在工作区建镜像且不改写元数据', {

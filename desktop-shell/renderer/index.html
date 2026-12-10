@@ -34,7 +34,6 @@
           <div class="menu-pop" role="menu">
             <button type="button" role="menuitem" data-command="new-task">新建任务…</button>
             <button type="button" role="menuitem" data-command="open-task">打开任务…</button>
-            <button type="button" role="menuitem" data-command="import-folder">导入文件夹…</button>
             <div class="menu-sep"></div>
             <button type="button" role="menuitem" data-command="new-chat">新建对话</button>
             <button type="button" role="menuitem" data-command="open-image">打开影像…</button>
@@ -295,6 +294,7 @@
             <div class="instr-head">
               <div class="instr-title">
                 <h2>文件夹</h2>
+                <button class="tool-text folder-refresh" id="folderRefreshBtn" type="button" title="重新扫描当前任务的根目录、input、results、reports">刷新</button>
                 <p class="instr-layer" id="folderTaskLabel">还没有任务</p>
               </div>
               <p class="instr-hint">按任务目录列真实文件</p>
@@ -319,7 +319,6 @@
               <div class="folder-group-head folder-result-head" id="folderResultHeadEmpty">
                 <div class="folder-group-title">
                   <h3>结果</h3>
-                  <button class="tool-text folder-refresh" id="folderRefreshBtn" type="button" title="重新扫描当前任务的 input、results、reports">刷新</button>
                 </div>
                 <span class="folder-count" id="folderResultCountEmpty">0 项</span>
               </div>
@@ -392,6 +391,11 @@
                   aria-valuemin="5" aria-valuemax="95" aria-valuenow="50" tabindex="0">
                   <span class="swipe-handle" id="swipeHandle" aria-hidden="true"></span>
                 </div>
+              </div>
+
+              <div class="canvas-loading" id="canvasLoading" hidden role="status" aria-live="polite">
+                <span class="canvas-loading-spinner" aria-hidden="true"></span>
+                <p id="canvasLoadingText">正在加载预览…</p>
               </div>
 
               <div class="well-empty" data-states="empty">

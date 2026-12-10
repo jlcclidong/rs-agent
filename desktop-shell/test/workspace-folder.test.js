@@ -41,16 +41,16 @@ function parseWorkspaceResult(output) {
 async function runWorkspace(steps, { workspaceRoot, configHome } = {}) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-a3-folder-'));
   const root = workspaceRoot || path.join(work, 'workspace');
+  // 始终隔离 userData，避免读到开发机上的最近任务（例如用户真实任务）。
+  const isolatedConfigHome = configHome || path.join(work, 'config');
   const spec = path.join(work, 'probe.json');
   fs.writeFileSync(spec, JSON.stringify({ steps }), 'utf8');
   const sink = captureSink();
   const env = {
     ...process.env,
     RS_AGENT_WORKSPACE_ROOT: root,
+    XDG_CONFIG_HOME: isolatedConfigHome,
   };
-  if (configHome) {
-    env.XDG_CONFIG_HOME = configHome;
-  }
   const code = await launch({
     appPath: ROOT,
     userArgs: [`--workspace-probe=${spec}`],
@@ -228,6 +228,157 @@ test('没有任务或空的未命名任务默认停在文件夹空态，不编�
   assert.equal(listed.folderEmptyVisible, true);
   assert.equal(listed.folderItemCount, 0);
   assert.equal(listed.folderGroupCount, 0, '空任务不伪造三类文件组');
+});
+
+test('文件夹点选 tif 先切画布显示加载；连续点两个文件只保留最后一次', {
+  timeout: 240000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-a3-folder-loading-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const taskRoot = seedTask(workspaceRoot, '加载动画任务', 'task-loading');
+  const first = createReflectanceFixture(path.join(taskRoot, 'input', 'first.tif'));
+  const second = createReflectanceFixture(path.join(taskRoot, 'input', 'second.tif'));
+  const missing = path.join(taskRoot, 'input', '已经被删掉.tif');
+
+  const run = await runWorkspace([
+    { type: 'taskSelect', taskId: 'task-loading' },
+    { type: 'folderList' },
+    { type: 'folderClickPending', path: first },
+    { type: 'folderClickPending', path: second },
+    { type: 'folderWait' },
+    { type: 'folderSelect', path: missing },
+  ], { workspaceRoot });
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const listed = run.payload.steps[1].snapshot;
+  assert.equal(listed.folderItemCount, 2);
+
+  const firstClick = run.payload.steps[2].snapshot;
+  assert.equal(firstClick.rightPaneMode, 'canvas', '点击后应立即切到核对画布');
+  assert.equal(firstClick.canvasPaneVisible, true);
+  assert.equal(firstClick.canvasLoadingVisible, true, '预览返回前应显示加载动画');
+  assert.equal(firstClick.canvasLoadingPath, first);
+  assert.match(firstClick.canvasLoadingText, /正在加载/);
+
+  const secondClick = run.payload.steps[3].snapshot;
+  assert.equal(secondClick.rightPaneMode, 'canvas');
+  assert.equal(secondClick.canvasLoadingVisible, true);
+  assert.equal(secondClick.canvasLoadingPath, second, '连续点击时以最后一次点击为准');
+
+  const settled = run.payload.steps[4].snapshot;
+  assert.equal(settled.canvasLoadingVisible, false, '预览完成后应结束加载动画');
+  assert.equal(settled.viewingRasterPath, second, '只显示最后一次点击的预览');
+  assert.equal(settled.previewOnly, true);
+
+  const failed = run.payload.steps[5];
+  assert.equal(failed.response.ok, false, '不存在的文件应明确失败');
+  assert.match(failed.response.message || '', /不存在|不可访问|无法读取/);
+  assert.equal(failed.snapshot.canvasLoadingVisible, false, '失败后也必须结束加载动画');
+  assert.match(failed.snapshot.toastText || '', /不存在|不可访问|无法读取/);
+});
+
+test('刷新真实扫描任务根、input、results、reports，补登记根影像并清掉失效登记', {
+  timeout: 240000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-a3-folder-refresh-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const taskRoot = seedTask(workspaceRoot, '刷新扫描任务', 'task-refresh');
+  const inputScene = createReflectanceFixture(path.join(taskRoot, 'input', 'input.tif'));
+  const rootScene = createReflectanceFixture(path.join(taskRoot, '根目录影像.tif'));
+  const resultScene = path.join(taskRoot, 'results', 'result.tif');
+  fs.copyFileSync(inputScene, resultScene);
+  const report = path.join(taskRoot, 'reports', '说明.txt');
+  fs.writeFileSync(report, '真实报告\n', 'utf8');
+  const previewScene = createReflectanceFixture(
+    path.join(taskRoot, 'previews', 'session', 'display.tif'),
+  );
+  const missing = path.join(taskRoot, 'input', '已经被用户删掉.tif');
+  fs.writeFileSync(
+    path.join(taskRoot, 'layers.json'),
+    `${JSON.stringify({
+      layers: [{
+        layer_id: 'stale-layer',
+        path: missing,
+        display_name: '已经被用户删掉.tif',
+        role: 'input',
+        added_at: new Date().toISOString(),
+      }],
+    }, null, 2)}\n`,
+    'utf8',
+  );
+
+  const run = await runWorkspace([
+    { type: 'taskSelect', taskId: 'task-refresh' },
+    { type: 'folderList' },
+    { type: 'folderList' },
+  ], { workspaceRoot });
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const listed = run.payload.steps[2].snapshot;
+  assert.deepEqual(listed.folderListing.input.sort(), [rootScene, inputScene].sort(),
+    '任务根这一层和 input/ 的影像都应出现在输入组');
+  assert.deepEqual(listed.folderListing.results, [resultScene]);
+  assert.deepEqual(listed.folderListing.reports, [report]);
+  assert.equal(
+    listed.folderListing.input.includes(previewScene)
+      || listed.folderListing.results.includes(previewScene),
+    false,
+    'previews/ 不得出现在文件夹列表',
+  );
+  assert.equal(listed.folderRefreshInHead, true, '重画后刷新按钮仍在「文件夹」标题旁');
+  assert.equal(listed.folderRefreshInResults, false, '刷新按钮不得被移回结果分组');
+
+  const layers = JSON.parse(fs.readFileSync(path.join(taskRoot, 'layers.json'), 'utf8')).layers;
+  const layerPaths = layers.map((layer) => path.resolve(layer.path));
+  assert.ok(layerPaths.includes(path.resolve(rootScene)), '根目录影像应补登记');
+  assert.ok(layerPaths.includes(path.resolve(inputScene)), 'input/ 影像应补登记');
+  assert.ok(layerPaths.includes(path.resolve(resultScene)), 'results/ 影像应按结果补登记');
+  assert.equal(layerPaths.includes(path.resolve(missing)), false, '失效登记应被移除');
+  assert.equal(layerPaths.includes(path.resolve(previewScene)), false,
+    'previews/ 不得登记为可开算影像');
+  assert.equal(fs.existsSync(inputScene), true, '清理登记不得删除磁盘影像');
+  assert.equal(fs.existsSync(previewScene), true, 'previews/ 里的显示缓存不得被删除');
+});
+
+test('没有当前任务时点选预览失败，且不写 userData 全局预览缓存', {
+  timeout: 240000,
+}, async (t) => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-a3-preview-no-task-'));
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const workspaceRoot = path.join(base, 'workspace');
+  const configHome = path.join(base, 'config');
+  const fixture = createReflectanceFixture(path.join(base, 'scenes', 'no-task.tif'));
+
+  const run = await runWorkspace([
+    { type: 'workspace' },
+    { type: 'preview', path: fixture },
+  ], { workspaceRoot, configHome });
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+
+  const before = run.payload.steps[0].snapshot;
+  assert.equal(before.currentTaskId, '');
+  const preview = run.payload.steps[1].response;
+  assert.equal(preview.ok, false, '没有当前任务时不应生成显示预览');
+  assert.match(preview.message || '', /还没有当前任务|previews/);
+
+  const hasPreviewCacheDir = (directory) => {
+    if (!fs.existsSync(directory)) {
+      return false;
+    }
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+      if (entry.name === 'previews' || hasPreviewCacheDir(path.join(directory, entry.name))) {
+        return true;
+      }
+    }
+    return false;
+  };
+  assert.equal(hasPreviewCacheDir(configHome), false,
+    '没有任务时不得回落到 userData/previews 全局缓存');
 });
 
 test('同一任务追加第二景不清结果与对话；确认开算后自动切到核对画布', {

@@ -142,6 +142,8 @@
   const folderResultCountEmpty = document.getElementById('folderResultCountEmpty');
   const folderTaskLabel = document.getElementById('folderTaskLabel');
   const folderRefreshBtn = document.getElementById('folderRefreshBtn');
+  const canvasLoading = document.getElementById('canvasLoading');
+  const canvasLoadingText = document.getElementById('canvasLoadingText');
   const folderCompareDock = document.getElementById('folderCompareDock');
   const folderCompareCount = document.getElementById('folderCompareCount');
   const folderCompareHint = document.getElementById('folderCompareHint');
@@ -203,6 +205,10 @@
   let folderLoadPromise = null;
   let folderLoadTaskId = '';
   let folderLoadTaskRoot = '';
+  // 文件夹点选预览：点击后立刻切画布并显示加载动画，只允许最后一次点击落地。
+  let folderPreviewSeq = 0;
+  let folderPreviewLoading = false;
+  let folderPreviewLoadingPath = '';
   // 文件夹两景对比是独立入口：勾选最多两幅，退出后保留勾选；
   // 与「与来源对比」共用分屏/滑动外观，但不读写 liveResult 和 openedRaster。
   let folderCompareSelection = [];
@@ -2017,12 +2023,6 @@
     return entry;
   }
 
-  function placeFolderRefreshButton(titleRow) {
-    if (folderRefreshBtn && titleRow) {
-      titleRow.appendChild(folderRefreshBtn);
-    }
-  }
-
   function showEmptyFolderResultHead() {
     if (!folderResultHeadEmpty) {
       return;
@@ -2031,7 +2031,6 @@
     if (folderResultCountEmpty) {
       folderResultCountEmpty.textContent = '0 项';
     }
-    placeFolderRefreshButton(folderResultHeadEmpty.querySelector('.folder-group-title'));
   }
 
   function hideEmptyFolderResultHead() {
@@ -2092,15 +2091,7 @@
       const group = makeNode('section', 'folder-group');
       group.dataset.folderKind = kind;
       const head = makeNode('div', 'folder-group-head');
-      if (kind === 'results') {
-        // 刷新按钮跟着「结果」标题走；重画分组时把同一个节点重新挂回来。
-        const titleRow = makeNode('div', 'folder-group-title');
-        titleRow.appendChild(makeNode('h3', '', label));
-        placeFolderRefreshButton(titleRow);
-        head.appendChild(titleRow);
-      } else {
-        head.appendChild(makeNode('h3', '', label));
-      }
+      head.appendChild(makeNode('h3', '', label));
       head.appendChild(makeNode('span', 'folder-count', `${files.length} 项`));
       group.appendChild(head);
       if (!files.length) {
@@ -2171,6 +2162,32 @@
     return folderLoadPromise;
   }
 
+  function setCanvasLoading(active, filePath = '') {
+    folderPreviewLoading = active === true;
+    folderPreviewLoadingPath = folderPreviewLoading ? filePath : '';
+    body.dataset.canvasLoading = folderPreviewLoading ? 'true' : 'false';
+    if (canvasLoading) {
+      canvasLoading.hidden = !folderPreviewLoading;
+    }
+    if (canvasLoadingText) {
+      canvasLoadingText.textContent = folderPreviewLoading
+        ? `正在加载 ${baseName(filePath) || '预览'}…`
+        : '正在加载预览…';
+    }
+  }
+
+  /** 新一次点选或其它开图动作会让所有旧预览请求失效，避免旧结果覆盖新画面。 */
+  function cancelPendingFolderPreview() {
+    folderPreviewSeq += 1;
+    if (folderPreviewLoading) {
+      setCanvasLoading(false);
+    }
+  }
+
+  /**
+   * 点击文件夹里的 tif/JPG 后立刻切到核对画布并显示加载动画；
+   * 预览返回、失败或被下一次点击取代时再结束加载状态。
+   */
   async function selectFolderFile(filePath) {
     if (!requireBridge('预览影像')) {
       return { ok: false, message: 'bridge_unavailable' };
@@ -2179,20 +2196,35 @@
       return { ok: false, message: '缺少文件路径' };
     }
     const scope = taskScope();
+    folderPreviewSeq += 1;
+    const requestSeq = folderPreviewSeq;
+    setRightPaneMode('canvas', { refresh: false });
+    setCanvasLoading(true, filePath);
     try {
       const result = await bridge.previewRaster(filePath);
+      if (requestSeq !== folderPreviewSeq) {
+        // 用户已点选另一个文件；旧预览不得覆盖新画面的加载或结果。
+        return { ...(result || {}), ok: result?.ok === true, superseded: true };
+      }
       if (scopeIsStale(scope)) {
         // 预览属于发起任务；切走后不能把它的画布状态画到新任务上。
+        setCanvasLoading(false);
         notifyScopeStale('预览结果', scope);
         return { ...(result || {}), ok: result?.ok === true, stale: true };
       }
       if (!result?.ok) {
+        setCanvasLoading(false);
         showToast(result?.message || '预览影像失败');
         return result || { ok: false };
       }
+      setCanvasLoading(false);
       renderPreviewRaster(result);
       return result;
     } catch (error) {
+      if (requestSeq !== folderPreviewSeq) {
+        return { ok: false, message: error?.message || '预览影像失败', superseded: true };
+      }
+      setCanvasLoading(false);
       if (scopeIsStale(scope)) {
         notifyScopeStale('预览结果', scope);
         return { ok: false, message: error?.message || '预览影像失败', stale: true };
@@ -7552,12 +7584,18 @@
       viewingPreviewPath: viewingRaster?.preview?.previewPath
         || viewingRaster?.preview?.previewPngPath || '',
       previewOnly,
+      canvasLoadingVisible: folderPreviewLoading,
+      canvasLoadingPath: folderPreviewLoadingPath,
+      canvasLoadingText: canvasLoadingText?.textContent || '',
       liveResultRetained: Boolean(liveResult),
       rightPaneMode,
       folderPaneVisible: visible(folderPane),
       canvasPaneVisible: visible(canvasPane),
       folderEmptyVisible: visible(folderEmpty),
       folderTaskLabel: folderTaskLabel?.textContent || '',
+      folderRefreshInHead: Boolean(folderRefreshBtn?.closest('.instr-head')),
+      folderRefreshInResults: Boolean(folderRefreshBtn?.closest('#folderGroups')),
+      folderRefreshText: folderRefreshBtn?.textContent || '',
       folderListing: folderListing
         ? (() => {
           const merged = mergedFolderEntries();
@@ -7767,6 +7805,7 @@
       showOpenFailure(result?.message, result?.sourcePath);
       return;
     }
+    cancelPendingFolderPreview();
     const previousTaskId = taskIdOf(currentTask);
     // 同一任务下打开影像（含已有任务本会话的首景）都保留该任务已有的真结果与对话；
     // 只有换任务或新建任务时才清空。
@@ -7817,6 +7856,7 @@
   }
 
   function showOpenFailure(message, sourcePath) {
+    cancelPendingFolderPreview();
     openedRaster = null;
     viewingRaster = null;
     previewOnly = false;
@@ -7956,36 +7996,10 @@
             }
             await applyOpenedTask(response, taskIdOf(currentTask));
             const label = response.task?.name || response.task?.task_id;
-            showToast(response.imported
-              ? `已导入任务「${label}」`
-              : `已打开任务「${label}」`);
+            showToast(`已打开任务「${label}」`);
           })
           .catch((error) => {
             showToast(error?.message || '打开任务失败');
-          });
-        break;
-      case 'import-folder':
-        if (!requireBridge('导入文件夹')) {
-          break;
-        }
-        bridge
-          .importFolderDialog()
-          .then(async (response) => {
-            if (response?.canceled) {
-              return;
-            }
-            if (!response?.ok) {
-              showToast(response?.message || '导入任务文件夹失败');
-              return;
-            }
-            await applyOpenedTask(response, taskIdOf(currentTask));
-            const label = response.task?.name || response.task?.task_id;
-            showToast(response.imported
-              ? `已导入任务「${label}」`
-              : `已打开任务「${label}」`);
-          })
-          .catch((error) => {
-            showToast(error?.message || '导入任务文件夹失败');
           });
         break;
       case 'new-chat':
@@ -8946,6 +8960,26 @@
         }
       }
       return { ok: true, snapshot: probeSnapshot() };
+    },
+    // 只点击、不等待预览：用于断言点击后立刻切画布并显示加载动画。
+    folderClickPending(filePath) {
+      const button = [...document.querySelectorAll('[data-folder-file]')]
+        .find((node) => node.dataset.folderFile === filePath);
+      if (!button) {
+        return { ok: false, message: `找不到文件夹条目：${filePath}`, snapshot: probeSnapshot() };
+      }
+      button.click();
+      return { ok: true, snapshot: probeSnapshot() };
+    },
+    // 等文件夹点选预览收尾（成功、失败或被下一次点击取代）。
+    async waitFolderIdle() {
+      for (let index = 0; index < 200; index += 1) {
+        if (!folderPreviewLoading) {
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return probeSnapshot();
     },
     toggleFolderCompare(filePath) {
       toggleFolderCompareSelection(filePath, !folderCompareSelectionHas(filePath));

@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * 切片：开算产物写入当前任务 results/，预览缓存留在 userData/previews。
+ * 切片：开算产物写入当前任务 results/，显示预览写入当前任务 previews/。
  *
  * 每个进程都用临时 RS_AGENT_WORKSPACE_ROOT 和临时 XDG_CONFIG_HOME，窗口 show:false。
  * 夹具现场生成；断言实际落盘路径，而不只看响应字段。
@@ -73,17 +73,18 @@ function under(directory, candidate) {
   return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
 }
 
-function assertPreviewOutsideTask(previewPath, taskRoot, configHome) {
+function assertPreviewInTaskPreviews(previewPath, taskRoot, configHome) {
   assert.ok(previewPath, '结果快视图路径应随结果返回');
   assert.ok(fs.existsSync(previewPath), `结果快视图应真实存在：${previewPath}`);
-  assert.equal(under(taskRoot, previewPath), false, `快视图不得写进任务目录：${previewPath}`);
+  assert.equal(under(path.join(taskRoot, 'previews'), previewPath), true,
+    `显示快视图应写进当前任务 previews/：${previewPath}`);
   assert.equal(under(path.join(taskRoot, 'results'), previewPath), false,
     `快视图不得写进任务 results/：${previewPath}`);
-  assert.equal(under(configHome, previewPath), true,
-    `结果快视图应留在 userData/previews：${previewPath}`);
+  assert.equal(under(configHome, previewPath), false,
+    `显示快视图不应再写回 userData/previews：${previewPath}`);
 }
 
-test('开算结果写进当前任务 results/，结果快视图留在预览缓存且不混进文件夹', {
+test('开算结果写进当前任务 results/，显示快视图写进任务 previews/ 且不混进文件夹', {
   timeout: 240000,
 }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-results-one-'));
@@ -143,9 +144,19 @@ test('开算结果写进当前任务 results/，结果快视图留在预览缓�
   assert.deepEqual(listed.folderListing.results, [outputPath],
     '显式刷新文件夹后仍只列出真实结果');
 
-  // 结果预览的 GeoTIFF/PNG 实际存在，但都在预览缓存里，不在任务目录。
-  assertPreviewOutsideTask(computed.resultPreviewPath, taskRoot, run.configHome);
-  assertPreviewOutsideTask(computed.resultPreviewPngPath, taskRoot, run.configHome);
+  // 结果预览的 GeoTIFF/PNG 实际存在，但都在当前任务 previews/ 下，不在 results/。
+  assertPreviewInTaskPreviews(computed.resultPreviewPath, taskRoot, run.configHome);
+  assertPreviewInTaskPreviews(computed.resultPreviewPngPath, taskRoot, run.configHome);
+  assert.equal(
+    computed.folderListing.results.some((item) => item.includes(`${path.sep}previews${path.sep}`)),
+    false,
+    'previews/ 不能出现在文件夹结果分组',
+  );
+  assert.equal(
+    computed.folderListing.input.some((item) => item.includes(`${path.sep}previews${path.sep}`)),
+    false,
+    'previews/ 也不能出现在文件夹输入分组',
+  );
   const pngMagic = fs.readFileSync(computed.resultPreviewPngPath).subarray(0, 8);
   assert.deepEqual([...pngMagic], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   assert.equal(path.extname(computed.resultPreviewPath), '.tif');

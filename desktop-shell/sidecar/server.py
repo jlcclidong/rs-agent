@@ -323,8 +323,25 @@ def _task_file_entry(path: Path, task_root: Path, kind: str) -> dict[str, Any]:
 
 
 def _task_files_by_kind(task: Any) -> dict[str, list[dict[str, Any]]]:
-    """只扫任务自身 input/results/reports，不扫工作区其它任务或预览缓存。"""
+    """列出任务根这一层的影像与 input/results/reports 里的真实文件。
+
+    根这一层只收影像文件（按输入影像展示），不会把 ``task.json``、
+    ``layers.json`` 或 ``previews/`` 子目录当成可开算文件；也不扫描工作区
+    其它任务或预览缓存。
+    """
+    modules = _task_modules()
     result: dict[str, list[dict[str, Any]]] = {"input": [], "results": [], "reports": []}
+    try:
+        root_candidates = sorted(task.root.iterdir())
+    except OSError:
+        root_candidates = []
+    for path in root_candidates:
+        if (
+            path.is_file()
+            and not path.name.startswith(".")
+            and path.suffix.lower() in modules["tasks"].RASTER_EXTENSIONS
+        ):
+            result["input"].append(_task_file_entry(path, task.root, "input"))
     directories = (
         ("input", task.input_dir),
         ("results", task.results_dir),
@@ -661,12 +678,12 @@ def _open_workspace_task(payload: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _import_folder_task(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """把用户选中的任意文件夹带入为任务。
+    """打开用户选中的已有任务文件夹；普通文件夹不再导入为任务。
 
     - 文件夹根已有 ``task.json``：工作区内直接打开；工作区外先建/复用
       工作区镜像再打开镜像，源目录始终只读，也不改写源 task.json；
-    - 没有 ``task.json``：在应用工作区 ``create_task``，再用 ``extra_roots`` 只登记
-      源文件夹里的栅格绝对路径。源文件夹不写 task.json、不建子目录、不复制原件。
+    - 没有 ``task.json``：明确报错，不在应用工作区新建导入任务，也不建镜像。
+      源文件夹不写 task.json、不建子目录、不复制原件。
     """
     modules = _task_modules()
     workspace_root = _workspace_root(payload)
@@ -681,45 +698,40 @@ def _import_folder_task(payload: Mapping[str, Any]) -> dict[str, Any]:
             f"选择的路径不是文件夹：{source_dir}",
             code="invalid_source",
         )
-    requested_name = _optional_text(payload.get("name"), field="name")
 
-    def import_or_open() -> dict[str, Any]:
+    def open_existing() -> dict[str, Any]:
         metadata_path = source_dir / modules["tasks"].TASK_METADATA_FILE
-        if metadata_path.is_file():
-            external = _task_is_external(source_dir, workspace_root)
-            in_place = external and _task_writes_in_place(source_dir)
-            if external and not in_place:
-                # 旧的外部任务继续走工作区镜像，不再只读打开源根。
-                task = modules["ensure_external_task_mirror"](workspace_root, source_dir)
-                result = _task_open_payload(task, ensure_dirs=True, read_only=False)
-            else:
-                task = modules["open_task"](source_dir)
-                result = _task_open_payload(task, ensure_dirs=True, read_only=False)
-            result.update(
-                {
-                    "imported": False,
-                    "opened": True,
-                    "external": external,
-                    "in_place": in_place,
-                }
+        if not metadata_path.is_file():
+            raise RequestError(
+                f"选择的文件夹不是任务（缺少 {modules['tasks'].TASK_METADATA_FILE}）：{source_dir}",
+                code="not_a_task",
+                status=400,
             )
-            if external and not in_place:
-                result["external_source_root"] = (
-                    result["task"].get("external_source_root") or str(source_dir)
-                )
-            return result
-        chosen_name = (requested_name or source_dir.name or "导入任务").strip() or "导入任务"
-        task = modules["create_task"](workspace_root, chosen_name)
-        result = _task_open_payload(
-            task,
-            extra_roots=[source_dir],
-            ensure_dirs=False,
+        external = _task_is_external(source_dir, workspace_root)
+        in_place = external and _task_writes_in_place(source_dir)
+        if external and not in_place:
+            # 旧的外部任务继续走工作区镜像，不再只读打开源根。
+            task = modules["ensure_external_task_mirror"](workspace_root, source_dir)
+            result = _task_open_payload(task, ensure_dirs=True, read_only=False)
+        else:
+            task = modules["open_task"](source_dir)
+            result = _task_open_payload(task, ensure_dirs=True, read_only=False)
+        result.update(
+            {
+                "imported": False,
+                "opened": True,
+                "external": external,
+                "in_place": in_place,
+            }
         )
-        result.update({"imported": True, "opened": False})
+        if external and not in_place:
+            result["external_source_root"] = (
+                result["task"].get("external_source_root") or str(source_dir)
+            )
         return result
 
     with _TASK_LOCK:
-        result = _run_task_operation(import_or_open)
+        result = _run_task_operation(open_existing)
     return {
         "ok": True,
         "source_dir": str(source_dir),
@@ -968,23 +980,25 @@ def _agent_chat(payload: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _list_task_layers(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """返回任务图层注册表与三类目录里的真实文件。
+    """刷新任务：扫任务根这一层、input、results、reports，并清理失效登记。
 
-    工作区内任务顺手用 ``register_discovered_layers`` 把 input/results 里尚未
-    登记的 GeoTIFF 补进注册表；工作区外任务只读，绝不改写源目录的
-    ``layers.json``。范围始终限于任务目录，不接收 extra_roots。
+    工作区内任务与 ``write_in_place`` 的原地任务都允许更新自己的
+    ``layers.json``：补登记新拷入的影像，并移除磁盘上已不存在的登记项。
+    旧的外部导入任务仍走工作区镜像，源目录只读，绝不在源目录写 ``layers.json``。
+    范围始终限于任务目录，不接收 extra_roots，也不扫描 ``previews/``。
     """
     modules = _task_modules()
     workspace_root = _workspace_root(payload)
     task_root = _task_root(payload)
     external = _task_is_external(task_root, workspace_root)
+    writable = (not external) or _task_writes_in_place(task_root)
     warnings: list[dict[str, str]] = []
 
     with _TASK_LOCK:
         task = _run_task_operation(lambda: modules["open_task"](task_root))
-        if not external:
+        if writable:
             try:
-                modules["register_discovered_layers"](task)
+                modules["register_discovered_layers"](task, prune_missing=True)
             except (ValueError, OSError) as exc:
                 warnings.append({"path": str(task.layer_registry_path), "message": str(exc)})
         try:

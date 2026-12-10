@@ -434,8 +434,10 @@ def discover_raster_files(
     *,
     extra_roots: Iterable[str | Path] | None = None,
 ) -> list[tuple[Path, str]]:
-    """扫描任务 ``input/``、``results/`` 以及用户选定的额外根目录中的 GeoTIFF。
+    """扫描任务根这一层、``input/``、``results/`` 以及额外根目录中的 GeoTIFF。
 
+    任务根这一层只检查直接放在根下的栅格（角色 ``input``），不递归进
+    ``conversations/``、``previews/`` 等子目录；``input/``、``results/`` 仍然递归。
     额外根目录只检查根这一层的栅格（角色 ``input``）和它下面的 ``input/``、
     ``results/``（后者递归，角色分别为 ``input``、``result``）；不会递归扫描
     同一工作区里的其它任务子目录。返回 ``(绝对路径, 角色)``，扩展名大小写不敏感，
@@ -451,6 +453,10 @@ def discover_raster_files(
             return
         seen.add(resolved)
         discovered.append((resolved, role))
+
+    # 用户可能直接把影像复制到任务根；根这一层按输入影像登记，不递归子目录。
+    for path in _iter_raster_files(task.root, recursive=False):
+        add(path, "input")
 
     # 当前任务自己的 input/、results/ 始终递归扫描，和打开已有任务保持一致。
     for directory, role in ((task.input_dir, "input"), (task.results_dir, "result")):
@@ -474,15 +480,29 @@ def register_discovered_layers(
     task: Task,
     *,
     extra_roots: Iterable[str | Path] | None = None,
+    prune_missing: bool = False,
 ) -> list[Layer]:
     """把任务文件夹中尚未登记的 GeoTIFF 自动加入图层注册表。
 
-    除任务自身的 ``input/``、``results/`` 外，可传入用户新建任务时选定的
+    除任务根这一层、``input/``、``results/`` 外，可传入用户新建任务时选定的
     ``extra_roots``，让文件夹根目录和其中的 ``input/``、``results/`` 也自动登记。
     按绝对路径去重：``layers.json`` 中已经存在的文件不会被重复登记。
-    ``input/`` 中的文件使用 ``input`` 角色，``results/`` 中的文件使用 ``result`` 角色。
+    任务根与 ``input/`` 中的文件使用 ``input`` 角色，``results/`` 中的文件使用
+    ``result`` 角色。
+
+    ``prune_missing`` 为真时，先从注册表移除磁盘上已经不存在的路径；只改
+    ``layers.json``，不删除任何影像文件。刷新文件夹列表时使用这个选项。
     """
-    known = {Path(layer.path).expanduser().resolve() for layer in _load_layers(task)}
+    layers = _load_layers(task)
+    if prune_missing:
+        existing = [layer for layer in layers if Path(layer.path).expanduser().exists()]
+        if len(existing) != len(layers):
+            _write_json(
+                task.layer_registry_path,
+                {"layers": [item.to_dict() for item in existing]},
+            )
+        layers = existing
+    known = {Path(layer.path).expanduser().resolve() for layer in layers}
     registered: list[Layer] = []
     for path, role in discover_raster_files(task, extra_roots=extra_roots):
         if path in known:

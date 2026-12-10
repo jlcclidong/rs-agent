@@ -41,18 +41,29 @@ function parseOpenResult(output) {
 
 async function runProbe(target) {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-open-workspace-'));
+  const configHome = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-open-config-'));
   const sink = captureSink();
   const code = await launch({
     appPath: ROOT,
     userArgs: [`--open-probe=${target}`],
-    env: { ...process.env, RS_AGENT_WORKSPACE_ROOT: workspace },
+    env: {
+      ...process.env,
+      RS_AGENT_WORKSPACE_ROOT: workspace,
+      XDG_CONFIG_HOME: configHome,
+    },
     stdout: sink,
     stderr: sink,
     forwardSignals: false,
     logger: { info() {}, warn() {}, error() {} },
   });
-  fs.rmSync(workspace, { recursive: true, force: true });
-  return { code, output: sink.text() };
+  return { code, output: sink.text(), workspace, configHome };
+}
+
+function cleanupProbe(t, run) {
+  t.after(() => {
+    fs.rmSync(run.workspace, { recursive: true, force: true });
+    fs.rmSync(run.configHome, { recursive: true, force: true });
+  });
 }
 
 test('隐藏窗钩子：打开真实 GeoTIFF 后画布显示 sidecar PNG，而非长春示意静帧', { timeout: 120000 }, async (t) => {
@@ -60,7 +71,9 @@ test('隐藏窗钩子：打开真实 GeoTIFF 后画布显示 sidecar PNG，而�
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));
   const fixture = createFixtureGeoTiff(path.join(work, 'fixture-real-scene.tif'));
 
-  const { code, output } = await runProbe(fixture);
+  const run = await runProbe(fixture);
+  cleanupProbe(t, run);
+  const { code, output } = run;
   assert.equal(code, 0, `隐藏窗打开成功场景失败：\n${output}`);
   const payload = parseOpenResult(output);
   const { result, dom } = payload;
@@ -68,7 +81,13 @@ test('隐藏窗钩子：打开真实 GeoTIFF 后画布显示 sidecar PNG，而�
   assert.equal(result.ok, true, `打开应成功：${JSON.stringify(result)}`);
   assert.equal(result.sourcePath, fixture);
   assert.equal(result.fileName, path.basename(fixture));
-  assert.ok(result.resultsDir && path.isAbsolute(result.resultsDir), '必须显式返回 results_dir');
+  assert.ok(result.resultsDir && path.isAbsolute(result.resultsDir), '必须显式返回预览目录');
+  assert.ok(result.task?.root, '打开影像后应有当前任务');
+  assert.equal(
+    path.relative(path.join(result.task.root, 'previews'), result.resultsDir).startsWith('..'),
+    false,
+    '显示预览必须写进当前任务 previews/',
+  );
   assert.notEqual(path.resolve(result.previewPath), path.resolve(fixture), '预览必须是新文件');
   assert.notEqual(path.resolve(result.previewPngPath), path.resolve(fixture), 'PNG 必须是新文件');
   assert.ok(fs.existsSync(result.previewPath));
@@ -91,7 +110,9 @@ test('隐藏窗钩子：打开失败有明确失败态，不用示意静帧冒�
   t.after(() => fs.rmSync(work, { recursive: true, force: true }));
   const missing = path.join(work, '不存在-用户影像.tif');
 
-  const { code, output } = await runProbe(missing);
+  const run = await runProbe(missing);
+  cleanupProbe(t, run);
+  const { code, output } = run;
   assert.equal(code, 0, `隐藏窗打开失败场景异常退出：\n${output}`);
   const payload = parseOpenResult(output);
   const { result, dom } = payload;

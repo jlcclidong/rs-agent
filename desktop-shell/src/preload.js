@@ -46,7 +46,6 @@ contextBridge.exposeInMainWorld('rsAgent', {
   openTaskDialog: () => ipcRenderer.invoke('task:open-dialog'),
   importFolder: (folderPath, options) =>
     ipcRenderer.invoke('task:import-folder', { folderPath, ...(options || {}) }),
-  importFolderDialog: () => ipcRenderer.invoke('task:import-folder-dialog'),
   createConversation: (taskRoot, title) =>
     ipcRenderer.invoke('conversation:create', { taskRoot, title }),
   listConversations: (taskRoot) => ipcRenderer.invoke('conversation:list', taskRoot),

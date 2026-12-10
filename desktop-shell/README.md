@@ -47,7 +47,7 @@ npm start
 
 1. 等待 sidecar 就绪（`/health` 已通过）；
 2. `POST /scene/open`，请求体为 `{"path":"/abs/foo.tif"}`；
-3. 在应用 `userData/previews/<会话ID>/open-<序号>-<时间戳>/` 下创建本次打开专用的 `results_dir`；
+3. 在当前任务 `<task_root>/previews/<会话ID>/open-<序号>-<时间戳>/` 下创建本次打开专用的预览目录；没有当前任务时不写全局预览缓存；
 4. `POST /preview`，请求体为 `{"source_path":"/abs/foo.tif","results_dir":"...","png":true}`；预览 GeoTIFF 和 PNG 都是新文件，不覆盖源影像；
 5. 把 sidecar 返回的 PNG 读成 `data:image/png;base64,...`，广播给渲染进程更新画布与来源信息。
 
@@ -65,7 +65,7 @@ npm start
 2. 主按钮写「按 NDVI 开算」（或 NDWI / EVI / SAVI），旁边是弱文本「调整波段」；主按钮是否可点由「角色/波段齐全 + 网格门禁」共同决定。方案卡只负责公式和波段记录，**不会自动开算**；
 3. 只有用户点主按钮时，渲染进程才通过 `rsAgent.computeIndex()` 请求主进程，主进程再 `POST /index/compute`；
 4. 主进程显式把 `roles_confirmed` 设为 JSON 布尔 `true`，并使用已打开影像的绝对路径和用户确认的波段号；方案卡按文件头/产品元数据判断系数：浮点不显示输入框并按 `scale=1`、`offset=0` 计算，整数有可靠系数时直接用元数据，整数缺可靠系数时在卡上显示 `scale`/`offset`（默认 `0.0001` / `0`，可改），开算请求带上这组系数并把本次点击作为 `calibration_confirmed`；
-5. 真算结果写入当前任务的 `results/`（`<task_root>/results`），结果快视图单独写到 `userData/previews/<会话ID>/preview-<序号>-<时间戳>/`；输出新 GeoTIFF，不覆盖源影像；
+5. 真算结果写入当前任务的 `results/`（`<task_root>/results`），结果快视图单独写到 `<task_root>/previews/<会话ID>/preview-<序号>-<时间戳>/`；输出新 GeoTIFF，不覆盖源影像；
 6. 成功后，结果卡的尺寸、有效像元、最小/最大、均值、标准差和输出路径都来自这次计算结果；画布与总览改用本次结果经 `POST /preview`（`png: true`）生成的真实 PNG，右栏自动切到「核对画布」。已算完的方案卡留在对话里，计算按钮、指数和每个角色的影像/波段下拉全部锁定，切走再切回或整窗重启后仍保持只读。
 
 同一段对话里多次开算（换一景、换一组角色或换指数）时，结果卡按发生顺序追加保留，旧卡仍可在对话流里只读回看；画布和「当前结果」只切到最新一景，不会清掉或隐藏已有结果卡。重启后仍不重建结果卡，历史只保留写入对话的文本摘要。
@@ -86,7 +86,8 @@ $XDG_DATA_HOME/rs-agent/rs-agent/workspace
 Electron **不用** `app.getPath('userData')`（通常 `~/.config/rs-agent-desktop-shell`）当任务目录。主进程只在 userData 里保存最近任务路径偏好。测试或本地验收可用 `RS_AGENT_WORKSPACE_ROOT` 指向临时目录；省略时 sidecar 使用上面的 XDG 默认根，并在响应里回传实际使用的 `workspace_root`。
 
 - 「文件 → 新建任务…」直接弹出系统文件夹选择框，选中的文件夹就是任务目录：经 sidecar `POST /task/create-in-folder` 就地补齐 `input/`、`results/`、`reports/`、`conversations/`，写出 `task.json` 与 `layers.json`，并扫描登记文件夹根一层及其中 `input/`、`results/` 已有 GeoTIFF。原件不复制、不移动；对话和结果都写在该文件夹。文件夹已有本应用 `task.json` 时直接打开；取消选择框不建任务。应用工作区不再另建镜像。
-- 「文件 → 打开任务…」和「文件 → 导入文件夹…」仍可选择任意文件夹：文件夹根已有本应用 `task.json` 时按已有任务打开，不重复导入；没有时经 sidecar `POST /task/import-folder` 在应用工作区新建任务，并用已有 `register_discovered_layers(task, extra_roots=[所选文件夹])` 只登记源文件夹根一层及其中 `input/`、`results/` 的栅格绝对路径。源文件夹不会多出 `task.json` 或子目录，也不会被复制、移动或链接原件到任务 `input/`。打开已有任务时缺子目录会按需补齐，坏图层或坏对话只记 warning，不让整任务失败。
+- 「文件 → 打开任务…」只打开已经有本应用 `task.json` 的任务；选到普通文件夹时明确提示「不是任务」，不会在应用工作区新建导入任务，也不会建镜像。工作区外且 `task.json` 带 `write_in_place: true` 的任务原地打开；旧的外部导入任务仍按原规则复用工作区镜像，源目录只读。打开已有任务时缺子目录会按需补齐，坏图层或坏对话只记 warning，不让整任务失败。
+- 文件夹页「刷新」真实扫描任务根这一层、`input/`、`results/`、`reports/`：补登记新拷入的影像，移除磁盘上已不存在的 `layers.json` 登记；任务根这一层的影像按输入影像登记，`previews/` 不进列表也不登记为可开算影像。工作区外的 `write_in_place` 原位任务同样可补登记和清失效登记；旧外部镜像只改镜像自己的 `layers.json`，绝不回写源目录。
 - 左栏可滚动列出工作区内多个任务；任务行像文件夹，展开后只显示该任务的对话。当前任务和当前对话分别高亮。
 - 任务行和对话行都有 `×`，删除前会先确认。用户「新建任务」直选文件夹形成的 `write_in_place` 任务（以及工作区外的任务）只取消登记：移除应用写入的 `task.json`、`layers.json` 并移出最近任务列表，文件夹里的原始影像、结果和对话保留；只有应用工作区内自建的任务目录才会连同目录一起删除。工作区根本身拒绝作为任务删除，避免递归删掉用户目录。
 - 「＋ 新对话 / 新建对话」只对当前任务调用 `conversations.create_conversation`；它**不会**清掉已打开影像、结果或右侧画布。切换任务时对话列表跟着换，旧任务的影像会从画布清掉；主进程同时清空 `openedRaster`，不会拿上一个任务的影像继续开算。
@@ -409,7 +410,7 @@ POST /conversation/cards  {"task_root":"/abs/task","conversation_id":"...","card
 
 `conversation.cards` 保存方案卡 / 结果卡的恢复快照：方案卡记录指数、角色波段、确认状态；结果卡记录结果 GeoTIFF、预览 PNG 与来源快照路径、统计摘要。旧会话没有 `cards` 字段时按空列表读取；卡片不写入巨大 dataURL，整窗重启后由渲染进程按路径重新读取预览。
 
-`/workspace/list` 只扫描工作区下一层含 `task.json` 的目录；坏目录跳过并写入 `warnings`。`/workspace/open`、`/layer/list` 只扫任务自身，不把工作区根当作额外扫描根，也不扫描 `userData/previews`。`/layer/register` 对同一路径去重，只登记路径，不复制、移动或覆盖原始影像。并发任务/对话请求在同一 sidecar 进程内串行执行，避免 `index.json` 被并发读改写覆盖。
+`/workspace/list` 只扫描工作区下一层含 `task.json` 的目录；坏目录跳过并写入 `warnings`。`/workspace/open`、`/layer/list` 只扫任务自身，不把工作区根当作额外扫描根；`/layer/list` 会扫任务根这一层和 `input/`、`results/`、`reports/`，不扫描 `previews/`，并在可写任务里补登记新影像、清理已不存在的登记。`/layer/register` 对同一路径去重，只登记路径，不复制、移动或覆盖原始影像。并发任务/对话请求在同一 sidecar 进程内串行执行，避免 `index.json` 被并发读改写覆盖。
 
 sidecar 起不来、健康检查超时或中途退出时，Electron 窗口不会崩溃，静态界面仍可继续显示。
 
@@ -527,7 +528,7 @@ python -m rs_agent.desktop
 - 评审态里的对话、方案、统计值仍是效果图里的静态示意数据，和刚打开的真实文件无关，并保留「评审示意」标记；
 - 打开真实影像后只展示 sidecar 快视图，不在打开流程里计算指数，也不设置 `roles_confirmed`；
 - 文件夹点选只预览，不会自动成为开算来源；「设为计算来源」入口本切片不做，开算仍只从方案卡确认进入；
-- 计算结果写入当前任务 `results/`；结果快视图只留在 `userData/previews`，文件夹页不把预览缓存扫进任务；
+- 计算结果写入当前任务 `results/`；显示快视图写入当前任务 `previews/`，文件夹页不列出、也不登记该目录；
 - 关键词意图只做关键词/规则识别，不接大模型；其它自然语言对话在有 `MODEL` 时经 sidecar `/agent/chat` 真发。生成报告、WebGL 分块画布和推送仍不在本片范围，结果卡也不保留报告假入口；
 - 核对画布的滚轮缩放与拖平移只是对预览图做 CSS 变换，不代表真实地图引擎；快视图默认 2048 像素，更大的源影像会在 HUD 标注「预览 · 非原始分辨率」；
 - 对比 / 分屏 / 滑动都只对齐已生成的快视图与同一套画布手势，不做像素级差值、卷帘统计或真实地图引擎渲染；

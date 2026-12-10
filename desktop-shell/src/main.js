@@ -409,11 +409,10 @@ async function deleteTaskOnDisk(taskRoot) {
 }
 
 /**
- * 把用户选中的任意文件夹带入为任务。
+ * 旧内部入口保留给探针/兼容调用：只接受已经有 task.json 的任务文件夹。
  *
- * 有 task.json 时 sidecar 走打开，不重复导入；没有时在应用工作区新建任务，
- * 并由 Python 侧用 extra_roots 只登记源文件夹里的栅格绝对路径。主进程和
- * sidecar 都不往源文件夹写 task.json、不建子目录、不复制原件。
+ * 普通文件夹不再导入为任务；没有 task.json 时 sidecar 直接返回失败，主进程
+ * 和 sidecar 都不往源文件夹写 task.json、不建子目录、不复制原件。
  */
 async function importTaskFolderOnDisk(folderPath, options = {}) {
   const response = await postSidecar('/task/import-folder', {
@@ -422,7 +421,7 @@ async function importTaskFolderOnDisk(folderPath, options = {}) {
     ...(options.name ? { name: options.name } : {}),
   });
   if (!response.body?.ok) {
-    return responseFailure(response, '导入任务文件夹失败');
+    return responseFailure(response, '打开任务失败');
   }
   applyCurrentTask(response.body.task);
   return response.body;
@@ -688,32 +687,40 @@ async function ensureTaskForRaster() {
   return pendingTaskForOpen;
 }
 
-function createResultsDir() {
-  openCounter += 1;
-  const directory = path.join(
-    app.getPath('userData'),
-    'previews',
-    SESSION_ID,
-    `open-${openCounter}-${Date.now()}`,
-  );
+/**
+ * 显示预览只写当前任务自己的 previews/；没有任务时明确失败，不再回退到
+ * userData 下的全局预览缓存。previews/ 只是显示缓存，不是算法结果目录。
+ */
+function createTaskPreviewDir(taskRoot, prefix) {
+  const root = typeof taskRoot === 'string' && taskRoot
+    ? path.resolve(taskRoot)
+    : (currentTask?.root ? path.resolve(currentTask.root) : '');
+  if (!root) {
+    throw new Error('还没有当前任务；显示预览只写入任务自己的 previews/');
+  }
+  const directory = path.join(root, 'previews', SESSION_ID, prefix);
   fs.mkdirSync(directory, { recursive: true });
   return directory;
 }
 
+function createResultsDir(taskRoot) {
+  openCounter += 1;
+  return createTaskPreviewDir(
+    taskRoot,
+    `open-${openCounter}-${Date.now()}`,
+  );
+}
+
 /**
  * 开算结果的快视图仍只是预览缓存，不能写进任务 results/。
- * 目录沿用 userData/previews，只给 /preview 的 GeoTIFF/PNG 使用。
+ * 目录改到当前任务 previews/，只给 /preview 的 GeoTIFF/PNG 使用。
  */
-function createPreviewCacheDir() {
+function createPreviewCacheDir(taskRoot) {
   previewCounter += 1;
-  const directory = path.join(
-    app.getPath('userData'),
-    'previews',
-    SESSION_ID,
+  return createTaskPreviewDir(
+    taskRoot,
     `preview-${previewCounter}-${Date.now()}`,
   );
-  fs.mkdirSync(directory, { recursive: true });
-  return directory;
 }
 
 /**
@@ -851,6 +858,12 @@ function classificationImagePreview(absolute, imagePath, scene) {
  * /index/compute，也不发送 roles_confirmed。
  */
 async function buildRasterPreview(absolute) {
+  // 显示预览必须落到确定的任务内 previews/；没有任务时在发起请求前就失败，
+  // 避免又写回旧的全局缓存目录。
+  const taskRoot = currentTask?.root ? path.resolve(currentTask.root) : '';
+  if (!taskRoot) {
+    throw new Error('还没有当前任务；显示预览只写入任务自己的 previews/');
+  }
   const ready = await waitForSidecarReady();
   const sceneResponse = await postJson(ready.port, '/scene/open', { path: absolute });
   if (!sceneResponse.body?.ok) {
@@ -877,7 +890,7 @@ async function buildRasterPreview(absolute) {
   const resultIndex = resultIndexForPath(currentTask?.root, absolute, sceneResponse.body?.scene);
   const previewRequest = {
     source_path: absolute,
-    results_dir: createResultsDir(),
+    results_dir: createResultsDir(taskRoot),
     max_size: PREVIEW_MAX_SIZE,
     png: true,
   };
@@ -1669,8 +1682,8 @@ async function handleComputeIndex(request = {}) {
       layerWarning = describeFailure(error);
     }
 
-    // 结果快视图只进预览缓存，不把 preview 的 .tif/.png 写进任务 results/。
-    previewDir = createPreviewCacheDir();
+    // 结果快视图只进当前任务的 previews/，不把 preview 的 .tif/.png 写进 results/。
+    previewDir = createPreviewCacheDir(taskRoot);
     const previewRamp = resultPreviewRamp(indexKey);
     const previewRange = resultPreviewRampRange(indexKey);
     // 仅测试钩子：稳定复现「结果已写出、快视图失败」，正式路径不受影响。
@@ -2028,7 +2041,7 @@ function registerIpc() {
       return { ok: false, message: describeFailure(error) };
     }
   });
-  // 直接把绝对路径交给 sidecar：有 task.json 就打开，没有就导入为任务。
+  // 兼容探针入口：只把已有 task.json 的任务交给 sidecar 打开，普通文件夹直接失败。
   ipcMain.handle('task:import-folder', async (_event, request = {}) => {
     const payload = request && typeof request === 'object' ? request : {};
     const folderPath = typeof request === 'string'
@@ -2046,9 +2059,9 @@ function registerIpc() {
     }
   });
   ipcMain.handle('task:open-dialog', async () => {
-    // 同一个入口同时支持打开已有任务和导入普通文件夹；由 sidecar 按 task.json 分流。
+    // 只打开已经有 task.json 的任务；普通文件夹不再从「打开任务」导入。
     const options = {
-      title: '打开或导入任务文件夹',
+      title: '打开任务文件夹',
       properties: ['openDirectory'],
     };
     const result = mainWindow
@@ -2057,25 +2070,17 @@ function registerIpc() {
     if (result.canceled || !result.filePaths?.length) {
       return { ok: false, canceled: true };
     }
+    const folderPath = result.filePaths[0];
     try {
-      return await importTaskFolderOnDisk(result.filePaths[0]);
-    } catch (error) {
-      return { ok: false, message: describeFailure(error) };
-    }
-  });
-  ipcMain.handle('task:import-folder-dialog', async () => {
-    const options = {
-      title: '导入文件夹为任务',
-      properties: ['openDirectory'],
-    };
-    const result = mainWindow
-      ? await dialog.showOpenDialog(mainWindow, options)
-      : await dialog.showOpenDialog(options);
-    if (result.canceled || !result.filePaths?.length) {
-      return { ok: false, canceled: true };
-    }
-    try {
-      return await importTaskFolderOnDisk(result.filePaths[0]);
+      const metadataPath = path.join(path.resolve(folderPath), 'task.json');
+      if (!fs.existsSync(metadataPath)) {
+        return {
+          ok: false,
+          path: path.resolve(folderPath),
+          message: `选择的文件夹不是任务（缺少 task.json）：${path.resolve(folderPath)}`,
+        };
+      }
+      return await openTaskOnDisk(folderPath);
     } catch (error) {
       return { ok: false, message: describeFailure(error) };
     }
@@ -2256,6 +2261,7 @@ async function runOpenProbe() {
           sourcePath: value?.sourcePath,
           fileName: value?.fileName,
           resultsDir: value?.resultsDir,
+          task: value?.task,
           previewPath: value?.preview?.previewPath,
           previewPngPath: value?.preview?.previewPngPath,
           message: value?.message,
@@ -2768,6 +2774,16 @@ async function probeStep(step) {
     return js.executeJavaScript(
       `window.rsAgentProbe.folderClick(${JSON.stringify(step.path || '')})`,
     );
+  }
+  if (step.type === 'folderClickPending') {
+    return js.executeJavaScript(
+      `window.rsAgentProbe.folderClickPending(${JSON.stringify(step.path || '')})`,
+    );
+  }
+  if (step.type === 'folderWait') {
+    return {
+      snapshot: await js.executeJavaScript('window.rsAgentProbe.waitFolderIdle()'),
+    };
   }
   if (step.type === 'folderCompareToggle' || step.type === 'folderSelectToggle') {
     return {
