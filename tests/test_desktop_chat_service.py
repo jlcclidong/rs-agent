@@ -17,10 +17,12 @@ import pytest
 
 from rs_agent.agent import create_agent, tool_names
 from rs_agent.desktop.chat_service import (
+    CHAT_CAPABILITY_REPLY,
     CHAT_HRCFR_FORM_REPLY,
     CHAT_TOOL_NAMES,
     ChatNotConfigured,
     create_chat_agent,
+    is_capability_question,
     is_hrcfr_request,
     model_identifier_for_request,
     proxy_environment,
@@ -204,6 +206,55 @@ def test_hrcfr_is_not_treated_as_index_or_sent_to_model(
     reloaded = load_conversation(task, conversation.conversation_id)
     assert [message.role for message in reloaded.messages] == ["user", "assistant"]
     assert reloaded.messages[1].content == CHAT_HRCFR_FORM_REPLY
+
+
+def test_capability_question_returns_fixed_reply_without_model(
+    tmp_path: Path, mock_openai: type[_MockOpenAIHandler]
+) -> None:
+    """整句能力/身份问题走固定说明，不构造模型，也不发网络请求。"""
+    for text in (
+        "你能做什么",
+        "你能做什么？",
+        "这个工作台主要能做什么",
+        "都有哪些功能",
+        "你会什么",
+        "能帮我做什么",
+        "你是谁",
+        "你叫什么名字",
+        "介绍一下你自己",
+        "你能介绍一下你自己吗",
+    ):
+        assert is_capability_question(text), text
+    for text in (
+        "你能做什么指数分析",
+        "这景影像能做什么处理",
+        "NDVI 是什么",
+        "算 NDVI",
+        "看看植被情况",
+        "你好",
+    ):
+        assert not is_capability_question(text), text
+
+    task = create_task(tmp_path, "能力说明任务", task_id="chat-capability")
+    conversation = create_conversation(task, title="能力说明对话")
+
+    def fail_agent(_name: object) -> object:
+        raise AssertionError("能力/身份问题不应构造或调用模型")
+
+    result = run_chat_turn(
+        task,
+        conversation.conversation_id,
+        "你能做什么",
+        agent_factory=fail_agent,
+    )
+
+    assert result["reply"] == CHAT_CAPABILITY_REPLY
+    assert "四类事" in result["reply"]
+    assert "IndexService" not in result["reply"]
+    assert mock_openai.requests == [], "固定能力说明不能发起模型请求"
+    reloaded = load_conversation(task, conversation.conversation_id)
+    assert [message.role for message in reloaded.messages] == ["user", "assistant"]
+    assert reloaded.messages[1].content == CHAT_CAPABILITY_REPLY
 
 
 def test_model_provider_prefix_is_stripped_before_mock_request(

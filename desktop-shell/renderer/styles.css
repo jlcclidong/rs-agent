@@ -649,6 +649,7 @@ body.window-maximized .window {
   background: var(--color-bubble);
   font-size: 14px;
   color: var(--color-ink);
+  white-space: pre-wrap;
 }
 
 .prose {
@@ -657,6 +658,85 @@ body.window-maximized .window {
   font-size: 14.5px;
   line-height: 1.65;
   color: var(--color-ink);
+  overflow-wrap: anywhere;
+}
+
+.prose > :first-child {
+  margin-top: 0;
+}
+
+.prose p {
+  margin: 0;
+}
+
+.prose p + p,
+.prose p + ul,
+.prose p + ol,
+.prose p + pre,
+.prose ul + p,
+.prose ol + p,
+.prose pre + p {
+  margin-top: 9px;
+}
+
+.prose ul,
+.prose ol {
+  margin: 8px 0 0;
+  padding-left: 1.35rem;
+}
+
+.prose li {
+  margin: 0;
+}
+
+.prose li + li {
+  margin-top: 4px;
+}
+
+.prose strong {
+  font-weight: 600;
+}
+
+.prose em {
+  font-style: italic;
+}
+
+.prose code {
+  padding: 0.08em 0.35em;
+  border-radius: 4px;
+  background: rgba(28, 26, 22, 0.07);
+  font-family: "SFMono-Regular", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+.prose pre {
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: rgba(28, 26, 22, 0.07);
+  overflow-x: auto;
+}
+
+.prose pre code {
+  padding: 0;
+  background: none;
+  font-size: 0.88em;
+}
+
+.prose h3,
+.prose h4,
+.prose h5,
+.prose h6 {
+  margin: 10px 0 4px;
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.prose hr {
+  margin: 12px 0;
+  border: 0;
+  border-top: 1px solid var(--color-line);
 }
 
 .prose + .prose {

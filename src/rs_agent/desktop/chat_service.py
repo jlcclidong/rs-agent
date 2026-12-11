@@ -54,19 +54,32 @@ _CHAT_WRAPPED_TOOLS = tuple(
 
 CHAT_INSTRUCTIONS = """\
 你是 rs-agent 桌面工作站的遥感助手。回答用简体中文，简洁、可执行。
+
+【事实边界】
 凡是涉及栅格数值、统计量或输出文件的请求，必须调用本轮实际提供的工具，
 不要凭记忆或想象编造数值、文件路径或计算结果。
 桌面对话不直接计算 NDVI、NDWI、EVI、SAVI：若用户想看植被或水体，
-先说明将给出方案卡，由用户在方案卡上确认后经本地 IndexService 开算；
+先说明将给出方案卡，由用户在方案卡上确认后本地开算；
 不要尝试用其它工具拼出指数结果。
 「高分耕地提取」/ HRCFR 是独立的深度学习分割方案，不是 NDVI、NDWI、
 EVI 或 SAVI 一类的指数计算；即使同一句里出现植被等词，也不能按指数回答，
 不要调用工具生成分类结果。界面会给出专用方案卡，由用户点按钮后在本地
 CPU 上运行高分耕地提取算法，并把分类结果写入当前任务 results/。
+不要声称可以做正射、配准、大气校正、波段运算、镶嵌或其它已经移除的功能。
 写文件工具只能把输出写成当前任务 results/ 目录下的新文件；绝不能指向输入影像、
 源文件位置或任务目录以外，也不能覆盖任何输入文件。
 像素始终在本地处理；对话会带上当前任务的文件路径和元数据，但不会上传像素。
 缺少文件、波段、输出路径或定标参数时先询问，不要猜测。
+
+【回答风格】
+直接进入主题，不要先做「我是一个……」式自我介绍。
+用户问「你能做什么」「有哪些功能」时，按用户能完成的任务分组，用 3–5 条短列表回答，
+每条写“能做什么 + 怎么开始”，最后只问一个下一步；不要罗列函数名、类名、接口名、
+工具名或内部实现，也不要主动复述当前任务的文件名、波段数和数据类型，只有用户
+点名某个文件时再引用。
+默认回答不超过 4 段或 6 条列表项；一句话能说清就不要展开。
+使用简单 Markdown：段落之间空一行，列表项以「- 」或「1. 」开头，强调用 **粗体**，
+路径或参数用 `反引号`；不要用 # 标题、表格、代码块或嵌套列表。
 """
 
 TITLE_INSTRUCTIONS = f"""\
@@ -99,10 +112,59 @@ CHAT_HRCFR_FORM_REPLY = (
     "和三色预览图写入当前任务 results/。"
 )
 
+# 固定能力说明：只用于整句就是能力/身份问题的短问句，避免模型每次自由发挥。
+# 具体任务、遥感知识和结果追问仍交给模型。
+CHAT_CAPABILITY_REPLY = (
+    "我是 rs-agent 桌面工作站里的遥感助手。这个工作台目前能做四类事：\n\n"
+    "- **算指数**：NDVI、NDWI、EVI、SAVI。在方案卡上确认红光、绿光、蓝光、"
+    "近红外对应的波段后，本地计算，结果写到当前任务的 `results/`。\n"
+    "- **整数影像先定标**：先把 DN 值转成反射率，再算指数，避免数值失真。\n"
+    "- **看影像、认波段**：读波段数、数据类型、坐标系和 NoData，并核对 "
+    "Landsat 波段号对应的光谱角色。\n"
+    "- **提取耕地**：用高分耕地提取（HRCFR）做深度学习分割，输出分类图。\n\n"
+    "像素都在本机处理，对话里只带文件路径和元数据。打开一景影像后，直接说"
+    "「看看这景的植被」或「算 NDWI 看水体」就能开始。"
+)
+
+# 只匹配整句短问句；带具体任务、指数名词或文件名的句子继续交给模型。
+_CAPABILITY_QUESTION = re.compile(
+    r"^(?:请问|请)?\s*"
+    r"(?:你|您|你们|这个(?:工作台|助手|软件|工具)|这里)?\s*"
+    r"(?:都|还|主要|具体|到底)?\s*"
+    r"(?:能|会|可以|支持|有)\s*"
+    r"(?:帮(?:我|我们)?\s*)?"
+    r"(?:做|干|完成|提供)?\s*"
+    r"(?:些|哪些|什么|啥|嘛)\s*"
+    r"(?:事情|事|工作|功能|能力|操作)?\s*"
+    r"(?:呢|吗|啊)?\s*[。.!！?？~～]*$",
+    re.IGNORECASE,
+)
+_IDENTITY_QUESTION = re.compile(
+    r"^(?:请问|请)?\s*"
+    r"(?:你|您|你们)?\s*"
+    r"(?:能|可以)?\s*"
+    r"(?:"
+    r"是谁|叫什么(?:名字)?|是什么|"
+    r"介绍(?:一下)?(?:你)?自己|做(?:个|一下)?自我介绍|自我介绍"
+    r")"
+    r"\s*(?:呢|吗|啊)?\s*[。.!！?？~～]*$",
+    re.IGNORECASE,
+)
+
 
 def is_hrcfr_request(text: str) -> bool:
     """判断消息是否在说高分耕地提取，避免它被指数规则或模型误答。"""
     return bool(_HRCFR_PATTERN.search(str(text or "")))
+
+
+def is_capability_question(text: str) -> bool:
+    """判断是否是整句的能力/身份问题，而不是带具体任务的问题。"""
+    value = str(text or "").strip()
+    if not value:
+        return False
+    return bool(
+        _CAPABILITY_QUESTION.match(value) or _IDENTITY_QUESTION.match(value)
+    )
 
 
 def _clean_generated_title(raw: object) -> str:
@@ -461,6 +523,16 @@ def run_chat_turn(
     # 用户消息先落盘；即使模型请求失败，历史里也有这条可见输入。
     append("user", text)
 
+    # 整句能力/身份问题用固定说明，避免模型罗列内部工具名，也避免每次措辞漂移。
+    # 带具体任务、指数名词或文件名的句子不会命中，继续走模型。
+    if is_capability_question(text):
+        updated = append("assistant", CHAT_CAPABILITY_REPLY)
+        return {
+            "reply": CHAT_CAPABILITY_REPLY,
+            "conversation": updated.to_dict(),
+            "tool_names": list(CHAT_TOOL_NAMES),
+        }
+
     # 高分耕地提取由界面专用方案卡承接；这里直接返回说明，不调用模型，
     # 也不让请求掉进指数计算或写文件工具路径。真正的推理只在用户点按钮后
     # 经 sidecar /hrcfr/compute 执行。
@@ -540,6 +612,7 @@ def run_chat_turn(
 
 
 __all__ = [
+    "CHAT_CAPABILITY_REPLY",
     "CHAT_HRCFR_FORM_REPLY",
     "CHAT_INSTRUCTIONS",
     "CHAT_TOOL_NAMES",
@@ -549,6 +622,7 @@ __all__ = [
     "create_chat_agent",
     "create_title_agent",
     "generate_conversation_title",
+    "is_capability_question",
     "is_hrcfr_request",
     "model_identifier_for_request",
     "proxy_environment",

@@ -631,3 +631,30 @@ test('隐藏窗：隔离重启后对话列表与真历史仍在', {
   );
   assert.equal(second.payload.chatRequests.length, 0, '重启只读历史，不应再次请求模型');
 });
+
+test('隐藏窗：整句能力问题走固定说明，不调用模型并按 Markdown 显示', {
+  timeout: 240000,
+}, async (t) => {
+  const mock = await startMockOpenAI('不应被调用');
+  t.after(() => mock.close());
+  const run = await runWorkspace([
+    { type: 'taskCreate', name: '能力说明任务' },
+    { type: 'conversationCreate', title: '能力说明' },
+    { type: 'submitComposer', text: '你能做什么' },
+    { type: 'chatInfo' },
+  ], { env: mockEnv(mock.url) });
+  t.after(() => fs.rmSync(run.base, { recursive: true, force: true }));
+  assert.equal(run.code, 0, `隐藏窗流程失败：\n${run.output}`);
+  assert.equal(run.payload.chatRequests.length, 1, '固定说明仍由 sidecar 落盘并返回');
+  assert.equal(mock.requests.length, 0, '固定说明不能发模型请求');
+
+  const chat = run.payload.steps[2].snapshot;
+  assert.match(chat.liveText, /这个工作台目前能做四类事/);
+  assert.match(chat.liveText, /NDVI、NDWI、EVI、SAVI/);
+  const messages = chat.currentConversationMessages;
+  assert.equal(messages[messages.length - 1].role, 'assistant');
+  assert.match(
+    messages[messages.length - 1].content,
+    /这个工作台目前能做四类事/,
+  );
+});

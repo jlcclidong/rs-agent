@@ -141,7 +141,7 @@ def build_agent_context(
     }
     if scene_tools & set(names):
         lines.append("正射、配准与大气校正也通过桌面登记表启动，并在后台线程调用已有工具。")
-    lines.append("也可以按文件路径调用下列已注册工具，读取或写出 GeoTIFF：")
+    lines.append("下列工具名只供你调用，不要向用户罗列：")
     lines.append("  " + ("、".join(names) if names else "（本轮没有可调用的文件工具）"))
     lines.extend(
         [

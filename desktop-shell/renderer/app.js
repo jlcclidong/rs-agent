@@ -2259,7 +2259,7 @@
       if (message.role === 'user') {
         turn.appendChild(makeNode('div', 'bubble', message.content));
       } else {
-        turn.appendChild(makeNode('p', 'prose', message.content));
+        appendRichProse(turn, message.content);
       }
     }
   }
@@ -4801,6 +4801,24 @@
     return node;
   }
 
+  /**
+   * 助手回复按安全 Markdown 子集渲染。
+   *
+   * 只由 rich-text.js 生成文本节点、粗体、斜体和列表，不把模型输出交给
+   * innerHTML；原始 HTML、链接和图片都保持纯文本显示。
+   */
+  function appendRichProse(turn, text) {
+    const holder = makeNode('div', 'prose');
+    const rich = window.rsAgentRichText;
+    if (rich && typeof rich.appendTo === 'function') {
+      rich.appendTo(holder, text);
+    } else {
+      holder.textContent = text;
+    }
+    turn.appendChild(holder);
+    return holder;
+  }
+
   function appendLiveTurn(className) {
     const turn = makeNode('article', className || 'turn');
     if (liveTranscript) {
@@ -4811,7 +4829,7 @@
 
   function appendLiveProse(turn, text) {
     turn.appendChild(makeNode('p', 'who', '助手'));
-    turn.appendChild(makeNode('p', 'prose', text));
+    appendRichProse(turn, text);
   }
 
   /**
