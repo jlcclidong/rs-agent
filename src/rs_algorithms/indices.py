@@ -224,21 +224,3 @@ def compute_ndvi(
     raw = calc_ndvi(nir_ready, red_ready, internal)
     published = f32(output_nodata)
     return [published if not math.isfinite(value) else value for value in raw]
-
-
-def compute_index(name: str, bands: dict, nodata: float = -9999.0, **params) -> list[float]:
-    """Dispatch one index. ``bands`` keys are red, nir, green, blue."""
-    key = name.upper()
-    if key == "NDVI":
-        return calc_ndvi(bands["nir"], bands["red"], nodata)
-    if key == "NDWI":
-        return calc_ndwi(bands["green"], bands["nir"], nodata)
-    if key == "EVI":
-        return calc_evi(
-            bands["nir"], bands["red"], bands["blue"], nodata,
-            g=params.get("g", 2.5), c1=params.get("c1", 6.0),
-            c2=params.get("c2", 7.5), soil_l=params.get("soil_l", 1.0),
-        )
-    if key == "SAVI":
-        return calc_savi(bands["nir"], bands["red"], nodata, soil_l=params.get("soil_l", 0.5))
-    raise KeyError(f"unknown index: {name}")

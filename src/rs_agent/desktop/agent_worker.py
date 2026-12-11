@@ -14,6 +14,7 @@ from PySide6.QtCore import QThread, Signal
 
 from rs_agent.agent import create_agent, model_available as is_model_available, resolve_model
 from rs_agent.desktop.chat_service import (
+    # 仅供测试从本模块导入；worker 自身不直接使用。
     conversation_history_to_messages,
     proxy_environment,
     safe_error_message,

@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Any
 
 from rs_agent.desktop.alignment import (
-    ALIGN_NIR_TO_RED,
     ALIGN_RED_TO_NIR,
     ALIGN_DIRECTIONS,
     AlignmentRequest,
@@ -706,12 +705,3 @@ def execute_ndvi_job(job: NdviJob) -> NdviRunResult:
         report_path=report_path,
         summary_lines=tuple(lines),
     )
-
-
-def alignment_direction_label(direction: str | None) -> str:
-    """返回对齐方向的中文标签，供界面下拉框使用。"""
-    if direction == ALIGN_RED_TO_NIR:
-        return "把红光重采样到近红外网格"
-    if direction == ALIGN_NIR_TO_RED:
-        return "把近红外重采样到红光网格"
-    return "先检查文件（中止计算）"

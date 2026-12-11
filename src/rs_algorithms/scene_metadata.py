@@ -1,7 +1,9 @@
-"""桌面大气校正使用的 MTL、哨兵 XML 和高分 XML 解析。
+"""产品元数据解析：Landsat MTL、哨兵 XML 和高分 XML。
 
 规则对齐 AtmosphericCorrection_Landsat8.cpp、AtmosphericCorrection_Sentinel.cpp
-和 AtmosphericCorrection_GF.cpp，不另做一套反演。
+和 AtmosphericCorrection_GF.cpp 里的同名解析函数，不另做一套取值。
+大气校正入口本身已经移除；IndexService 现在用这些函数读取定标系数与
+波段描述，为指数计算做准备。
 """
 
 from __future__ import annotations

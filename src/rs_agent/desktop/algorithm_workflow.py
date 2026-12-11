@@ -1,7 +1,8 @@
 """桌面层的通用算法执行流程。
 
-本模块把算法登记表中的指数、正射、配准和大气校正接到已有工具函数上。
-它不依赖 Qt，所有可能耗时的处理由 :mod:`rs_agent.desktop.algorithm_worker`
+本模块把算法登记表中的 NDWI、EVI、SAVI 接到已有工具函数上。旧的正射、配准、
+大气校正入口已删除，:class:`SceneJob` 只保留为让旧调用方得到明确中文错误。
+模块不依赖 Qt，所有可能耗时的处理由 :mod:`rs_agent.desktop.algorithm_worker`
 在 QThread 中调用。NDVI 仍走原有的 :func:`execute_ndvi_job` 公开 API；
 NDWI、EVI、SAVI 复用同一套「预检 → 定标 → 显式对齐 → 调用工具 → 写结果」
 流程，但按各自公式与参数调用已有工具，不重写 NDVI。
@@ -27,8 +28,6 @@ from rs_agent.desktop.alignment import (
 )
 from rs_agent.desktop.algorithm_registry import (
     CATEGORY_INDEX,
-    GRID_MUST_MATCH,
-    AlgorithmSpec,
     get_algorithm,
 )
 from rs_agent.desktop.grid_preflight import compare_grids
@@ -46,7 +45,7 @@ from rs_agent.desktop.ndvi_workflow import (
     execute_ndvi_job,
 )
 from rs_agent.desktop.raster_metadata import RasterMetadata, read_raster_metadata
-from rs_agent.tools.indices import compute_evi, compute_ndvi, compute_ndwi, compute_savi
+from rs_agent.tools.indices import compute_evi, compute_ndwi, compute_savi
 from rs_agent.tools.radiometry import radiometric_calibration
 
 INDEX_ALGORITHM_IDS = ("ndwi", "evi", "savi")
@@ -197,10 +196,6 @@ def _stamp() -> str:
 
 def _now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
-
-
-def _root(path: str | Path) -> Path:
-    return Path(path).expanduser().resolve()
 
 
 def _band_integer(metadata: RasterMetadata, band: int) -> bool:
@@ -581,61 +576,6 @@ def execute_index_job(job: IndexJob) -> NdviRunResult | AlgorithmRunResult:
     )
 
 
-def _result_paths_from_scene(
-    algorithm_id: str,
-    returned: object,
-    output_path: str | None,
-) -> tuple[str, ...]:
-    """从整景工具返回值中提取可登记的栅格路径。"""
-    paths: list[str] = []
-    if output_path is not None:
-        paths.append(output_path)
-    if isinstance(returned, Mapping):
-        stacked = returned.get("stacked")
-        if isinstance(stacked, str) and Path(stacked).is_file():
-            paths.append(stacked)
-        bands = returned.get("bands")
-        if isinstance(bands, (list, tuple)):
-            for item in bands:
-                if isinstance(item, str) and Path(item).is_file():
-                    paths.append(item)
-    ordered: list[str] = []
-    for item in paths:
-        resolved = str(Path(item).expanduser().resolve())
-        if resolved not in ordered:
-            ordered.append(resolved)
-    return tuple(ordered)
-
-
-def _write_match_report(
-    reports_dir: Path,
-    spec: AlgorithmSpec,
-    payload: Mapping[str, Any],
-    stamp: str,
-) -> str:
-    """把配准匹配结果写成可读 Markdown 报告。"""
-    target = unique_path(reports_dir, f"{spec.algorithm_id}_{stamp}_匹配结果", ".md")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    lines = [
-        f"# {spec.name}",
-        "",
-        f"- 生成时间：{_now_iso()}",
-        f"- 基准 / 待配准影像：`{payload.get('baseline')}`",
-        f"- 参考影像：`{payload.get('reference')}`",
-        "",
-        "## 匹配统计",
-        "",
-    ]
-    for key, value in payload.get("statistics", {}).items():
-        lines.append(f"- {key}：{value}")
-    lines.extend(["", "## 说明", "", "本报告只记录同名点匹配结果；如需改正地理参考并写出新栅格，请提供控制点 CSV 或 DEM 后重新运行配准。"])
-    text = "\n".join(lines).strip() + "\n"
-    temporary = target.with_name(f".{target.name}.tmp")
-    temporary.write_text(text, encoding="utf-8")
-    os.replace(temporary, target)
-    return str(target.resolve())
-
-
 def execute_scene_job(job: SceneJob) -> AlgorithmRunResult:
     """旧的正射 / 配准 / 大气校正整景流程已删除。
 
@@ -658,14 +598,6 @@ def execute_algorithm_job(job: IndexJob | SceneJob) -> NdviRunResult | Algorithm
     if isinstance(job, SceneJob):
         return execute_scene_job(job)
     raise TypeError(f"不支持的桌面算法请求：{type(job).__name__}")
-
-
-def inspect_algorithm_inputs(
-    algorithm_id: str,
-    inputs: Mapping[str, BandSelection],
-) -> AlgorithmInputInspection:
-    """通用预检入口；当前多输入预检覆盖指数算法。"""
-    return inspect_index_inputs(algorithm_id, inputs)
 
 
 # 便于调用方使用的短别名。

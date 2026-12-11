@@ -4,11 +4,11 @@
 包进本模块。直接调用普通工具函数、单元测试和脚本不受影响，仍然可以把输出
 写到调用方给出的任意临时路径。
 
-沙箱覆盖的不只是走 ``write_raster`` 的栅格工具：分类训练写出的签名 JSON、
-SVM 模型和标准化 JSON 也属于写盘操作，同样受这里约束。对话里允许写出的文件
-必须落到当前任务的 ``results/`` 目录，且不能与任一输入文件相同。校验发生在
-真正的 ``write_raster`` / ``dump_json`` / 模型保存之前，用
-``Path.expanduser().resolve()`` 比较绝对路径，并额外检查硬链接等同一 inode 的写法。
+当前对话白名单里会写盘的只有 ``radiometric_calibration``，输出参数固定为
+``output_path``。对话里允许写出的文件必须落到当前任务的 ``results/``
+目录，且不能与任一输入文件相同。校验发生在真正的 ``write_raster`` 之前，
+用 ``Path.expanduser().resolve()`` 比较绝对路径，并额外检查硬链接等
+同一 inode 的写法。
 """
 
 from __future__ import annotations
@@ -27,36 +27,12 @@ from rs_agent.agent import WRAPPED_TOOLS
 from rs_agent.desktop.tasks import Task
 
 # 对话白名单里会把文件写出的工具：工具名 -> 输入路径参数名。
-# 输入既可以是一个路径，也可以是路径列表。
+# 指数工具写死 roles_confirmed=True，若暴露给模型就会绕开方案卡确认，必须排除；
+# 正射、配准、大气校正等整景能力也不在对话白名单里。
+# 当前实际会写盘的只有 radiometric_calibration；新增写工具时在这里登记输入
+# 路径参数名，输出参数固定为 output_path。
 WRITE_TOOL_INPUTS: dict[str, tuple[str, ...]] = {
-    "band_math": ("image_path",),
     "radiometric_calibration": ("input_path",),
-    "clip_raster": ("input_path",),
-    "select_raster_bands": ("input_path",),
-    "mosaic_rasters": ("input_paths",),
-    "feather_rasters": ("base_path", "incoming_path"),
-    "color_stretch": ("image_path",),
-    "mlc_train": ("samples_path",),
-    "mlc_train_from_labels": ("image_path", "label_path"),
-    "mlc_predict": ("image_path", "signatures_path"),
-    "kmeans_classify": ("image_path",),
-    "isodata_classify": ("image_path",),
-    "majority_filter": ("input_path",),
-    "remove_small_patches": ("input_path",),
-    "svm_standardize": ("samples_path",),
-    "svm_train": ("samples_path",),
-    "svm_predict_raster": ("image_path", "model_path", "standardization_path"),
-}
-
-# 每个写工具会落盘的输出参数名。没有列出的工具默认只有 ``output_path``。
-# 分类训练写的是 JSON / 模型文件，参数名并不统一，必须显式声明。
-WRITE_TOOL_OUTPUTS: dict[str, tuple[str, ...]] = {
-    "mlc_train": ("signatures_path",),
-    "mlc_train_from_labels": ("signatures_path",),
-    "svm_standardize": ("output_path",),
-    # 模型总会写出；标准化参数只在提供时写出。空串/空白也算“给了路径”，
-    # 会被下面统一拒绝，不能悄悄落到进程 cwd。
-    "svm_train": ("model_path", "standardization_path"),
 }
 
 _INDEX_NAME_PATTERN = re.compile(r"(?i)(?<![A-Za-z0-9])(NDVI|NDWI|EVI|SAVI)(?![A-Za-z0-9])")
@@ -191,7 +167,8 @@ def guard_chat_write_tool(tool: Callable[..., Any], task: Task) -> Callable[...,
     input_names = WRITE_TOOL_INPUTS.get(name)
     if input_names is None:
         raise ValueError(f"不是受沙箱管理的对话写工具：{name}")
-    output_names = WRITE_TOOL_OUTPUTS.get(name, ("output_path",))
+    # 对话写工具的输出参数统一是 output_path；None 表示未提供，可跳过。
+    output_names: tuple[str, ...] = ("output_path",)
     signature = inspect.signature(tool)
 
     @functools.wraps(tool)
@@ -203,9 +180,9 @@ def guard_chat_write_tool(tool: Callable[..., Any], task: Task) -> Callable[...,
             raise ToolFailed(f"无法校验写工具参数：{exc}") from exc
         input_paths = _input_paths_from_bound(bound, input_names)
         try:
-            # 每个会写盘的输出参数都要单独校验。只有 None 表示“可选输出未提供”
-            # （如未做标准化时的 standardization_path），可以跳过；空串和纯空白
-            # 仍是显式给出的路径，必须交给 validate_chat_write_path 拒绝。
+            # 每个会写盘的输出参数都要单独校验。只有 None 表示“可选输出未提供”，
+            # 可以跳过；空串和纯空白仍是显式给出的路径，必须交给
+            # validate_chat_write_path 拒绝，不能悄悄落到进程 cwd。
             for output_name in output_names:
                 output_value = bound.arguments.get(output_name)
                 if output_value is None:
@@ -233,7 +210,7 @@ def sandbox_chat_tools(
 
     只包装 :data:`WRITE_TOOL_INPUTS` 中列出的写文件工具；只读工具原样返回。
     不传 ``tools`` 时使用全部已包装工具，但桌面对话应传入自己的白名单子集。
-    输出参数名取自 :data:`WRITE_TOOL_OUTPUTS`，缺省为 ``output_path``。
+    输出参数名固定为 ``output_path``。
     """
     source_tools = tuple(WRAPPED_TOOLS if tools is None else tools)
     return tuple(
@@ -247,7 +224,6 @@ def sandbox_chat_tools(
 __all__ = [
     "ChatWriteRejected",
     "WRITE_TOOL_INPUTS",
-    "WRITE_TOOL_OUTPUTS",
     "guard_chat_write_tool",
     "is_index_compute_request",
     "sandbox_chat_tools",

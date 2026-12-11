@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from rs_agent.desktop.algorithm_registry import (
     ALGORITHMS,
-    ATMOSPHERE_ALGORITHM_IDS,
     INDEX_ALGORITHM_IDS,
     all_algorithms,
     capability_text,
@@ -17,7 +16,6 @@ from rs_agent.desktop.tasks import create_task
 
 def test_registry_contains_only_four_indices() -> None:
     assert tuple(ALGORITHMS) == INDEX_ALGORITHM_IDS
-    assert ATMOSPHERE_ALGORITHM_IDS == ()
     for algorithm_id in INDEX_ALGORITHM_IDS:
         spec = get_algorithm(algorithm_id)
         assert spec.algorithm_id == algorithm_id

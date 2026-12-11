@@ -13,7 +13,6 @@ from pathlib import Path
 
 from rs_agent.desktop.algorithm_registry import (
     capability_text as _registry_capability_text,
-    index_algorithms,
 )
 from rs_agent.desktop.raster_metadata import RasterMetadata, read_raster_metadata
 from rs_agent.desktop.tasks import Layer, Task
@@ -127,20 +126,6 @@ def build_agent_context(
             "整数影像先引导辐射定标，再计算指数并另存到任务 results/ 下的新图层。",
         ]
     )
-    scene_tools = {
-        "orthorectify",
-        "orthorectify_and_register",
-        "match_reference_image",
-        "refine_with_gcps",
-        "atmospheric_correction_landsat8",
-        "atmospheric_correction_sentinel2",
-        "atmospheric_correction_gf",
-        "apply_landsat8_atmosphere",
-        "apply_reflectance_atmosphere",
-        "atmospheric_landsat8_scene",
-    }
-    if scene_tools & set(names):
-        lines.append("正射、配准与大气校正也通过桌面登记表启动，并在后台线程调用已有工具。")
     lines.append("下列工具名只供你调用，不要向用户罗列：")
     lines.append("  " + ("、".join(names) if names else "（本轮没有可调用的文件工具）"))
     lines.extend(
@@ -167,8 +152,3 @@ def capability_text(
         layers,
         tool_names=None if tool_names is None else tuple(str(name) for name in tool_names),
     )
-
-
-def index_algorithm_names() -> tuple[str, ...]:
-    """返回侧栏与指数入口可选的指数算法中文名。"""
-    return tuple(spec.name for spec in index_algorithms())

@@ -15,7 +15,7 @@
 
 不使用 Pydantic AI Gateway、Logfire 或 pydantic-ai-harness。模型标识和接口密钥只从环境变量读取。没有密钥时，仍然可以做栅格计算、列出工具和运行测试。
 
-捆绑的 6SV 可执行文件只适用于 Linux x86_64。详见下文「6S 平台限制」。
+捆绑的 6SV 可执行文件只适用于 Linux x86_64。详见下文「旧版 6S 资源」。
 
 ## 安装
 

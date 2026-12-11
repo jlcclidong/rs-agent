@@ -117,17 +117,6 @@ def read_raster_header(path: str) -> RasterHeader:
         )
 
 
-def read_band_window(path: str, band: int, window: Window) -> np.ndarray:
-    """按窗口读取一个波段；窗口可以越界，越界部分填 NoData 或 0。"""
-    if band < 1:
-        raise ValueError(f"波段号从 1 开始，收到 {band}")
-    with _open(path) as dataset:
-        if band > dataset.count:
-            raise ValueError(f"{path} 只有 {dataset.count} 个波段，无法读取第 {band} 波段")
-        fill = dataset.nodata if dataset.nodata is not None else 0
-        return dataset.read(band, window=window, boundless=True, fill_value=fill)
-
-
 def read_band(path: str, band: int = 1) -> RasterBand:
     """按 1 起始的波段号读取一整幅波段，保留 NoData 原值。"""
     if band < 1:

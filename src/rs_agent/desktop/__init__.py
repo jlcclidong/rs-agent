@@ -82,13 +82,6 @@ from rs_agent.desktop.reporting import (
     generate_task_report,
     write_task_report,
 )
-from rs_agent.desktop.sixs_availability import (
-    SixsAvailability,
-    SixsUnavailableError,
-    check_sixs_availability,
-    ensure_sixs_available,
-    is_sixs_available,
-)
 from rs_agent.desktop.tasks import (
     Layer,
     Task,
@@ -133,8 +126,6 @@ __all__ = [
     "RasterMetadata",
     "ReportResult",
     "SceneJob",
-    "SixsAvailability",
-    "SixsUnavailableError",
     "Task",
     "align_raster",
     "all_algorithms",
@@ -143,7 +134,6 @@ __all__ = [
     "composition_label",
     "build_report_markdown",
     "capability_text",
-    "check_sixs_availability",
     "compare_grids",
     "composition_options",
     "conversation_title_is_auto",
@@ -153,7 +143,6 @@ __all__ = [
     "delete_conversation",
     "describe_bands",
     "discover_raster_files",
-    "ensure_sixs_available",
     "execute_algorithm_job",
     "execute_index_job",
     "execute_ndvi_job",
@@ -165,7 +154,6 @@ __all__ = [
     "infer_ndvi_selection",
     "inspect_index_inputs",
     "inspect_ndvi_inputs",
-    "is_sixs_available",
     "list_conversations",
     "list_layers",
     "load_conversation",

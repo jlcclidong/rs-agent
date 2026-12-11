@@ -1,10 +1,9 @@
 """按统一登记表启动的通用算法向导。
 
-本阶段为指数（NDWI/EVI/SAVI）、正射、配准和大气校正提供真正可走通的
-桌面流程：收集带角色的输入 → 只读预检 → 在 QThread 中调用已有工具 →
-结果写入任务 results/ 或 reports/。其它已登记能力也能从登记表启动，并在
-本向导里看到专业中文说明；尚未提供完整向导时会明确说明原因，而不是假装
-可以运行。
+本阶段为 NDVI、NDWI、EVI、SAVI 提供真正可走通的桌面流程：
+收集带角色的输入 → 只读预检 → 在 QThread 中调用已有工具 →
+结果写入任务 results/ 并附「这次用了什么」记录。旧的正射、配准、
+大气校正向导已删除，不会在界面里伪造处理结果。
 """
 
 from __future__ import annotations
@@ -14,13 +13,11 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
-    QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
-    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -35,23 +32,16 @@ from PySide6.QtWidgets import (
 )
 
 from rs_agent.desktop.algorithm_registry import (
-    CATEGORY_ATMOSPHERE,
-    CATEGORY_INDEX,
-    CATEGORY_ORTHO,
-    CATEGORY_REGISTRATION,
     ROLE_KIND_DIRECTORY,
-    ROLE_KIND_FILE,
     ROLE_KIND_RASTER,
     ROLE_KIND_TEXT,
     AlgorithmRole,
-    AlgorithmSpec,
     get_algorithm,
 )
 from rs_agent.desktop.algorithm_worker import AlgorithmWorker
 from rs_agent.desktop.algorithm_workflow import (
     AlgorithmInputInspection,
     IndexJob,
-    SceneJob,
     inspect_index_inputs,
 )
 from rs_agent.desktop.ndvi_workflow import (
@@ -60,16 +50,8 @@ from rs_agent.desktop.ndvi_workflow import (
     BandSelection,
 )
 from rs_agent.desktop.raster_metadata import RasterMetadata, read_raster_metadata
-from rs_agent.desktop.sixs_availability import check_sixs_availability
 from rs_agent.desktop.tasks import Layer, Task
-from rs_agent.desktop.theme import Palette, current_palette
 
-SUPPORTED_CATEGORIES = (
-    CATEGORY_INDEX,
-    CATEGORY_ORTHO,
-    CATEGORY_REGISTRATION,
-    CATEGORY_ATMOSPHERE,
-)
 BROWSE_DATA = "__browse__"
 EMPTY_DATA = ""
 
@@ -274,7 +256,6 @@ class AlgorithmWizard(QDialog):
         self._run_succeeded = False
         self._building = True
         self.role_pickers: dict[str, RolePicker] = {}
-        self._supported = self._spec.category in SUPPORTED_CATEGORIES
 
         self.setWindowTitle(f"{self._spec.name} · 桌面处理")
         self.setMinimumWidth(660)
@@ -310,12 +291,6 @@ class AlgorithmWizard(QDialog):
         meta.setWordWrap(True)
         meta.setTextInteractionFlags(Qt.TextSelectableByMouse)
         layout.addWidget(meta)
-
-        self.sixs_label = QLabel(self)
-        self.sixs_label.setObjectName("PlaceholderNote")
-        self.sixs_label.setWordWrap(True)
-        self.sixs_label.setVisible(self._spec.requires_sixs)
-        layout.addWidget(self.sixs_label)
 
         self.roles_group = QGroupBox("输入角色", self)
         form = QFormLayout(self.roles_group)
@@ -403,46 +378,7 @@ class AlgorithmWizard(QDialog):
         self.soil_spin.setValue(1.0 if self._spec.algorithm_id == "evi" else 0.5)
         self.soil_spin.setVisible(self._spec.algorithm_id in {"savi", "evi"})
         options.addRow("土壤调节系数 L", self.soil_spin)
-        self.resolution_spin = QDoubleSpinBox(self.options_group)
-        self.resolution_spin.setDecimals(6)
-        self.resolution_spin.setRange(0.0, 1e9)
-        self.resolution_spin.setSpecialValueText("从参考影像或输入读取")
-        self.resolution_spin.setVisible(
-            self._spec.category in {CATEGORY_ORTHO, CATEGORY_REGISTRATION}
-        )
-        options.addRow("输出分辨率", self.resolution_spin)
-        self.resample_combo = QComboBox(self.options_group)
-        self.resample_combo.addItem("双线性", "bilinear")
-        self.resample_combo.addItem("最近邻", "nearest")
-        self.resample_combo.addItem("三次卷积", "cubic")
-        self.resample_combo.setVisible(
-            self._spec.category in {CATEGORY_ORTHO, CATEGORY_REGISTRATION}
-        )
-        options.addRow("重采样方法", self.resample_combo)
-        self.model_combo = QComboBox(self.options_group)
-        self.model_combo.addItem("平移", "translation")
-        self.model_combo.addItem("相似", "similarity")
-        self.model_combo.addItem("仿射", "affine")
-        self.model_combo.setVisible(self._spec.category == CATEGORY_REGISTRATION)
-        options.addRow("配准模型", self.model_combo)
-        self.datum_combo = QComboBox(self.options_group)
-        self.datum_combo.addItem("椭球高（不做垂直基准改正）", "ellipsoidal")
-        self.datum_combo.addItem("正高（请求 GDAL 垂直基准转换）", "orthometric")
-        self.datum_combo.setVisible(self._spec.category == CATEGORY_ORTHO)
-        options.addRow("DEM 高程基准", self.datum_combo)
         layout.addWidget(self.options_group)
-
-        self.unsupported_label = QLabel(self)
-        self.unsupported_label.setObjectName("PlaceholderNote")
-        self.unsupported_label.setWordWrap(True)
-        if not self._supported:
-            self.unsupported_label.setText(
-                f"{self._spec.name} 已进入统一登记表，但本阶段的完整向导尚未接入。"
-                f"当前可在对话中让助手调用已有工具 {self._spec.tool_names}，"
-                "或使用命令行工具；不会在界面里伪造处理结果。"
-            )
-        self.unsupported_label.setVisible(not self._supported)
-        layout.addWidget(self.unsupported_label)
 
         self.status_label = QLabel("", self)
         self.status_label.setObjectName("PlaceholderNote")
@@ -498,31 +434,8 @@ class AlgorithmWizard(QDialog):
         """最近一次成功运行的结果。"""
         return self._last_result
 
-    def _set_sixs_status(self) -> None:
-        if not self._spec.requires_sixs:
-            return
-        executable = self.role_pickers.get("executable")
-        chosen = executable.path() if executable is not None else ""
-        availability = check_sixs_availability(executable=chosen or None)
-        self.sixs_label.setText(availability.message)
-        self.sixs_label.setStyleSheet(
-            f"color: {current_palette().text_muted}; font-size: 12px;"
-        )
-
-    def apply_palette(self, palette: Palette) -> None:
-        """主题切换时更新 6S 状态提示的内联颜色。"""
-        if self.sixs_label.text():
-            self.sixs_label.setStyleSheet(
-                f"color: {palette.text_muted}; font-size: 12px;"
-            )
-
     def _refresh_state(self, *args: object) -> None:
         if self._building:
-            return
-        if self._spec.requires_sixs:
-            self._set_sixs_status()
-        if not self._supported:
-            self.run_button.setEnabled(False)
             return
         required_missing = [
             role.label
@@ -536,10 +449,7 @@ class AlgorithmWizard(QDialog):
             self.alignment_group.setVisible(False)
             return
 
-        if self._spec.category == CATEGORY_INDEX:
-            self._inspect_index()
-        else:
-            self._inspect_scene()
+        self._inspect_index()
 
     def _inspect_index(self) -> None:
         inputs: dict[str, BandSelection] = {}
@@ -572,25 +482,6 @@ class AlgorithmWizard(QDialog):
             )
         self._update_run_enabled(inspection)
 
-    def _inspect_scene(self) -> None:
-        self._inspection = None
-        self.alignment_group.setVisible(False)
-        self.calibration_group.setVisible(False)
-        if self._spec.requires_sixs:
-            executable = self.role_pickers.get("executable")
-            availability = check_sixs_availability(
-                executable=(executable.path() if executable else "") or None
-            )
-            if not availability.available:
-                self.preflight_label.setText(availability.message)
-                self.run_button.setEnabled(False)
-                return
-        lines = [f"{role.label}：{self.role_pickers[role.role_id].path()}" for role in self._spec.roles if self.role_pickers[role.role_id].path()]
-        self.preflight_label.setText(
-            "输入已收集。\n" + "\n".join(lines) + "\n处理将在后台线程执行。"
-        )
-        self.run_button.setEnabled(True)
-
     def _update_run_enabled(self, inspection: AlgorithmInputInspection) -> None:
         running = self._worker is not None and self._worker.isRunning()
         if running:
@@ -599,99 +490,61 @@ class AlgorithmWizard(QDialog):
         inconsistent = not inspection.grid_consistent
         abort = inconsistent and self.alignment_combo.currentData() in {"", None}
         paused = inspection.integer and self.pause_radio.isChecked()
-        if self._spec.requires_sixs:
-            executable = self.role_pickers.get("executable")
-            availability = check_sixs_availability(
-                executable=(executable.path() if executable else "") or None
-            )
-            if not availability.available:
-                self.run_button.setEnabled(False)
-                return
         self.run_button.setEnabled(not abort and not paused)
 
     # ------------------------------------------------------------------
     # 构建请求与运行
     # ------------------------------------------------------------------
-    def build_job(self) -> IndexJob | SceneJob:
-        """根据界面选择生成后台 worker 请求。"""
-        if not self._supported:
-            raise ValueError(
-                f"{self._spec.name} 的完整桌面向导尚未接入；请使用对话或命令行工具。"
-            )
-        if self._spec.category == CATEGORY_INDEX:
-            inputs: dict[str, BandSelection] = {}
-            for role in self._spec.roles:
-                picker = self.role_pickers[role.role_id]
-                selection = picker.selection()
-                if selection is None:
-                    if role.optional:
-                        continue
-                    raise ValueError(f"请先选择{role.label}")
-                inputs[role.role_id] = selection
-            if self._inspection is None:
-                raise ValueError("尚未完成输入预检")
-            inspection = self._inspection
-            if inspection.integer:
-                if self.pause_radio.isChecked():
-                    raise ValueError("当前选择为暂不计算")
-                mode = (
-                    CALIBRATION_CONFIRMED
-                    if self.confirmed_radio.isChecked()
-                    else CALIBRATION_CALIBRATE
-                )
-            else:
-                mode = "auto"
-            alignment_reference: str | None = None
-            if not inspection.grid_consistent:
-                chosen = self.alignment_combo.currentData()
-                if chosen in {"", None}:
-                    raise ValueError("当前选择为先检查文件并中止计算")
-                alignment_reference = str(chosen)
-            return IndexJob(
-                algorithm_id=self._spec.algorithm_id,
-                results_dir=self._task.results_dir,
-                reports_dir=self._task.reports_dir,
-                inputs=inputs,
-                calibration_mode=mode,
-                gain=float(self.gain_spin.value()),
-                offset=float(self.offset_spin.value()),
-                alignment_reference=alignment_reference,
-                resampling=str(self.resample_combo.currentData()),
-                output_name=self._spec.algorithm_id.upper(),
-                soil_l=(
-                    float(self.soil_spin.value())
-                    if self._spec.algorithm_id in {"savi", "evi"}
-                    else None
-                ),
-            )
+    def build_job(self) -> IndexJob:
+        """根据界面选择生成后台 worker 请求。
 
-        inputs: dict[str, str] = {}
+        网格不一致时按用户选择的对齐参考重采样；重采样方法固定双线性，
+        与方案卡/README 中「确认按 bilinear 重采样」的口径一致。
+        """
+        inputs: dict[str, BandSelection] = {}
         for role in self._spec.roles:
             picker = self.role_pickers[role.role_id]
-            value = picker.path()
-            if value:
-                inputs[role.role_id] = value
-            elif not role.optional:
+            selection = picker.selection()
+            if selection is None:
+                if role.optional:
+                    continue
                 raise ValueError(f"请先选择{role.label}")
-        if self._spec.requires_sixs:
-            availability = check_sixs_availability(
-                executable=inputs.get("executable") or None
+            inputs[role.role_id] = selection
+        if self._inspection is None:
+            raise ValueError("尚未完成输入预检")
+        inspection = self._inspection
+        if inspection.integer:
+            if self.pause_radio.isChecked():
+                raise ValueError("当前选择为暂不计算")
+            mode = (
+                CALIBRATION_CONFIRMED
+                if self.confirmed_radio.isChecked()
+                else CALIBRATION_CALIBRATE
             )
-            if not availability.available:
-                raise ValueError(availability.message)
-        options = {
-            "resolution": float(self.resolution_spin.value()),
-            "resample": str(self.resample_combo.currentData()),
-            "model": str(self.model_combo.currentData()),
-            "dem_height_datum": str(self.datum_combo.currentData()),
-        }
-        return SceneJob(
+        else:
+            mode = "auto"
+        alignment_reference: str | None = None
+        if not inspection.grid_consistent:
+            chosen = self.alignment_combo.currentData()
+            if chosen in {"", None}:
+                raise ValueError("当前选择为先检查文件并中止计算")
+            alignment_reference = str(chosen)
+        return IndexJob(
             algorithm_id=self._spec.algorithm_id,
             results_dir=self._task.results_dir,
             reports_dir=self._task.reports_dir,
             inputs=inputs,
-            options=options,
-            output_name=self._spec.algorithm_id,
+            calibration_mode=mode,
+            gain=float(self.gain_spin.value()),
+            offset=float(self.offset_spin.value()),
+            alignment_reference=alignment_reference,
+            resampling="bilinear",
+            output_name=self._spec.algorithm_id.upper(),
+            soil_l=(
+                float(self.soil_spin.value())
+                if self._spec.algorithm_id in {"savi", "evi"}
+                else None
+            ),
         )
 
     def _start_run(self) -> None:
@@ -744,7 +597,7 @@ class AlgorithmWizard(QDialog):
             worker.deleteLater()
         if self._inspection is not None:
             self._update_run_enabled(self._inspection)
-        elif self._supported:
+        else:
             self.run_button.setEnabled(True)
         if self._run_succeeded:
             self.accept()

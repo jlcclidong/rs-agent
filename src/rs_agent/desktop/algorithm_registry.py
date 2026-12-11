@@ -1,8 +1,8 @@
 """桌面工作站的统一算法登记表。
 
 登记表只描述算法对用户意味着什么：专业中文名称、能力说明、需要的输入角色、
-网格要求、是否需要辐射定标、结果类型、是否依赖 6S，以及实际复用的已注册
-工具函数名。它不导入 Qt、不执行处理，也不把窗口代码塞进 ``tools``。
+网格要求、是否需要辐射定标、结果类型以及实际复用的已注册工具函数名。
+它不导入 Qt、不执行处理，也不把窗口代码塞进 ``tools``。
 
 窗口侧栏、处理菜单、算法向导和报告都从这里取中文说明，避免界面只罗列
 ``compute_ndvi`` 这类英文函数名。智能体上下文仍可额外列出工具名。
@@ -16,28 +16,23 @@ from typing import Any
 
 from rs_agent.desktop.tasks import Layer
 
-# 输入角色类型：栅格按文件路径和波段选择，目录/文件用于产品目录与元数据。
+# 输入角色类型：栅格按文件路径和波段选择，目录/文件用于产品目录与元数据，
+# 文本用于自由参数。当前四个指数只用到栅格角色，其余类型留给后续算法。
 ROLE_KIND_RASTER = "raster"
 ROLE_KIND_DIRECTORY = "directory"
 ROLE_KIND_FILE = "file"
 ROLE_KIND_TEXT = "text"
 
 GRID_MUST_MATCH = "must_match"
-GRID_PROVIDER_HANDLES = "provider_handles"
 GRID_NOT_APPLICABLE = "not_applicable"
 
 RESULT_RASTER = "raster"
 RESULT_REPORT = "report"
 
 CATEGORY_INDEX = "index"
-CATEGORY_ORTHO = "ortho"
-CATEGORY_REGISTRATION = "registration"
-CATEGORY_ATMOSPHERE = "atmosphere"
-CATEGORY_OTHER = "other"
 
 GRID_REQUIREMENT_LABELS = {
     GRID_MUST_MATCH: "输入必须同一网格；不一致时先预检并由用户确认重采样。",
-    GRID_PROVIDER_HANDLES: "由算法自身按 RPC、DEM 或参考影像处理网格，不直接逐像元比较。",
     GRID_NOT_APPLICABLE: "本算法不要求多幅栅格共用同一网格。",
 }
 
@@ -102,7 +97,6 @@ class AlgorithmSpec:
     grid_requirement: str = GRID_NOT_APPLICABLE
     requires_calibration: bool = False
     result_type: str = RESULT_RASTER
-    requires_sixs: bool = False
     tools: tuple[str, ...] = ()
     note: str = ""
 
@@ -153,16 +147,6 @@ class AlgorithmSpec:
             else "不需要额外辐射定标。"
         )
 
-    @property
-    def sixs_text(self) -> str:
-        """6S 依赖的中文说明。"""
-        return "依赖 6S；当前平台不可用 / 需自备 6S。" if self.requires_sixs else "不依赖 6S。"
-
-    @property
-    def tool_names(self) -> str:
-        """工具名的可读拼接；只用于智能体上下文或诊断。"""
-        return "、".join(self.tools) if self.tools else "无"
-
     def role(self, role_id: str) -> AlgorithmRole:
         """按角色标识取输入定义。"""
         for item in self.roles:
@@ -193,7 +177,6 @@ class AlgorithmSpec:
             "calibration_text": self.calibration_text,
             "result_type": self.result_type,
             "result_text": self.result_text,
-            "requires_sixs": self.requires_sixs,
             "tools": list(self.tools),
             "roles": [
                 {
@@ -283,14 +266,8 @@ ALGORITHMS: dict[str, AlgorithmSpec] = {
     ),
 }
 
-# 供不同调用方使用的稳定别名。
-REGISTRY = ALGORITHMS
-ALGORITHM_REGISTRY = ALGORITHMS
-Algorithm = AlgorithmSpec
-AlgorithmInput = AlgorithmRole
+# 桌面侧栏与指数入口按固定顺序使用的算法标识。
 INDEX_ALGORITHM_IDS = ("ndvi", "ndwi", "evi", "savi")
-# 旧的大气校正、正射、配准入口已删除，保留空元组只为兼容旧调用方导入。
-ATMOSPHERE_ALGORITHM_IDS: tuple[str, ...] = ()
 CORE_CAPABILITY_IDS = INDEX_ALGORITHM_IDS
 
 
@@ -302,33 +279,13 @@ def get_algorithm(algorithm_id: str) -> AlgorithmSpec:
         raise KeyError(f"未登记的算法：{algorithm_id}") from exc
 
 
-def get_spec(algorithm_id: str) -> AlgorithmSpec:
-    """``get_algorithm`` 的短别名。"""
-    return get_algorithm(algorithm_id)
-
-
 def all_algorithms() -> tuple[AlgorithmSpec, ...]:
     """按登记顺序返回所有算法。"""
     return tuple(ALGORITHMS.values())
 
 
-def algorithm_ids() -> tuple[str, ...]:
-    """返回所有稳定算法标识。"""
-    return tuple(ALGORITHMS)
-
-
-def algorithm_names() -> tuple[str, ...]:
-    """返回所有专业中文名称。"""
-    return tuple(spec.name for spec in ALGORITHMS.values())
-
-
 # 便于调用方使用的短别名。
 list_algorithms = all_algorithms
-
-
-def algorithms_in_category(category: str) -> tuple[AlgorithmSpec, ...]:
-    """返回某一类算法，例如指数、正射、配准或大气校正。"""
-    return tuple(spec for spec in ALGORITHMS.values() if spec.category == category)
 
 
 def index_algorithms() -> tuple[AlgorithmSpec, ...]:
@@ -376,11 +333,3 @@ def capability_text(
     if tool_names:
         text += "可调用工具：" + "、".join(str(name) for name in tool_names) + "。"
     return text
-
-
-def registry_summary_lines() -> tuple[str, ...]:
-    """返回报告或帮助页可用的中文算法清单。"""
-    return tuple(
-        f"{spec.name}：{spec.summary}（{spec.grid_text} {spec.calibration_text}）"
-        for spec in ALGORITHMS.values()
-    )
