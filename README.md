@@ -1,12 +1,12 @@
 # rs-agent
 
-可独立安装的遥感智能体：NDVI / NDWI / EVI / SAVI 指数计算、高分耕地提取（HRCFR）、任务管理与对话助手。算法按 GeoTIFF 文件路径读写，输出带地理参考和 NoData 的新文件，不覆盖源影像；提供命令行、PySide6 桌面工作站和 Electron 桌面壳三种入口。
+可独立安装的遥感智能体：NDVI / NDWI / EVI / SAVI 指数计算、高分耕地提取（HRCFR）、任务管理与对话助手。算法按 GeoTIFF 文件路径读写，输出带地理参考和 NoData 的新文件，不覆盖源影像；提供命令行和 Electron 桌面两种入口。
 
 ## 环境
 
 - Python 3.11 或更高版本；运行依赖版本在 `pyproject.toml` 中精确锁定。
 - PyTorch 建议使用官方 CPU 轮子：`pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu`
-- Electron 桌面壳需要 Node.js 22.12 或更高版本。
+- Electron 桌面需要 Node.js 22.12 或更高版本。
 - 克隆前请先安装 [git-lfs](https://git-lfs.com)：高分耕地权重约 282 MB，经 Git LFS 存储。未装 git-lfs 时克隆只会得到一个指针文件；装好后执行 `git lfs pull` 即可取得真实权重。
 
 ## 安装
@@ -15,7 +15,6 @@
 python -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"           # dev 额外安装 pytest
-pip install -e ".[dev,desktop]"   # 需要 PySide6 桌面工作站时
 ```
 
 ## 快速开始
@@ -30,9 +29,8 @@ rs-agent --tools
 # 单次提问（需要 MODEL，见「配置模型」）
 rs-agent "对 red.tif 和 nir.tif 计算 NDVI，结果写到 ndvi.tif"
 
-# PySide6 桌面工作站
-rs-agent-desktop                 # 或 python -m rs_agent.desktop
-rs-agent-desktop /data/影像.tif   # 启动并直接打开一幅 GeoTIFF
+# Electron 桌面（详见「桌面应用」）
+cd desktop-shell && npm install && npm start
 ```
 
 `rs-agent` 不带参数时进入简易交互模式，输入 `exit` 或 `quit` 退出。`examples/run_agent.py` 默认只构造智能体并列出工具，加 `--run` 才请求模型。
@@ -101,19 +99,7 @@ print(result.preview_path)         # 0 黑、1 绿、2 棕的三色预览图
 - 输入有 CRS 时复制 CRS 与仿射变换；无地理参考时不伪造坐标系。
 - 预览图用 OpenCV 按 RGB→BGR 写出 JPEG，不做色带拉伸和形态学后处理。
 
-## 桌面工作站（PySide6）
-
-安装 `desktop` extra 后运行 `rs-agent-desktop`。无显示器环境可用 `QT_QPA_PLATFORM=offscreen rs-agent-desktop --smoke-test` 做冒烟。
-
-- **任务**：任务文件夹固定包含 `input/`、`results/`、`reports/`、`conversations/`；新建任务可扫描选定文件夹登记已有 GeoTIFF，不复制、不移动原件。
-- **影像**：打开 GeoTIFF 登记为图层，查看元数据、快视图、比例尺、总览；按波段切换真彩 / 假彩 / 自定义显示，线性分位拉伸（默认 2–98%），可导出当前快视图为新 GeoTIFF。
-- **指数**：「处理 → 计算指数」先绑定角色、预检网格；网格不一致时询问对齐方式；整数 DN 先引导定标。结果写入任务 `results/` 并登记为结果图层，同时把「这次用了什么」写入 `reports/`。
-- **报告**：Markdown 任务报告写入 `reports/`，文件名唯一不覆盖历史报告，可内嵌预览或用系统应用打开。
-- **对比**：结果与来源可分屏或滑动对比，只使用已生成的快视图。
-- **对话**：配置 `MODEL` 后可与助手对话，`@` 引用任务文件；同一任务多段对话，历史落盘在 `conversations/`。没有 `MODEL` 时影像、任务、指数、报告全部可用，仅对话禁用并说明原因。
-- **模型配置**：「设置 → 模型配置…」填写模型标识、接口地址与密钥，写入项目本地 `.env`；界面只显示「已配置 / 未配置」，不回显密钥。
-
-## Electron 桌面壳（实验）
+## 桌面应用（Electron）
 
 ```bash
 cd desktop-shell
@@ -121,11 +107,12 @@ npm install
 npm start
 ```
 
-「温润留白」界面，本地 sidecar 复用与 Qt 端相同的任务、对话与算法逻辑：
+「温润留白」界面，本地 sidecar 复用仓库里的任务、对话与算法逻辑：
 
-- 打开影像只生成预览，不自动开算。说「看看植被情况」「算 NDVI」「帮我计算指数」等先出方案卡，点「按 … 开算」后才真正计算，结果写入当前任务 `results/`。
-- 说「提取耕地」「高分耕地提取」出专用方案卡，确认后在本地 CPU 推理，写出分类图和三色预览。
-- 其它自然语言对话需要 `MODEL`，经 OpenAI 兼容接口发送；像素始终本地处理，只有文件路径与元数据进入对话上下文。
+- **任务**：「新建任务」直接选择任意文件夹，选中的文件夹就是任务目录，固定包含 `input/`、`results/`、`reports/`、`conversations/`；已有影像按原路径登记，不复制、不移动原件。默认工作区在 `~/.local/share/rs-agent/rs-agent/workspace`，可用 `RS_AGENT_WORKSPACE_ROOT` 覆盖。
+- **影像与计算**：打开 GeoTIFF 只生成预览，不自动开算。说「看看植被情况」「算 NDVI」「帮我计算指数」等先出方案卡，点「按 … 开算」后才真正计算；结果与「这次用了什么」写入任务 `results/` 与 `reports/`。
+- **高分耕地提取**：说「提取耕地」出专用方案卡，确认后在本地 CPU 推理，写出分类图（0/1/2）和三色预览。
+- **对话**：`@` 引用任务文件，同一任务多段对话历史落盘；其它自然语言对话需要 `MODEL`，经 OpenAI 兼容接口发送，像素始终本地处理。「设置 → 模型配置」保存到用户目录，密钥不回显。
 - 预览态、启动脚本与验收方式详见 [`desktop-shell/README.md`](desktop-shell/README.md)。
 
 ## 配置模型
@@ -144,7 +131,7 @@ set -a; source .env; set +a
 | `OPENAI_BASE_URL` | 自定义接口地址 |
 | `RSAGENT_USE_SYSTEM_PROXY` | 是否使用系统代理，默认 `0` |
 
-没有 `MODEL` 时不能请求模型；栅格计算、桌面工作站和测试都不受影响。
+没有 `MODEL` 时不能请求模型；栅格计算、桌面应用和测试都不受影响。Electron 桌面启动时按「进程环境 → 用户配置 → 仓库 `.env`」的顺序补齐缺失变量。
 
 ## 工具一览
 
@@ -164,7 +151,7 @@ pytest                          # 不请求真实模型，不需要接口密钥
 cd desktop-shell && npm test    # Electron 壳（需要先 npm install 与可用的 .venv）
 ```
 
-Python 桌面测试在 `QT_QPA_PLATFORM=offscreen` 下构造窗口，需要 `.[dev,desktop]`；测试夹具由 `tests/raster_factory.py` 现场生成，不依赖提交的数据文件。
+Python 测试不请求真实模型、不需要接口密钥；夹具由 `tests/raster_factory.py` 现场生成，不依赖提交的数据文件。仓库里还保留一套旧 PySide6 窗口测试，需要 `.[dev,desktop]`，未安装 PySide6 时自动跳过。
 
 ## 目录结构
 
@@ -173,9 +160,9 @@ src/rs_algorithms/      数组级算法：indices、radiometry、scene_metadata�
 src/rs_agent/io/        rasterio 读写适配层
 src/rs_agent/services/  IndexService：定标、元数据系数、分块读写
 src/rs_agent/tools/     按文件路径调用的普通函数与 TOOLS 注册表
-src/rs_agent/desktop/   PySide6 桌面工作站（含 Electron sidecar 共用的任务/对话模块）
+src/rs_agent/desktop/   任务、对话、预览与元数据模块（Electron sidecar 复用）
 src/rs_agent/agent.py   Pydantic AI 智能体与工具注册
-desktop-shell/          Electron 桌面壳与本地 sidecar
+desktop-shell/          Electron 桌面与本地 sidecar
 tests/                  pytest 测试与栅格夹具工厂
 ```
 

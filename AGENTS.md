@@ -25,10 +25,11 @@
     JSON 原子写盘。
   - `services/indices.py` 是 `IndexService`：组合向量化指数内核、反射率定标、
     分块读写与元数据解析，桌面两条路径共用。
-  - `desktop/` 是 PySide6 桌面工作站（`rs-agent-desktop`）。`tasks.py` /
-    `conversations.py` / `raster_metadata.py` / `preview.py` / `reporting.py`
-    不依赖 Qt，也被 Electron sidecar 复用；窗口与向导在 `main_window.py`、
-    `ndvi_dialog.py`、`algorithm_dialog.py`、`report_dialog.py`。
+  - `desktop/` 里的 `tasks.py` / `conversations.py` / `raster_metadata.py` /
+    `preview.py` / `reporting.py` / `chat_service.py` 不依赖 Qt，被 Electron
+    sidecar 复用。目录里仍保留 PySide6 旧窗口与 `rs-agent-desktop` 入口及配套
+    测试；产品对外只宣传 Electron 桌面，README 只写 Electron，不要把旧入口
+    加回用户文档，也不要在没明确要求时删除旧窗口代码。
   - 算法登记表 `algorithm_registry.py` 只描述 NDVI、NDWI、EVI、SAVI；
     `algorithm_workflow.py` 是 NDWI/EVI/SAVI 的桌面纯逻辑，旧整景请求只会得到
     明确中文错误（`SceneJob` / `execute_scene_job`）。
