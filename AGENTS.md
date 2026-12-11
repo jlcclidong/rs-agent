@@ -91,9 +91,10 @@ pytest
 
 ## HRCFR、6S 与打包注意事项
 
-- 高分耕地提取在 CPU 上推理，权重是 282 MB 的
-  `src/rs_algorithms/hrcfr/weights/Cropland67.pth`，超过 GitHub 单文件 100 MB
-  上限；上传远端前必须先决定 Git LFS / Release 下载 / 换远端之一。
+- 高分耕地提取在 CPU 上推理，权重是约 282 MB 的
+  `src/rs_algorithms/hrcfr/weights/Cropland67.pth`，已按 Git LFS 存储
+  （`.gitattributes` 里的 `filter=lfs` 行）。克隆前先装 git-lfs，再 `git lfs pull`；
+  个人免费版 Gitee 不支持 LFS（企业版可用），GitHub 免费 1 GB 配额可用。
 - 捆绑的 6SV 可执行文件只能在 Linux x86_64 上运行，且只是历史资源，产品不再
   提供大气校正入口；其他平台不要用假系数替代 6S。
 - 运行时依赖在 `pyproject.toml` 中是精确锁定的版本；不要顺手升级。

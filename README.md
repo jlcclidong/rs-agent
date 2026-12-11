@@ -173,6 +173,8 @@ result = service.compute(
 
 算法包在 `src/rs_algorithms/hrcfr/`，只保留推理代码和权重 `weights/Cropland67.pth`；运行时按包自身位置找权重，不依赖启动目录或仓库外的原始算法目录。它用 rasterio 读影像、CPU 跑 PyTorch，输入取前 4 个波段，归一化、滑窗、多尺度和 argmax 保持原脚本行为。
 
+权重约 282 MB，超过各代码托管平台 100 MB 的普通文件上限，因此以 **Git LFS** 存储。克隆或拉取本仓库前请先安装 [git-lfs](https://git-lfs.com)（`git lfs install`），否则拿到的只是一个 134 字节的指针文件，高分耕地提取会在加载权重时报错；装好 git-lfs 后在仓库内执行 `git lfs pull` 即可得到真实权重。
+
 ```python
 from rs_algorithms.hrcfr import extract_cropland
 
