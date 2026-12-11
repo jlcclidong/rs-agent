@@ -81,7 +81,8 @@ test('隐藏窗：算完切走再切回，完成消息、liveResult 与对比按
 
   const run = await runWorkspace([
     { type: 'taskCreate', name: '切回结果任务' },
-    { type: 'conversationCreate', title: '对话 7' },
+    // 标题不能叫「对话 N」：首句用户话会把占位标题替换掉，导致按标题切回失效。
+    { type: 'conversationCreate', title: '结果对话' },
     { type: 'open', path: fixture },
     { type: 'submitComposer', text: '算 NDVI' },
     { type: 'planCalibrationConfirm', options: { confirmed: true } },
@@ -90,7 +91,7 @@ test('隐藏窗：算完切走再切回，完成消息、liveResult 与对比按
     // 文件夹点选只预览：把 previewOnly 置 true，liveResult 仍保留在对话里。
     { type: 'folderSelect', path: fixture },
     { type: 'conversationCreate', title: '另一段' },
-    { type: 'conversationOpen', title: '对话 7' },
+    { type: 'conversationOpen', title: '结果对话' },
     { type: 'actionFinish' },
   ], { base });
 

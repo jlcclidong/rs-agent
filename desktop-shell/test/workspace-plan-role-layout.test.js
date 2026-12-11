@@ -40,6 +40,8 @@ function parseWorkspaceResult(output) {
 
 async function runWorkspace(steps) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-plan-role-layout-'));
+  const configHome = path.join(base, 'config');
+  fs.mkdirSync(configHome, { recursive: true });
   const spec = path.join(base, 'probe.json');
   fs.writeFileSync(spec, JSON.stringify({ steps }), 'utf8');
   const sink = captureSink();
@@ -49,6 +51,8 @@ async function runWorkspace(steps) {
     env: {
       ...process.env,
       RS_AGENT_WORKSPACE_ROOT: path.join(base, 'workspace'),
+      // userData（recent-tasks.json、模型配置）必须指向临时目录，避免旧任务污染断言。
+      XDG_CONFIG_HOME: configHome,
     },
     stdout: sink,
     stderr: sink,

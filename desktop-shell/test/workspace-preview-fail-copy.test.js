@@ -41,6 +41,8 @@ function parseWorkspaceResult(output) {
 
 async function runWorkspace(steps) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'rs-agent-preview-fail-'));
+  const configHome = path.join(work, 'config');
+  fs.mkdirSync(configHome, { recursive: true });
   const spec = path.join(work, 'probe.json');
   fs.writeFileSync(spec, JSON.stringify({ steps }), 'utf8');
   const sink = captureSink();
@@ -50,6 +52,8 @@ async function runWorkspace(steps) {
     env: {
       ...process.env,
       RS_AGENT_WORKSPACE_ROOT: path.join(work, 'workspace'),
+      // userData（recent-tasks.json、模型配置）必须指向临时目录，避免旧任务污染断言。
+      XDG_CONFIG_HOME: configHome,
       RS_AGENT_FORCE_PREVIEW_FAIL: '1',
     },
     stdout: sink,
